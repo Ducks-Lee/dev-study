@@ -86,6 +86,10 @@ class MemoryRepository:
         self._count()
         return self.members.get(member_id)
 
+    def get_member_for_auth(self, member_id: int) -> Member | None:
+        # 메모리 저장소는 트랜잭션 하나가 저장소 전체를 잠그므로 따로 잠글 것이 없다
+        return self.get_member(member_id)
+
     def count_active_by_book(self, book_id: int) -> int:
         self._count()
         return sum(1 for r in self.rentals.values() if r.book_id == book_id and not r.returned)

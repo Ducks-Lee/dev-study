@@ -18,6 +18,8 @@ JWT 는 토큰을 만드는 "형식"이다. 내용(누구인지, 언제 만료�
 그 경우 서버를 다시 켜면 그 전에 만든 토큰은 모두 무효가 된다.
 """
 
+import secrets
+
 import jwt
 
 from .ports import InvalidToken
@@ -31,6 +33,14 @@ class JwtCodec:
             # RFC 7518 3.2절: HS256 키는 해시 출력 크기(256비트) 이상이어야 한다
             raise ValueError("JWT 비밀 키는 32바이트 이상이어야 한다")
         self._secret = secret
+
+    def rotate(self) -> None:
+        """서명 키를 무작위 새 키로 바꾼다. 실습용 초기화(POST /_debug/reset)에서 부른다.
+
+        초기화는 차단 목록(token_denylist)을 비우고 회원을 같은 번호로 다시 만든다. 키를 그대로 두면
+        로그아웃해서 막힌 JWT 가 만료 전이라면 초기화 뒤에 다시 통한다. 키를 바꾸면 초기화 전에 만든 JWT 는 모두 무효가 된다.
+        """
+        self._secret = secrets.token_urlsafe(48)
 
     def encode(self, claims: dict) -> str:
         return jwt.encode(claims, self._secret, algorithm=ALGORITHM)

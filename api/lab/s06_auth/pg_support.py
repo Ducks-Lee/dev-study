@@ -7,7 +7,8 @@
   DB 이름 뒤에 _test 를 붙인 주소
 - 시험 전용 DB가 없으면 관리용 DB(postgres)에 접속해 CREATE DATABASE 로 만든다
 - 6단계는 5단계와 표 구조가 달라(마이그레이션 0003) DB를 따로 쓴다. 서버용 library_s06, 시험용 library_s06_test
-- 서버용 주소와 같은 DB를 가리키면 멈춘다(서버 데이터를 지우지 않게)
+- 서버용 주소와 같은 DB를 가리키면 멈춘다(서버 데이터를 지우지 않게). 주소의 호스트, 포트, DB 이름을 비교하고
+  (계정은 보지 않는다), 접속할 수 있으면 실제 DB 이름과 서버 쪽 포트로 한 번 더 비교한다
 
 5단계 파일을 그대로 가져와 마이그레이션 0003 과 6단계 표(sessions, token_denylist)만 더했다.
 
@@ -39,8 +40,39 @@ def _test_url(server_url: str) -> str:
 
 
 TEST_URL = _test_url(SERVER_URL)
-if urlsplit(TEST_URL)[1:3] == urlsplit(SERVER_URL)[1:3]:
-    raise SystemExit("시험 전용 DB 주소가 서버용 DB 주소와 같다. BOOKS_TEST_DATABASE_URL 을 다른 DB로 정한다")
+
+
+def _address(url: str) -> tuple[str, int, str]:
+    """주소에서 DB를 가리키는 부분만 꺼낸다: 호스트(소문자), 포트(없으면 5432), DB 이름. 계정과 비밀번호는 뺀다."""
+    parts = urlsplit(url)
+    return (parts.hostname or "").lower(), parts.port or 5432, parts.path.lstrip("/")
+
+
+def guard_urls(server_url: str, test_url: str) -> None:
+    """주소만 보고 두 DB가 같으면 멈춘다. 계정만 다른 주소도 같은 DB로 본다."""
+    if _address(server_url) == _address(test_url):
+        raise SystemExit("시험 전용 DB 주소가 서버용 DB와 같은 DB를 가리킨다(계정만 다른 경우 포함). "
+                         "BOOKS_TEST_DATABASE_URL 을 다른 DB로 정한다")
+
+
+def _identity(url: str) -> tuple | None:
+    """접속해서 실제 DB의 정체(DB 이름, 서버 쪽 포트)를 얻는다. 서버 쪽 주소는 접속 경로(TCP, 소켓)마다 달라 비교에서 뺀다. 접속할 수 없으면(DB가 아직 없는 경우 등) None."""
+    try:
+        with psycopg.connect(url, connect_timeout=2) as conn:
+            return conn.execute("SELECT current_database(), inet_server_port()").fetchone()
+    except psycopg.OperationalError:
+        return None
+
+
+def guard_connected(server_url: str, test_url: str) -> None:
+    """두 주소로 실제로 접속해 같은 DB면 멈춘다. localhost 와 127.0.0.1 처럼 표기만 다른 경우를 잡는다.
+    서버용 DB에 접속할 수 없으면(아직 만들지 않은 경우) 지울 서버 데이터가 없으므로 넘어간다."""
+    server, test = _identity(server_url), _identity(test_url)
+    if server is not None and server == test:
+        raise SystemExit(f"시험 전용 DB와 서버용 DB가 실제로 같은 DB다({server[0]}). BOOKS_TEST_DATABASE_URL 을 다른 DB로 정한다")
+
+
+guard_urls(SERVER_URL, TEST_URL)
 
 
 def ensure_database(url: str) -> bool:
@@ -61,6 +93,8 @@ def ensure_database(url: str) -> bool:
 
 os.environ["BOOKS_DATABASE_URL"] = TEST_URL   # 이 뒤로 database_url() 은 시험 전용 DB를 가리킨다
 PG_AVAILABLE = ensure_database(TEST_URL)
+if PG_AVAILABLE:
+    guard_connected(SERVER_URL, TEST_URL)  # 지우는 시험을 돌리기 전에 실제 DB로 한 번 더 확인한다
 needs_pg = unittest.skipUnless(PG_AVAILABLE, "PostgreSQL(api-lab, 5470번 포트)이 떠 있지 않아 건너뜀")
 
 

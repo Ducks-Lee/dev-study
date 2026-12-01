@@ -108,6 +108,24 @@ class ApiTests:
         self.assertEqual((body["id"], body["role"]), (1, "member"))
         self.assertNotIn("password_hash", body)
 
+    # --- 캐시: 인증한 응답과 401·403 은 저장하지 않게 ---
+    def test_private_responses_are_not_stored(self):
+        for path in ("/me", "/members/1", "/members/1/rentals"):
+            with self.subTest(path=path):
+                self.assertEqual(self.c.get(path, headers=self.alice).headers.get("cache-control"), "no-store")
+        self.assertEqual(self.c.get("/members/2", headers=self.alice).headers.get("cache-control"), "no-store")  # 남의 것(404·403)
+
+    def test_401_and_403_are_not_stored(self):
+        res = self.c.get("/me")
+        self.assertEqual((res.status_code, res.headers.get("cache-control")), (401, "no-store"))
+        res = self.c.post("/books", json=BOOK, headers=self.alice)
+        self.assertEqual((res.status_code, res.headers.get("cache-control")), (403, "no-store"))
+
+    def test_public_read_without_credentials_keeps_default(self):
+        res = self.c.get("/books")
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(res.headers.get("cache-control"))
+
     # --- 403: 누구인지는 알지만 권한 없음(역할) ---
     def test_create_book_by_role(self):
         self.assertProblem(self.c.post("/books", json=BOOK), 401, "unauthenticated")
@@ -255,6 +273,12 @@ class CookieTests:
         login(self.c, MEMBER1, keep_cookies=True)
         self.assertEqual(self.c.get("/me").json()["id"], 1)
 
+    def test_cookie_authenticated_read_is_not_stored(self):
+        """쿠키로 인증한 요청에는 Authorization 헤더가 없어도 응답에 no-store 가 붙는다."""
+        login(self.c, MEMBER1, keep_cookies=True)
+        res = self.c.get("/me")
+        self.assertEqual((res.status_code, res.headers.get("cache-control")), (200, "no-store"))
+
     def test_cookie_post_needs_csrf_header(self):
         login(self.c, MEMBER1, keep_cookies=True)
         res = self.c.post("/rentals", json={"book_id": 1})
@@ -325,3 +349,42 @@ class PgCookies(PgBase, CookieTests, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResetForgetsJwt:
+    """실습용 초기화(POST /_debug/reset)는 차단 목록을 비운다. 서명 키도 바꿔서, 로그아웃한 JWT 가 다시 통하지 않게 한다."""
+
+    def make_repo(self):
+        raise NotImplementedError
+
+    def setUp(self):
+        logging.getLogger("s04_problems").disabled = True
+        self.c = make_client(make_services(self.make_repo(), mode="jwt_denylist"))
+
+    def tearDown(self):
+        logging.getLogger("s04_problems").disabled = False
+        main.set_services(None)
+
+    def test_logged_out_jwt_stays_rejected_after_reset(self):
+        token = bearer(login(self.c, MEMBER1)["access_token"])
+        self.assertEqual(self.c.post("/auth/logout", headers=token).status_code, 204)
+        self.assertEqual(self.c.get("/me", headers=token).status_code, 401)
+        self.assertEqual(self.c.post("/_debug/reset").status_code, 204)  # 차단 목록이 비워진다
+        self.assertEqual(self.c.get("/me", headers=token).status_code, 401)
+        fresh = bearer(login(self.c, MEMBER1)["access_token"])  # 초기화 뒤 새로 받은 토큰은 통한다
+        self.assertEqual(self.c.get("/me", headers=fresh).status_code, 200)
+
+    def test_any_jwt_issued_before_reset_is_rejected(self):
+        token = bearer(login(self.c, MEMBER1)["access_token"])
+        self.assertEqual(self.c.post("/_debug/reset").status_code, 204)
+        self.assertEqual(self.c.get("/me", headers=token).status_code, 401)
+
+
+class MemoryResetForgetsJwt(ResetForgetsJwt, unittest.TestCase):
+    def make_repo(self):
+        return MemoryRepository()
+
+
+@needs_pg
+class PgResetForgetsJwt(PgBase, ResetForgetsJwt, unittest.TestCase):
+    pass

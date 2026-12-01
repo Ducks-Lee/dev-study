@@ -36,7 +36,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import problems
 
-from .api import build_router
+from .api import SESSION_COOKIE, build_router
 from .auth_service import AuthService
 from .domain import DomainError
 from .jwt_codec import JwtCodec
@@ -134,6 +134,21 @@ problems.install(app)
 app.include_router(build_router(get_library, get_auth))
 
 
+@app.middleware("http")
+async def no_store_private_responses(request: Request, call_next):
+    """인증 정보(Authorization 헤더나 세션 쿠키)를 실은 요청의 응답과, 401·403 응답은 캐시에 저장하지 못하게 한다.
+
+    쿠키로 인증한 요청에는 Authorization 헤더가 없어서, HTTP 캐시 규칙(RFC 9111 3.5절)의 "Authorization 이 있으면
+    공유 캐시에 저장하지 않는다"가 적용되지 않는다. 그러면 중간 캐시가 한 회원의 응답(GET /me, 대여 기록)을 저장해
+    다른 사람에게 줄 수 있다. 인증이 필요 없는 조회(책 목록 등)는 인증 정보 없이 오면 그대로 둔다.
+    """
+    response = await call_next(request)
+    has_credentials = "authorization" in request.headers or SESSION_COOKIE in request.cookies
+    if has_credentials or response.status_code in (401, 403):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _debug_services() -> Services:
     services = get_services()
     if not services.debug_routes:
@@ -143,9 +158,11 @@ def _debug_services() -> Services:
 
 @app.post("/_debug/reset", status_code=204)
 def debug_reset() -> Response:
-    """실습용: 표를 비우고 예제 데이터를 넣는다. BOOKS_DEBUG_ROUTES=1 일 때만 연다."""
+    """실습용: 표를 비우고 예제 데이터를 넣는다. BOOKS_DEBUG_ROUTES=1 일 때만 연다.
+    JWT 서명 키도 새로 만든다. 차단 목록이 비워져도 초기화 전에 로그아웃한 JWT 가 다시 통하지 않게 하려는 것이다."""
     services = _debug_services()
     services.library.repo.reset(services.seed_hashes())
+    services.auth.forget_issued_tokens()
     return Response(status_code=204)
 
 

@@ -162,6 +162,11 @@ class PgRepository:
                       (member_id,)).fetchone()
         return None if row is None else Member(**row)
 
+    def get_member_for_auth(self, member_id: int) -> Member | None:
+        # 대여 잠금 실험(lock_mode=none)과 분리한다. 정지와 발급이 겹칠 때 한쪽이 기다리게 하려면 항상 잠가야 한다
+        row = self._q(f"SELECT {MEMBER_SELECT} FROM members WHERE id = %s FOR UPDATE", (member_id,)).fetchone()
+        return None if row is None else Member(**row)
+
     def count_active_by_book(self, book_id: int) -> int:
         return self._q("SELECT count(*) AS n FROM rentals WHERE book_id = %s AND NOT returned",
                        (book_id,)).fetchone()["n"]

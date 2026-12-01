@@ -180,7 +180,7 @@ ALTER TABLE members ADD CONSTRAINT members_active_within_limit CHECK (active BET
 ## 실험
 
 - 환경: Windows 11, Python 3.14.6, PostgreSQL 17.12(Docker, 같은 컴퓨터), psycopg 3.3.9, psycopg_pool 3.3.3, Alembic 1.20.1, SQLAlchemy 2.1.8, FastAPI 0.162.2, uvicorn 0.54.0
-- DB: 시험과 실험은 서버용 DB(`library`)가 아니라 시험 전용 DB(`library_test`)를 쓴다. 시험 전용 DB가 없으면 시험 도우미(`pg_support.py`)가 만든다. 그래서 시험과 실험을 돌려도 서버의 데이터는 바뀌지 않는다.
+- DB: 시험과 실험은 서버용 DB(`library`)가 아니라 시험 전용 DB(`library_test`)를 쓴다. 시험 전용 DB가 없으면 시험 도우미(`pg_support.py`)가 만든다. 그래서 시험과 실험을 돌려도 서버의 데이터는 바뀌지 않는다. 두 주소가 같은 DB를 가리키면 시험 도우미가 멈춘다. 주소의 호스트, 포트, DB 이름을 비교하고(계정만 다른 주소도 같은 DB로 본다), 접속할 수 있으면 실제 DB 이름과 서버 쪽 포트로 한 번 더 비교한다(시험 `test_guard.py`).
 - 실행한 명령. PostgreSQL은 `api/lab` 폴더에서 `docker compose up -d`로 띄웠고, 나머지는 `api/lab/s05_db_transactions` 폴더에서 실행했다.
 
 ```

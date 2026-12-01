@@ -113,3 +113,94 @@ class Migration0003(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _PausingRepo(PgRepository):
+    """정해 둔 메서드 안(트랜잭션과 회원 행 잠금을 쥔 상태)에서 멈춰, 다른 흐름이 끼어들 틈을 만든다."""
+    pause_in = ""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.inside, self.release = threading.Event(), threading.Event()
+
+    def _pause(self, name):
+        if self.pause_in == name:
+            self.inside.set()
+            assert self.release.wait(10), "풀어 주는 신호가 오지 않았다"
+
+    def delete_sessions_of(self, member_id):
+        self._pause("delete_sessions_of")
+        return super().delete_sessions_of(member_id)
+
+    def add_session(self, *args):
+        self._pause("add_session")
+        return super().add_session(*args)
+
+
+@needs_pg
+class SuspendVsIssue(unittest.TestCase):
+    """실제 PostgreSQL 에서 정지와 발급의 순서를 맞춰 본다. 대여 잠금을 끈 설정(lock_mode=none)에서도
+    회원 행 잠금은 따로 걸리므로, 나중에 온 쪽이 앞쪽의 커밋을 기다린다."""
+
+    @classmethod
+    def setUpClass(cls):
+        migrate("head")
+
+    def setUp(self):
+        from auth_fixtures import MEMBER1, SEED_PASSWORD, make_services
+        from layered.domain import Principal
+        self.repo = _PausingRepo(lock_mode="none", pool_size=4)
+        self.services = make_services(self.repo, mode="jwt")
+        self.repo.reset(self.services.seed_hashes())
+        self.login = lambda: self.services.auth.login(MEMBER1, SEED_PASSWORD)
+        self.suspend = lambda: self.services.auth.suspend(Principal(3, "admin"), 1)
+
+    def tearDown(self):
+        self.repo.release.set()
+        self.repo.close()
+
+    @staticmethod
+    def _run(fn, out):
+        def target():
+            try:
+                out["value"] = fn()
+            except Exception as error:  # 시험에서 결과로 확인한다
+                out["error"] = error
+        thread = threading.Thread(target=target)
+        thread.start()
+        return thread
+
+    def test_issue_waits_for_suspend_then_refuses(self):
+        """정지가 회원 행을 쥐고 있는 동안 발급은 기다리고, 정지가 커밋되면 정지를 보고 거절한다."""
+        from layered.domain import AccountSuspended
+        self.repo.pause_in = "delete_sessions_of"
+        first, second = {}, {}
+        a = self._run(self.suspend, first)
+        self.assertTrue(self.repo.inside.wait(5))
+        b = self._run(self.login, second)
+        b.join(0.5)
+        self.assertTrue(b.is_alive(), "발급이 정지를 기다리지 않고 지나갔다")
+        self.repo.release.set()
+        a.join(5), b.join(5)
+        self.assertNotIn("error", first)
+        self.assertIsInstance(second.get("error"), AccountSuspended)
+        with self.repo.transaction():
+            self.assertEqual(self.repo._q("SELECT count(*) AS n FROM sessions WHERE member_id = 1").fetchone()["n"], 0)
+
+    def test_suspend_waits_for_issue_then_removes_new_token(self):
+        """발급이 회원 행을 쥐고 있는 동안 정지는 기다리고, 발급이 커밋된 뒤 새로 고침 토큰까지 지운다."""
+        from layered.domain import Unauthenticated
+        self.repo.pause_in = "add_session"
+        first, second = {}, {}
+        a = self._run(self.login, first)
+        self.assertTrue(self.repo.inside.wait(5))
+        self.repo.pause_in = ""  # 정지 쪽은 멈추지 않는다
+        b = self._run(self.suspend, second)
+        b.join(0.5)
+        self.assertTrue(b.is_alive(), "정지가 발급을 기다리지 않고 지나갔다")
+        self.repo.release.set()
+        a.join(5), b.join(5)
+        self.assertNotIn("error", first)
+        self.assertEqual(second.get("value"), 1)  # 방금 발급된 새로 고침 토큰 1개를 지웠다
+        with self.assertRaises(Unauthenticated):
+            self.services.auth.refresh(first["value"]["refresh_token"])

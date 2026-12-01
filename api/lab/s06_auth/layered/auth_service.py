@@ -75,11 +75,12 @@ class AuthService:
     def _issue(self, member_id: int) -> dict:
         """토큰을 만든다. 열린 트랜잭션 안에서 부른다.
 
-        회원 행을 다시 읽어(PostgreSQL 저장소의 기본 설정이면 FOR UPDATE 로 잠금) 정지 여부를 확인한 뒤 발급한다.
-        비밀번호를 확인하는 사이에 정지가 커밋됐다면 여기서 막힌다. 정지(suspend)도 회원 행을 먼저 잠그므로,
-        정지와 발급이 겹치면 한쪽이 기다린다. 두 흐름 모두 "회원 행 → 세션 행" 순서로 잠가 서로를 막고 기다리는 일(교착)을 피한다.
+        회원 행을 다시 읽어(PostgreSQL 저장소에서는 대여 잠금 설정과 관계없이 항상 FOR UPDATE 로 잠금) 정지 여부를 확인한 뒤 발급한다.
+        비밀번호를 확인하는 사이에 정지가 커밋됐다면 여기서 막힌다. 정지(suspend)도 같은 방법으로 회원 행을 먼저 잠그므로,
+        정지와 발급이 겹치면 나중에 온 쪽이 앞쪽의 커밋을 기다린다. 두 흐름 모두 "회원 행 → 세션 행" 순서로 잠가
+        서로를 막고 기다리는 일(교착)을 피한다.
         """
-        member = self.repo.get_member(member_id)
+        member = self.repo.get_member_for_auth(member_id)
         if member is None:
             raise Unauthenticated(LOGIN_FAILED)
         if member.suspended:
@@ -136,6 +137,12 @@ class AuthService:
             raise Unauthenticated("토큰 내용의 모양이 맞지 않습니다")
         return {**claims, "sub": int(sub)}
 
+    def forget_issued_tokens(self) -> None:
+        """초기화할 때 부른다. 지금까지 발급한 JWT 를 모두 무효로 만든다(서명 키를 바꾼다).
+        세션 토큰과 새로 고침 토큰은 저장소를 비울 때 함께 지워지므로 따로 할 일이 없다."""
+        if self.codec is not None:
+            self.codec.rotate()
+
     # --- 로그아웃 ---
     def logout(self, who: Principal, token: str, refresh_token: str | None = None) -> None:
         """지금 쓴 토큰으로 로그아웃한다. 방식마다 효과가 다르다(이 파일 머리말 참고).
@@ -167,7 +174,7 @@ class AuthService:
             # 정지(suspend)와 같은 순서로 잠근다: 회원 행 → 세션 행
             owner = self.repo.find_session(hashed, "refresh", now)
             if owner is not None:
-                self.repo.get_member(owner.id)
+                self.repo.get_member_for_auth(owner.id)
             member = self.repo.take_session(hashed, "refresh", now) if owner is not None else None  # 찾고 지우기를 한 번에
             if member is None:
                 raise Unauthenticated("새로 고침 토큰이 없거나 만료됐습니다")
@@ -178,7 +185,7 @@ class AuthService:
         """계정을 정지하고 그 회원의 세션과 새로 고침 토큰을 모두 지운다. 지운 개수를 돌려준다."""
         domain.ensure_admin(who)
         with self.repo.transaction():
-            if self.repo.get_member(member_id) is None:
+            if self.repo.get_member_for_auth(member_id) is None:
                 raise domain.not_found("member", member_id)
             self.repo.set_suspended(member_id, True)
             return self.repo.delete_sessions_of(member_id)

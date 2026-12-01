@@ -226,7 +226,9 @@
 </table>
 <ul>
 <li>새로 고침 토큰: 접근 토큰이 만료되면 새로 고침 토큰을 보내 새 접근 토큰을 받는다. 한 번 쓴 새로 고침 토큰은 지우고 새것을 준다. 찾기와 지우기를 SQL 한 문장(<code>DELETE ... RETURNING</code>)으로 해서, 같은 새로 고침 토큰으로 동시에 8번 요청해도 1번만 성공한다(시험 <code>test_concurrent_take_session_only_one_wins</code>, <code>test_concurrent_refresh_only_one_wins</code>). 지우기와 새 토큰 발급은 한 트랜잭션이라, 발급하다 실패하면 지우기도 취소돼 같은 새로 고침 토큰으로 다시 시도할 수 있다(시험 <code>test_refresh_kept_when_issue_fails</code>). (근거: 직접 확인(실행))</li>
-<li>정지와 발급이 겹칠 때: 로그인은 비밀번호를 확인한 뒤(수십 ms) 토큰을 발급한다. 그 사이에 정지가 커밋될 수 있으므로, 발급하는 트랜잭션에서 회원 행을 다시 읽어(PostgreSQL 저장소는 <code>SELECT ... FOR UPDATE</code>로 잠금) 정지 여부를 확인한다(시험 <code>test_suspended_between_password_check_and_issue</code>, 메모리 저장소로 끼어드는 순간을 흉내 냄). 정지, 로그인 발급, 새로 고침은 모두 "회원 행 → 세션 행" 순서로 잠가 서로 반대 순서로 기다리는 교착을 피한다. 실제 PostgreSQL에서 정지와 발급을 동시에 보내는 시험은 만들지 않았다. (근거: 직접 확인(소스, 실행). PostgreSQL 동시 실행은 확인 못 함)</li>
+<li>정지와 발급이 겹칠 때: 로그인은 비밀번호를 확인한 뒤(수십 ms) 토큰을 발급한다. 그 사이에 정지가 커밋될 수 있으므로, 발급하는 트랜잭션에서 회원 행을 다시 읽어 정지 여부를 확인한다(시험 <code>test_suspended_between_password_check_and_issue</code>, 메모리 저장소로 끼어드는 순간을 흉내 냄). (근거: 직접 확인(소스, 실행))</li>
+<li>회원 행 잠금: PostgreSQL 저장소에서 발급, 새로 고침, 정지는 회원 행을 항상 <code>SELECT ... FOR UPDATE</code>로 잠근다. 5단계의 대여 잠금 설정(<code>BOOKS_LOCK_MODE</code>)을 <code>none</code>으로 꺼도 이 잠금은 걸린다. 대여 실험용 설정과 묶어 두면 잠금을 끈 설정에서 "정지 여부를 확인한 직후 정지가 커밋되고, 그 뒤에 토큰이 발급되는" 틈이 생기기 때문이다. 그래서 정지와 발급이 겹치면 나중에 온 쪽이 앞쪽의 커밋을 기다린다. 정지가 먼저면 발급은 정지를 보고 거절하고(403), 발급이 먼저면 정지가 방금 만든 새로 고침 토큰까지 지운다. 세 흐름 모두 "회원 행 → 세션 행" 순서로 잠가 서로 반대 순서로 기다리는 교착을 피한다. (근거: 직접 확인(실행). 실제 PostgreSQL에서 잠금을 끈 설정으로 두 순서를 맞춘 시험 <code>SuspendVsIssue</code> 2개. 회원 행 잠금을 빼면 두 시험 모두 실패하는 것도 확인했다)</li>
+<li>남는 경우: 발급이 먼저 끝나면 그 접근 토큰(JWT)은 정지 뒤에도 만료될 때까지 통한다. 정지가 기존 JWT를 막지 못하는 것과 같은 한계다(위 표). (근거: 직접 확인(소스))</li>
 <li>로그아웃 본문의 새로 고침 토큰: <code>jwt</code> 계열에서 로그아웃할 때 본문에 새로 고침 토큰을 함께 보내야 그것이 지워진다(보내지 않으면 남는다). 남의 새로 고침 토큰을 보내면 지우지 않는다(시험 <code>test_logout_ignores_someone_elses_refresh_token</code>). 로그아웃은 유효한 접근 토큰이 있어야 할 수 있으므로, 접근 토큰이 이미 만료됐으면 새로 고침으로 새 접근 토큰을 받은 뒤 로그아웃해야 한다. (근거: 직접 확인(소스, 실행))</li>
 <li>토큰 원문은 저장하지 않는다. 세션 토큰과 새로 고침 토큰은 SHA-256 해시로 저장한다. 비밀번호와 달리 이 토큰은 서버가 만든 32바이트 무작위 값이라, 빠른 해시여도 해시에서 원래 값을 추측해 찾을 수 없다. (근거: 직접 확인(소스). 추측 불가능하다는 부분은 32바이트 무작위 값의 경우의 수에서 나온 판단이다)</li>
 <li>JWT 확인에서 지키는 것: 받을 알고리즘을 HS256 하나로 고정한다. 서명 없는 토큰(<code>alg: none</code>), 내용을 바꾼 토큰, 다른 키로 서명한 토큰, 만료된 토큰, 필요한 값(<code>exp</code>, <code>sub</code>, <code>jti</code>, <code>role</code>)이 없는 토큰을 모두 거절한다(시험 <code>test_passwords.py</code>의 <code>Jwt</code>). 서명이 맞아도 회원 번호가 양의 정수가 아니거나 역할이 <code>member</code>, <code>admin</code>이 아니면 401이다(시험 <code>test_signed_token_with_bad_shape_is_401</code>). 2048글자보다 긴 토큰은 해석하지 않고 401이다.</li>
@@ -317,10 +319,12 @@
 <li>이메일은 대소문자를 가리지 않는다. DB에 <code>lower(email)</code> 고유 색인을 둔다.</li>
 <li>예제 회원 세 명(관리자 포함)은 같은 비밀번호(<code>BOOKS_SEED_PASSWORD</code>)를 받는다. 실습 편의를 위한 것이다. 회원마다 따로 해시하므로 저장값은 서로 다르다.</li>
 <li>예제 데이터를 넣는 주소(<code>POST /_debug/reset</code>)는 로그인 없이 표를 비우고 예제 회원을 다시 만든다. 그래서 서버 환경 변수 <code>BOOKS_DEBUG_ROUTES=1</code>일 때만 열고, 없으면 404로 답한다(시험 <code>test_debug_routes_closed_by_default</code>). 실제 서비스라면 이런 주소를 두지 않는다.</li>
+<li>초기화하면 JWT 서명 키도 새로 만든다. 초기화는 차단 목록을 비우고 회원을 같은 번호로 다시 만들기 때문에, 키를 그대로 두면 로그아웃해서 막힌 JWT가 만료 전이라면 초기화 뒤에 다시 통한다. 키를 바꾸면 초기화 전에 만든 JWT는 로그아웃 여부와 관계없이 모두 무효가 된다. <code>BOOKS_JWT_SECRET</code>을 정해 두었어도 초기화 뒤에는 무작위 키로 바뀐다(실습용 주소에서만 일어나는 일이다). (근거: 직접 확인(실행). 시험 <code>test_logged_out_jwt_stays_rejected_after_reset</code>, <code>test_any_jwt_issued_before_reset_is_rejected</code>)</li>
 <li>비밀번호 길이 상한은 256글자다. 아주 긴 값으로 해시 계산을 오래 붙잡는 요청을 막으려는 것이다. argon2id는 bcrypt와 달리 72바이트 한계가 없다.</li>
 <li>이메일에 NUL 문자가 들어 있으면 422로 막는다(5단계에서 PostgreSQL 오류로 500이 나던 경우와 같은 처리).</li>
 <li>비밀번호가 응답과 로그에 남지 않는지: 시험 <code>test_password_not_in_responses_or_logs</code>가 앱 로그를 모두 잡은 채로 다섯 요청을 보낸다. ① 로그인 성공 ② 틀린 비밀번호 ③ 이메일 형식 오류(422) ④ 모르는 필드에 비밀번호 값을 담은 요청(422) ⑤ 해시 확인 중 예상하지 못한 오류(500). 다섯 응답 본문과 로그 어디에도 비밀번호가 없음을 확인한다. 422 응답은 틀린 필드의 이름과 위치만 담고 값은 담지 않는다. 범위: 시험한 입력과 예외에 한정된다. 500 처리기는 예외 메시지와 호출 기록을 로그에 남기므로, 비밀번호를 예외 메시지에 넣는 코드가 생기면 로그에 남는다. uvicorn의 접속 로그는 주소와 상태 코드만 남기고 본문은 남기지 않지만, 이 시험이 잡는 범위 밖이다. (근거: 직접 확인(실행). 접속 로그는 서버를 띄워 본 화면으로 확인)</li>
 <li>토큰이 든 응답에는 <code>Cache-Control: no-store</code>와 <code>Pragma: no-cache</code>를 붙인다. RFC 6749 5.1절이 토큰 응답에 요구하는 헤더다. (근거: 문서, 직접 확인(실행))</li>
+<li>인증 정보(<code>Authorization</code> 헤더나 세션 쿠키)를 실은 요청의 응답과, 모든 401·403 응답에도 <code>Cache-Control: no-store</code>를 붙인다(main.py의 미들웨어). HTTP 캐시 규칙(RFC 9111 3.5절)은 <code>Authorization</code> 헤더가 있는 요청의 응답을 공유 캐시가 함부로 저장하지 못하게 하지만, 쿠키로 인증한 요청에는 그 헤더가 없다. 그러면 중간 캐시(프록시, CDN)가 한 회원의 <code>GET /me</code>나 대여 기록을 저장해 다른 사람에게 줄 수 있다. 인증 정보 없이 오는 공개 조회(책 목록)에는 붙이지 않는다. (근거: 문서, 직접 확인(실행). 시험 <code>test_private_responses_are_not_stored</code>, <code>test_401_and_403_are_not_stored</code>, <code>test_cookie_authenticated_read_is_not_stored</code>, <code>test_public_read_without_credentials_keeps_default</code>)</li>
 </ul>
 </section>
 <h2>실험 전 내 예상 (직접 쓰기)</h2>
@@ -757,7 +761,7 @@ curl.exe -s -D - https://api.stripe.com/v1/charges
 <li>argon2 설정값을 나중에 올리는 방법(로그인에 성공했을 때 새 설정으로 다시 해시해 저장하기)은 구현하지 않았다. argon2-cffi 25.1.0에는 이 판단을 돕는 메서드(<code>PasswordHasher.check_needs_rehash</code>)가 있다(있는 것만 확인했고 쓰지는 않았다).</li>
 <li>차단 목록에서 만료된 행을 지우는 작업은 만들지 않았다.</li>
 <li>JWT의 발급자(<code>iss</code>)와 대상(<code>aud</code>)은 확인하지 않는다. 서명 키를 이 서버 하나만 갖는다는 전제다. HS256은 키 하나로 서명과 확인을 모두 하므로, 키를 가진 쪽은 누구든 토큰을 만들 수 있다. 서버 프로세스를 여러 개 띄우면서 <code>BOOKS_JWT_SECRET</code>과 <code>BOOKS_CSRF_SECRET</code>을 정하지 않으면 프로세스마다 키가 달라 토큰이 서로 통하지 않는다.</li>
-<li>시험 전용 DB 보호는 주소 문자열에서 호스트, 포트, DB 이름을 비교하는 것뿐이다(5단계에서 가져옴). 같은 DB를 다른 표기(예: <code>localhost</code>와 <code>127.0.0.1</code>)로 가리키면 막지 못한다.</li>
+<li>시험 전용 DB 보호는 두 단계다. ① 주소에서 호스트, 포트, DB 이름만 비교한다(계정과 비밀번호는 보지 않으므로 계정만 다른 주소도 같은 DB로 본다). ② 두 DB에 접속할 수 있으면 실제 DB 이름(<code>current_database()</code>)과 서버 쪽 포트(<code>inet_server_port()</code>)를 비교해, <code>localhost</code>와 <code>127.0.0.1</code>처럼 표기만 다른 경우도 막는다. 5단계에도 같은 보호를 넣었다. 남는 빈틈: 서버용 DB에 아직 접속할 수 없을 때(만들기 전)는 ②를 건너뛴다. 서로 다른 PostgreSQL 서버가 같은 포트와 같은 DB 이름을 쓰면 다른 DB인데도 같다고 보고 멈춘다(안전한 쪽으로 틀린다). (근거: 직접 확인(실행). 시험 <code>test_guard.py</code> 6개, 5단계와 6단계에 같은 파일)</li>
 <li>정지된 회원의 JWT를 바로 막는 방법(회원 단위 차단, 토큰 발급 시각 비교)은 구현하지 않았다.</li>
 <li>JWT 서명은 키 하나를 공유하는 HS256만 썼다. 공개 키로 확인하는 방식(RS256, EdDSA)과 키를 바꾸는 방법(키 번호 <code>kid</code>)은 다루지 않았다.</li>
 <li>서버를 다시 켜면 <code>BOOKS_JWT_SECRET</code>과 <code>BOOKS_CSRF_SECRET</code>을 정하지 않은 경우 키가 새로 만들어진다. 그때 기존 JWT와 쿠키 로그인의 CSRF 토큰은 모두 무효가 된다. 세션 토큰은 DB에 있으므로 헤더로 보내면 계속 통한다.</li>
