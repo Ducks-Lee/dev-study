@@ -36,8 +36,40 @@ services:
       - pgarchive:/var/lib/postgresql/archive:ro
       - pgbackup:/var/lib/postgresql/backup:ro
 
+  # 6단계: 데이터 모델 비교용 서버. 평소에는 뜨지 않는다.
+  # 시작: docker compose --profile models up -d mongo redis neo4j
+  # 종료: docker compose --profile models stop mongo redis neo4j
+  mongo:
+    image: mongo:8.0.4
+    profiles: ["models"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodata:/data/db
+
+  redis:
+    image: redis:7.4.2
+    profiles: ["models"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]   # 기본은 지속성 끔. 실험에서 바꾼다
+    ports:
+      - "6379:6379"
+
+  neo4j:
+    image: neo4j:5.26.0-community
+    profiles: ["models"]
+    environment:
+      NEO4J_AUTH: neo4j/studystudy
+      NEO4J_server_memory_heap_max__size: 1G
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4jdata:/data
+
 volumes:
   pgdata:
   pgarchive:
   pgbackup:
   pgrestore:
+  mongodata:
+  neo4jdata:
