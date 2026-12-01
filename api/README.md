@@ -269,7 +269,7 @@ python -m pip install --user -r requirements.txt
 | 9 | 서버용 DB(`library_s09`)를 만들고 표 구조를 최신으로 올리기 (접속 오류가 나면 몇 초 뒤 다시 실행) | `python setup_db.py` |
 | 9 | 실습용 주소 열기 (예제 데이터를 넣는 `/_debug/reset`을 쓰려면 필요하다. 실습할 때만 켠다) | `$env:BOOKS_DEBUG_ROUTES="1"` |
 | 9 | 요청 수 제한을 작게 정하기 (429를 직접 보려고. 기본은 `token_bucket:120/60`) | `$env:BOOKS_RATE_LIMIT="fixed:5/60"` |
-| 9 | 서버 실행 (8단계와 같은 환경 변수를 쓰고, 캐시와 요청 수 제한 설정을 더 읽는다. 목록은 `layered/main.py` 머리말. 버전 방식은 8단계의 `BOOKS_VERSIONING`을 그대로 읽고, 정하지 않으면 `path`다. 예제 회원으로 로그인해 고치기까지 해 보려면 6단계 행의 `BOOKS_SEED_PASSWORD`도 정한다) | `python -m uvicorn layered.main:app --port 8074 --http h11` |
+| 9 | 서버 실행 (8단계와 같은 환경 변수를 쓰고, 캐시와 요청 수 제한 설정을 더 읽는다. 목록은 `layered/main.py` 머리말. 버전 방식은 8단계의 `BOOKS_VERSIONING`을 그대로 읽고, 정하지 않으면 `path`다. 예제 회원으로 로그인해 고치기까지 해 보려면 6단계 행의 `BOOKS_SEED_PASSWORD`도 정한다. `--no-proxy-headers`는 uvicorn이 `X-Forwarded-For`로 클라이언트 주소를 바꾸지 못하게 한다. 끄지 않으면 같은 컴퓨터에서 이 헤더를 써 넣어 요청 수 제한을 피할 수 있다. 프록시 뒤에 둘 때는 앱의 trusted 방식(`BOOKS_CLIENT_IP=trusted`, `BOOKS_TRUSTED_PROXIES`) 하나만 쓴다) | `python -m uvicorn layered.main:app --port 8074 --http h11 --no-proxy-headers` |
 | 9 | 서버에 예제 데이터 넣기 (표를 비우고 책 4권과 예제 회원을 다시 넣음. 넣지 않으면 목록이 비어 있다) | `curl.exe -X POST http://127.0.0.1:8074/_debug/reset` |
 | 9 | 책 한 권 읽기 (응답의 `ETag` 값을 다음 행에 쓴다) | `curl.exe -i http://127.0.0.1:8074/v2/books/1` |
 | 9 | 같은 판이면 304 받기 (`v1-...`를 받은 `ETag` 값으로 바꾼다. 큰따옴표도 값의 일부라서 PowerShell 5.1에서는 작은따옴표 안에 `\"`로 쓴다. PowerShell 7.3 이상은 외부 명령에 인수를 넘기는 방식이 달라 이 따옴표가 그대로 맞는지 확인하지 않았다) | `curl.exe -i http://127.0.0.1:8074/v2/books/1 -H 'If-None-Match: \"v1-...\"'` |

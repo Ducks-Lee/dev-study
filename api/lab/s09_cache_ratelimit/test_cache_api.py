@@ -185,6 +185,29 @@ class CacheApi:
                            431, "header-too-large")
         self.assertEqual(self.c.get("/v2/books/1").json(), before)  # 고치지 않았다
 
+    def test_list_etag_changes_when_next_page_appears(self):
+        """모양 1(배열)은 본문에 다음 쪽 정보가 없다. 다섯째 책이 생겨 첫 쪽(4권)에 다음 쪽 링크가 생기면, 본문이 같아도 ETag 가 달라야 한다.
+        304 에도 지금의 쪽 이동 Link 와 폐지 안내 Link 를 함께 보낸다(304 의 헤더가 캐시에 저장한 헤더를 바꾸므로)."""
+        path = "/v1/books?page_size=4"
+        first = self.c.get(path)
+        self.assertEqual(len(first.json()), 4)
+        self.assertNotIn('rel="next"', first.headers.get("link", ""))
+        same = self.c.get(path, headers={"If-None-Match": first.headers["etag"]})
+        self.assertEqual(same.status_code, 304)
+        self.assertNotIn("link", same.headers)  # 쪽 이동 링크가 없으면 Link 를 보내지 않는다(저장한 폐지 안내 Link 가 남는다)
+        self.assertEqual(self.c.post("/v2/books", json={"title": "다섯째", "author": "저자", "isbn": isbn13(900), "copies": 1},
+                                     headers=self.admin).status_code, 201)
+        after = self.c.get(path, headers={"If-None-Match": first.headers["etag"]})
+        self.assertEqual(after.status_code, 200)  # 예전에는 본문(첫 4권)이 같아서 304 였다
+        self.assertEqual(after.content, first.content)
+        self.assertIn('rel="next"', after.headers["link"])
+        again = self.c.get(path, headers={"If-None-Match": after.headers["etag"]})
+        self.assertEqual(again.status_code, 304)
+        self.assertIn('rel="next"', again.headers["link"])
+        self.assertIn('rel="deprecation"', again.headers["link"])
+        v2 = self.c.get("/v2/books?page_size=4")  # 모양 2는 본문에 next_cursor 가 있어 원래도 ETag 가 달랐다. 304 의 Link 만 확인
+        self.assertIn('rel="next"', self.c.get("/v2/books?page_size=4", headers={"If-None-Match": v2.headers["etag"]}).headers["link"])
+
     def test_delete_honors_if_match(self):
         tag = self.c.get("/v2/books/1").headers["etag"]
         self.c.patch("/v2/books/1", json={"copies": 4}, headers=self.admin)
@@ -259,6 +282,15 @@ class CacheApi:
         self.s.http.client_ip_mode = "leftmost"
         codes = [self.c.get("/v2/books/1", headers={"X-Forwarded-For": f"6.6.7.{i}"}).status_code for i in range(5)]
         self.assertEqual(codes, [200] * 5)
+
+    def test_forwarded_for_on_several_lines(self):
+        """프록시가 X-Forwarded-For 를 새 줄로 덧붙여도 모든 줄을 받은 순서대로 이어 읽는다(RFC 9110 5.3).
+        첫 줄만 읽으면 클라이언트가 쓴 값(6.6.6.N)이 열쇠가 되어, 값을 바꿔 가며 제한을 피한다."""
+        self.limit(ratelimit.FixedWindow(1, 60, MemoryCounterStore()))
+        self.s.http.client_ip_mode, self.s.http.trusted_proxies = "trusted", frozenset({"testclient"})
+        codes = [self.c.get("/v2/books/1", headers=[("X-Forwarded-For", f"6.6.6.{i}"), ("X-Forwarded-For", "203.0.113.7")]).status_code
+                 for i in range(3)]
+        self.assertEqual(codes, [200, 429, 429])  # 열쇠는 프록시가 적은 203.0.113.7 하나
 
     def test_login_limit(self):
         self.limit(None, ratelimit.FixedWindow(2, 300, MemoryCounterStore()))
@@ -484,6 +516,10 @@ class PgLostUpdateWithoutLock(PgBase, unittest.TestCase):
 
             with self.assertRaises(PreconditionFailed):
                 lib.change_book(admin, 1, {"copies": 5}, sneaky)
+            self.assertEqual(lib.get_book(1).copies, 8)
+            # 지우기도 같다: 조건을 확인한 뒤 다른 연결이 고치면, 판 번호 조건(DELETE … AND version)에 걸려 지우지 않고 412
+            with self.assertRaises(PreconditionFailed):
+                lib.delete_book(admin, 1, sneaky)
             self.assertEqual(lib.get_book(1).copies, 8)
         finally:
             self.pg.lock_mode = old

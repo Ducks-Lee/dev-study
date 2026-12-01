@@ -872,8 +872,8 @@
 </tr>
 <tr>
 <td>9</td>
-<td>서버 실행 (8단계와 같은 환경 변수를 쓰고, 캐시와 요청 수 제한 설정을 더 읽는다. 목록은 <code>layered/main.py</code> 머리말. 버전 방식은 8단계의 <code>BOOKS_VERSIONING</code>을 그대로 읽고, 정하지 않으면 <code>path</code>다. 예제 회원으로 로그인해 고치기까지 해 보려면 6단계 행의 <code>BOOKS_SEED_PASSWORD</code>도 정한다)</td>
-<td><code>python -m uvicorn layered.main:app --port 8074 --http h11</code></td>
+<td>서버 실행 (8단계와 같은 환경 변수를 쓰고, 캐시와 요청 수 제한 설정을 더 읽는다. 목록은 <code>layered/main.py</code> 머리말. 버전 방식은 8단계의 <code>BOOKS_VERSIONING</code>을 그대로 읽고, 정하지 않으면 <code>path</code>다. 예제 회원으로 로그인해 고치기까지 해 보려면 6단계 행의 <code>BOOKS_SEED_PASSWORD</code>도 정한다. <code>--no-proxy-headers</code>는 uvicorn이 <code>X-Forwarded-For</code>로 클라이언트 주소를 바꾸지 못하게 한다. 끄지 않으면 같은 컴퓨터에서 이 헤더를 써 넣어 요청 수 제한을 피할 수 있다. 프록시 뒤에 둘 때는 앱의 trusted 방식(<code>BOOKS_CLIENT_IP=trusted</code>, <code>BOOKS_TRUSTED_PROXIES</code>) 하나만 쓴다)</td>
+<td><code>python -m uvicorn layered.main:app --port 8074 --http h11 --no-proxy-headers</code></td>
 </tr>
 <tr>
 <td>9</td>

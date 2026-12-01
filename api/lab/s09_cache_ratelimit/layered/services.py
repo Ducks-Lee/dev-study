@@ -141,8 +141,8 @@ class LibraryService:
             return saved
 
     def delete_book(self, who: Principal, book_id: int, precondition: Callable[[Book], bool] | None = None) -> None:
-        """precondition: change_book 과 같다(If-Match). 9단계 교차검토에서 더함. 잠그지 않는 설정(lock_mode=none)에서는
-        확인과 지우기 사이에 끼어든 수정을 잡지 못한다(지우기는 판 번호 조건 없이 한다)."""
+        """precondition: change_book 과 같다(If-Match). 9단계 교차검토에서 더함. 조건이 있으면 지우기도 읽은 판일 때만 한다
+        (DELETE … AND version = 읽은 판). 그래서 행을 잠그지 않는 설정(lock_mode=none)에서도, 확인과 지우기 사이에 끼어든 수정을 412 로 잡는다."""
         domain.ensure_admin(who)
         with self.repo.transaction():
             current = self._book(book_id)
@@ -150,7 +150,11 @@ class LibraryService:
                 raise domain.PreconditionFailed(f"책 {book_id}번은 요청이 가리킨 판이 아닙니다. 다시 읽고(GET) 지우세요",
                                                 book_id=book_id)
             domain.ensure_can_delete(book_id, self.repo.count_active_by_book(book_id))
-            self.repo.delete_book(book_id)
+            if not self.repo.delete_book(book_id, current.version if precondition is not None else None):
+                if precondition is None:
+                    raise domain.not_found("book", book_id)  # 읽은 뒤 지우기 전에 다른 요청이 지웠다(잠그지 않는 설정)
+                raise domain.PreconditionFailed(f"책 {book_id}번을 다른 요청이 먼저 고쳤습니다. 다시 읽고(GET) 지우세요",
+                                                book_id=book_id)
 
     # --- 회원과 대여: 본인과 관리자만 ---
     def pinned_api_version(self, who: Principal, latest: str) -> str:

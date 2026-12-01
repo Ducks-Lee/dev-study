@@ -120,10 +120,14 @@ class MemoryRepository:
         self.books[book.id] = saved
         return saved
 
-    def delete_book(self, book_id: int) -> None:
+    def delete_book(self, book_id: int, expected_version: int | None = None) -> bool:
         self._count()
+        current = self.books.get(book_id)
+        if current is None or (expected_version is not None and current.version != expected_version):
+            return False
         self.rentals = {i: r for i, r in self.rentals.items() if r.book_id != book_id}
         del self.books[book_id]
+        return True
 
     # --- 회원과 대여 ---
     def get_member(self, member_id: int) -> Member | None:

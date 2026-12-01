@@ -47,7 +47,10 @@
 - BOOKS_TRUSTED_PROXIES:  믿는 프록시 IP 를 쉼표로 나열(BOOKS_CLIENT_IP=trusted 일 때 필요)
 
 실행 (s09_cache_ratelimit 폴더에서, PostgreSQL 을 먼저 띄우고 마이그레이션한 뒤):
-    python -m uvicorn layered.main:app --port 8074 --http h11
+    python -m uvicorn layered.main:app --port 8074 --http h11 --no-proxy-headers
+--no-proxy-headers: uvicorn 은 기본으로 127.0.0.1 을 믿는 프록시로 보고, 앱에 넘기기 전에 X-Forwarded-For 로 연결 상대 주소를 바꾼다.
+그러면 같은 컴퓨터의 클라이언트가 이 헤더를 써 넣어 요청 수 제한의 열쇠(ip:…)를 바꿀 수 있다(실험 8). 그래서 끈다.
+프록시 뒤에 둘 때는 uvicorn 이 아니라 앱의 trusted 방식(BOOKS_CLIENT_IP=trusted, BOOKS_TRUSTED_PROXIES) 하나로만 X-Forwarded-For 를 믿는다(두 곳에서 따로 믿으면 어느 값이 열쇠가 되는지 헷갈린다).
 """
 
 import ipaddress
@@ -400,7 +403,10 @@ def rate_key(request: Request, policy: HttpPolicy) -> str:
     if who is not None:
         return f"member:{who.member_id}"
     peer = request.client.host if request.client else None
-    return "ip:" + limits_http.client_ip(peer, request.headers.get("x-forwarded-for"), policy.client_ip_mode, policy.trusted_proxies)
+    # 같은 이름의 헤더가 여러 줄이면 받은 순서대로 쉼표로 이은 한 값이다(RFC 9110 5.3). 프록시가 줄을 새로 덧붙이는 경우
+    # 첫 줄만 읽으면 프록시가 적은 값을 놓치고 클라이언트가 쓴 값을 믿게 된다. 길이 상한은 이은 값에 건다(client_ip)
+    forwarded = ", ".join(request.headers.getlist("x-forwarded-for")) or None
+    return "ip:" + limits_http.client_ip(peer, forwarded, policy.client_ip_mode, policy.trusted_proxies)
 
 
 def _merge(existing: str | None, value: str) -> str:
@@ -454,7 +460,10 @@ def create_app(mode: str = "path") -> FastAPI:
             policy = versions.DEPRECATIONS.get(selected.shape) if mode != "none" else None
             if policy is not None:
                 response.headers.update(policy.headers())
-                response.headers["Link"] = versions.add_link(response.headers.get("Link"), policy.link())
+                # 304 의 헤더는 캐시가 저장한 응답의 같은 이름 헤더를 바꾼다(RFC 9111 4.3.4). 쪽 이동 Link 가 없는 304 에
+                # 폐지 안내 Link 만 붙이면 저장한 쪽 이동 링크가 지워지므로, 그때는 Link 를 붙이지 않는다(저장한 Link 가 그대로 남는다)
+                if response.status_code != 304 or "link" in response.headers:
+                    response.headers["Link"] = versions.add_link(response.headers.get("Link"), policy.link())
             route = request.scope.get("route")
             usage_log.info("api_version=%s how=%s method=%s route=%s status=%s", selected.label, selected.how,
                            request.method, getattr(route, "path", "?"), response.status_code)

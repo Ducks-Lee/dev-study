@@ -364,13 +364,16 @@ def build_router(get_library: Callable[[], LibraryService], get_auth: Callable[[
             body["total"] = result.total
         adapter = LIST_ADAPTERS[current]
         content = adapter.dump_json(adapter.validate_python(body["items"] if current == 1 else body), exclude_unset=True)
-        if policy.list_etag != "summary":
-            tag = http_cache.body_etag(content)  # 본문을 다 만든 뒤에야 계산할 수 있다
-            if list_outcome(request, tag) == NOT_MODIFIED:
-                return Response(status_code=304, headers={"ETag": str(tag), **cache_headers})
-        headers = {"ETag": str(tag), **cache_headers}
+        headers = {**cache_headers}
         if link is not None:
             headers["Link"] = link
+        if policy.list_etag != "summary":
+            # 본문을 다 만든 뒤에야 계산할 수 있다. 쪽 이동 Link 도 함께 넣는다. 모양 1(배열)은 본문에 다음 쪽 정보가 없어서,
+            # 책이 늘어 다음 쪽이 생겨도 본문만 보면 같다(그러면 옛 ETag 로 304 를 받은 클라이언트가 다음 쪽을 모른다)
+            tag = http_cache.body_etag(content, link)
+            if list_outcome(request, tag) == NOT_MODIFIED:
+                return Response(status_code=304, headers={"ETag": str(tag), **headers})  # 304 에도 지금의 Link 를 보낸다
+        headers["ETag"] = str(tag)
         return Response(content, media_type="application/json", headers=headers)
 
 

@@ -227,10 +227,15 @@ class PgRepository:
             raise
         return None if row is None else _book(row)
 
-    def delete_book(self, book_id: int) -> None:
+    def delete_book(self, book_id: int, expected_version: int | None = None) -> bool:
+        """expected_version 을 주면 DELETE … AND version = %s 로 조건과 지우기를 한 문장에 한다(조건부 저장과 같은 이유).
+        False 면 호출한 쪽이 트랜잭션을 되돌린다(앞에서 지운 반납 기록도 함께 되돌아간다)."""
         self._q("DELETE FROM rentals WHERE book_id = %s AND returned", (book_id,))
+        sql, params = "DELETE FROM books WHERE id = %s", (book_id,)
+        if expected_version is not None:
+            sql, params = sql + " AND version = %s", (book_id, expected_version)
         try:
-            self._q("DELETE FROM books WHERE id = %s", (book_id,))
+            return self._q(sql + " RETURNING id", params).fetchone() is not None
         except errors.ForeignKeyViolation as e:
             # 외래 키는 반납 여부를 모른다. 대여 기록이 하나라도 남으면 막는다. 바로 위에서 반납된 기록을 지웠으므로
             # 여기서 남은 것은 반납되지 않은 대여다(규칙 검사를 지나친 경우의 마지막 방어). 다른 외래 키면 그대로 올린다

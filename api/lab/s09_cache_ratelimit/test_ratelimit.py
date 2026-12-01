@@ -43,6 +43,23 @@ class Algorithms(unittest.TestCase):
         self.assertEqual(burst(lim, "k", 5.9, 1), 0)
         self.assertEqual(burst(lim, "k", 6.0, 2), 1)
 
+    def test_token_bucket_ignores_out_of_order_time(self):
+        """시각을 잰 순서와 잠금을 얻은 순서가 다를 수 있다(시각은 스레드에 넘기기 전에 잰다). 더 이른 시각이 늦게 와도
+        마지막 계산 시각을 뒤로 돌리지 않는다. 돌리면 다음 호출이 이미 계산한 6초만큼 토큰을 또 채워 하나를 더 통과시킨다."""
+        lim = ratelimit.TokenBucket(10, 60)  # 6초에 1개씩 찬다
+        self.assertEqual(burst(lim, "k", 60.0, 10), 10)
+        self.assertFalse(lim.hit("k", 54.0).allowed)  # 늦게 도착한 이른 시각
+        self.assertFalse(lim.hit("k", 60.0).allowed)  # 예전 코드는 여기서 통과시켰다
+        self.assertTrue(lim.hit("k", 66.0).allowed)
+
+    def test_sliding_log_keeps_order_for_out_of_order_time(self):
+        """이른 시각이 늦게 와도 기록을 시각 순서로 둔다. 앞에서부터 지우는 규칙이 순서에 기대기 때문이다."""
+        lim = ratelimit.SlidingLog(2, 60)
+        self.assertTrue(lim.hit("k", 30.0).allowed)
+        self.assertTrue(lim.hit("k", 10.0).allowed)  # 늦게 도착한 이른 시각
+        self.assertTrue(lim.hit("k", 70.5).allowed)  # 10초 기록은 60초가 지나 빠졌다(예전 코드는 30초 기록에 막혀 못 지웠다)
+        self.assertFalse(lim.hit("k", 71.0).allowed)
+
     def test_keys_are_separate(self):
         lim = ratelimit.FixedWindow(1, 60, MemoryCounterStore())
         self.assertTrue(lim.hit("a", 1).allowed)

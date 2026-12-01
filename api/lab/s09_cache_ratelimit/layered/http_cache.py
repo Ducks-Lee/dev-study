@@ -198,10 +198,14 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def body_etag(content: bytes) -> EntityTag:
-    """본문 바이트의 해시로 만든 강한 ETag. 본문을 다 만들어야 계산할 수 있다(DB 조회와 직렬화를 줄이지 못한다).
+def body_etag(content: bytes, link: str | None = None) -> EntityTag:
+    """본문 바이트(와 쪽 이동 Link 헤더)의 해시로 만든 강한 ETag. 본문을 다 만들어야 계산할 수 있다(DB 조회와 직렬화를 줄이지 못한다).
+    link: 응답의 일부인 Link 헤더 값. 본문이 같아도 다음 쪽 링크가 생기거나 없어지면 ETag 가 달라져야 한다.
     SHA-256 의 앞 16바이트(128비트)를 쓴다. 우연히 겹칠 확률은 무시할 만큼 작다."""
-    return EntityTag(False, _b64(hashlib.sha256(content).digest()[:16]))
+    digest = hashlib.sha256(content)
+    if link is not None:
+        digest.update(b"\nLink: " + link.encode("utf-8"))
+    return EntityTag(False, _b64(digest.digest()[:16]))
 
 
 def version_etag(version: int, created_at: datetime | None) -> EntityTag:

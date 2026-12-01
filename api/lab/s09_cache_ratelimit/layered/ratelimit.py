@@ -15,6 +15,7 @@
 허용하지 않은 요청도 FixedWindow 는 센다(카운터를 먼저 올리고 비교한다). 나머지 셋은 허용한 요청만 센다.
 """
 
+import bisect
 import math
 import threading
 from collections import deque
@@ -75,7 +76,8 @@ class SlidingLog:
                 log.popleft()
             allowed = len(log) < self.limit
             if allowed:
-                log.append(now)
+                # 시각이 거꾸로 온 호출(늦게 잰 호출이 먼저 잠금을 얻은 경우)도 기록을 시각 순서로 둔다. 앞에서부터 지우는 규칙이 이 순서에 기댄다
+                bisect.insort(log, now)
             oldest_out = log[0] + self.window - now if log else self.window  # 가장 오래된 기록이 빠질 때까지
             return Decision(allowed, self.limit, self.limit - len(log), 0.0 if allowed else oldest_out, oldest_out)
 
@@ -133,7 +135,9 @@ class TokenBucket:
             allowed = tokens >= 1
             if allowed:
                 tokens -= 1
-            self.buckets[key] = (tokens, now)
+            # 시각은 스레드에 넘기기 전에 재므로, 늦게 잰 호출이 먼저 잠금을 얻을 수 있다. 더 이른 시각을 저장하면 다음 호출이
+            # 이미 계산한 시간만큼 토큰을 또 채운다. 그래서 마지막 시각은 뒤로 돌리지 않는다
+            self.buckets[key] = (tokens, max(last, now))
             retry = 0.0 if allowed else (1 - tokens) / self.rate
             return Decision(allowed, self.limit, math.floor(tokens), retry, None)
 
