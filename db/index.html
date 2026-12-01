@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DB 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+
+<h1>DB 학습</h1>
+<p>DBMS를 상황에 맞게 고르고, 그 이유를 설명할 수 있게 되는 것이 목표다.</p>
+<blockquote>
+<p>설명의 근거는 두 가지다. 하나는 내부 구조이고, 다른 하나는 직접 해 본 실험 결과다.</p>
+</blockquote>
+<h2>학습 방법</h2>
+<ol>
+<li><a href="00-selection-questions.html">선택 기준 질문 목록</a>을 목차로 삼는다.</li>
+<li>질문에 답하는 내부 구조를 주제별로 학습한다.</li>
+<li>주제마다 실험 환경에서 직접 실험하고 수치를 기록한다.</li>
+<li>질문 목록의 "내 답"을 채운다.</li>
+<li>모든 주제를 마치면 나만의 선택 가이드를 쓴다.</li>
+</ol>
+<h2>정리하는 형식</h2>
+<p>"A를 골랐다"로 끝내지 않는다.</p>
+<p>대신 이렇게 쓴다. "A를 고르면 무엇을 얻고 무엇을 포기하는가. 어떤 상황이면 B가 나은가."</p>
+<p>결론마다 근거의 종류를 붙인다. 직접 측정한 것인지, 공식 문서에 있는 것인지, 가정한 상황인지 구분한다.</p>
+<h2>단순한 결론을 경계한다</h2>
+<p>아래 예처럼 "X면 무조건 Y" 식의 결론은 틀리기 쉽다. 선택 가이드를 쓸 때 다시 확인한다.</p>
+<ul>
+<li>형태가 자유로운 데이터라고 꼭 문서형 DB가 필요한 것은 아니다. PostgreSQL도 <code>jsonb</code>와 재귀 쿼리로 상당 부분을 다룬다.</li>
+<li>키 조회가 많다고 꼭 해시 인덱스가 나은 것은 아니다. B-tree 인덱스도 키 조회를 잘하고, 범위 조회까지 된다.</li>
+<li>쓰기가 많다고 꼭 LSM-tree가 나은 것은 아니다. LSM-tree는 파일을 합치는 작업에 따로 비용이 든다.</li>
+<li>서로 다른 행을 고치는 두 트랜잭션도 함께 지켜야 할 규칙을 깰 수 있다. 예: 당직자가 최소 한 명 있어야 하는데, 두 사람이 동시에 빠지는 경우.</li>
+<li>거래 처리와 분석 중 하나만 골라야 하는 것은 아니다. 두 방식을 한 DB에서 함께 쓰는 제품도 있다.</li>
+</ul>
+<h2>진행 상황</h2>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>주제</th>
+<th>상태</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>관계형 모델</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>2</td>
+<td>인덱스와 실행 계획</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>3</td>
+<td>트랜잭션</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>4</td>
+<td>저장 구조</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>5</td>
+<td>로그와 복구</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>6</td>
+<td>데이터 모델과 특화된 접근 방식</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>7</td>
+<td>행 저장과 열 저장</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>8</td>
+<td>복제와 고가용성</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>9</td>
+<td>분산</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>10</td>
+<td>운영</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>마지막</td>
+<td>나만의 DBMS 선택 가이드</td>
+<td>시작 전</td>
+</tr>
+</tbody>
+</table>
+<h2>실험 환경</h2>
+<p>실험은 Docker로 띄운 PostgreSQL 17에서 한다. 명령은 모두 <code>db/lab</code> 폴더에서 실행한다.</p>
+<table>
+<thead>
+<tr>
+<th>하려는 일</th>
+<th>명령</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>시작</td>
+<td><code>docker compose up -d</code></td>
+</tr>
+<tr>
+<td>접속</td>
+<td><code>docker compose exec postgres psql -U study -d study</code></td>
+</tr>
+<tr>
+<td>종료 (데이터는 남김)</td>
+<td><code>docker compose down</code></td>
+</tr>
+<tr>
+<td>초기화 (데이터까지 삭제)</td>
+<td><code>docker compose down -v</code></td>
+</tr>
+</tbody>
+</table>
+<p>지금 환경으로는 1–4단계와 6단계, 10단계 일부를 실험할 수 있다. 나머지는 해당 단계에 도달하면 환경을 늘린다.</p>
+<ul>
+<li>5단계: WAL 보관 설정과 복원용 서버를 추가한다.</li>
+<li>8단계: 대기 서버(복제본)를 추가한다.</li>
+<li>4단계와 7단계의 비교: LSM-tree 엔진(예: RocksDB)이나 열 저장 엔진(예: DuckDB)을 따로 둔다.</li>
+<li>9단계: 컴퓨터 한 대 안의 컨테이너로는 실제 지역 간 지연과 장애를 재현하지 못한다. 이 부분은 공식 자료와 사례로 정리한다.</li>
+</ul>
+<h2>문서를 고치고 HTML로 보는 방법</h2>
+<p>원본은 md 파일이다. 읽을 때는 같은 이름의 HTML 파일을 브라우저로 연다.</p>
+<p>md를 고친 뒤에는 <code>db</code> 폴더에서 아래 명령으로 HTML을 다시 만든다.</p>
+<pre><code>python tools/build_html.py
+</code></pre>
+<ul>
+<li>처음 한 번은 <code>python -m pip install --user markdown</code>으로 변환 패키지를 설치한다.</li>
+<li><code>README.md</code>는 <code>index.html</code>이 된다.</li>
+<li>이름이 <code>_</code>로 시작하는 파일(틀)은 변환하지 않는다.</li>
+</ul>
+<h2>폴더 안내</h2>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>용도</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>README.md</code></td>
+<td>이 문서. 학습 방법과 진행 상황</td>
+</tr>
+<tr>
+<td><code>00-selection-questions.md</code></td>
+<td>선택 기준 질문과 학습 순서</td>
+</tr>
+<tr>
+<td><code>_template.md</code></td>
+<td>주제 정리 틀. 새 주제를 시작할 때 복사한다</td>
+</tr>
+<tr>
+<td><code>assets/style.css</code></td>
+<td>HTML 페이지가 함께 쓰는 스타일</td>
+</tr>
+<tr>
+<td><code>tools/build_html.py</code></td>
+<td>md를 HTML로 바꾸는 스크립트</td>
+</tr>
+<tr>
+<td><code>lab/</code></td>
+<td>실험 환경과 실험용 SQL</td>
+</tr>
+</tbody>
+</table>
+<h2>함께 읽을 자료</h2>
+<ul>
+<li>중심 책: 『데이터 중심 애플리케이션 설계』(Martin Kleppmann)</li>
+<li><a href="https://www.postgresql.org/docs/">PostgreSQL 공식 문서</a></li>
+<li>회사 기술 블로그의 장애·교체 사례. 주제별로 찾아서 정리 파일의 "실제 사례"에 적는다.</li>
+</ul>
+</main>
+</body>
+</html>

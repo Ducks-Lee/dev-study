@@ -1,0 +1,22 @@
+# DB 실험용 환경
+# 시작: docker compose up -d
+# 접속: docker compose exec postgres psql -U study -d study
+# 종료: docker compose down        (데이터 유지)
+# 초기화: docker compose down -v   (데이터까지 삭제)
+#
+# 다른 DBMS(MySQL, MongoDB, Redis 등)는 비교 실험이 필요한 주제에 도달했을 때 추가한다.
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

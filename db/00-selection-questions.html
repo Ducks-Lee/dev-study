@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DBMS 선택 기준 질문 목록 — DB 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">DB 학습</a></nav>
+<h1>DBMS 선택 기준 질문 목록</h1>
+<p>DBMS를 고를 때 실제로 따지는 질문들이다. 이 목록이 DB 학습 전체의 목차가 된다.</p>
+<blockquote>
+<p>처음에는 질문만 읽고, 답은 비워 둔다.</p>
+<p>주제 하나를 마칠 때마다 관련 질문의 "내 답"을 채운다.</p>
+</blockquote>
+<h2>1. 데이터의 모양</h2>
+<section class="card">
+<h3>Q1. 데이터가 표(행과 열)에 잘 맞는가?</h3>
+<p>항목마다 형태가 다르거나 자주 바뀌는 데이터인지 본다.</p>
+<ul>
+<li>학습할 주제: 관계형 모델, 정규화, 문서형 모델, PostgreSQL의 <code>jsonb</code></li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q2. 데이터 사이의 관계가 얼마나 복잡한가?</h3>
+<p>"친구의 친구"처럼 여러 단계로 이어진 관계를 자주 찾는지 본다.</p>
+<ul>
+<li>학습할 주제: 조인 처리 방식, 재귀 쿼리, 그래프 모델</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q3. 키 하나로 값 하나를 꺼내는 조회가 대부분인가?</h3>
+<ul>
+<li>학습할 주제: 키-값 저장소, 해시 인덱스와 B-tree 인덱스</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q4. 시간 순서로 계속 쌓이는 데이터인가?</h3>
+<p>로그, 센서 값, 거래 기록이 여기에 해당한다. 오래된 데이터를 언제 지울지도 함께 본다.</p>
+<ul>
+<li>학습할 주제: 시계열 DB, 파티셔닝, 기간별 삭제</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<h2>2. 정확성과 동시성</h2>
+<section class="card">
+<h3>Q5. 돈이나 재고처럼 조금도 틀리면 안 되는 데이터인가?</h3>
+<ul>
+<li>학습할 주제: 트랜잭션, ACID</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q6. 반드시 지켜야 하는 데이터 규칙이 있는가?</h3>
+<p>예: 재고는 0보다 작아질 수 없다. 같은 이메일로 두 번 가입할 수 없다.</p>
+<p>여러 변경을 한 묶음으로 처리해야 하는지도 본다. 예: 주문 저장과 재고 차감은 둘 다 되거나 둘 다 안 돼야 한다.</p>
+<ul>
+<li>학습할 주제: 제약조건(기본 키, 외래 키, 고유, 검사), 트랜잭션의 범위</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q7. 여러 사용자가 같은 데이터를 동시에 고치는 일이 많은가?</h3>
+<ul>
+<li>학습할 주제: 격리 수준, 잠금, 다중 버전 동시성 제어(MVCC), 충돌 뒤 재시도, 쓰기 왜곡</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q8. 내가 방금 쓴 값을 내가 바로 다시 읽으면, 반드시 새 값이 보여야 하는가?</h3>
+<p>예: 프로필을 고친 직후 내 화면에 옛날 이름이 보이면 안 되는 경우.</p>
+<ul>
+<li>학습할 주제: 자기 쓰기 읽기 보장</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q9. 다른 사용자도 새 값을 즉시 봐야 하는가?</h3>
+<p>예: 좌석 예매에서 이미 팔린 좌석이 다른 사람에게 비어 보이면 안 되는 경우.</p>
+<ul>
+<li>학습할 주제: 강한 일관성(선형화 가능성), 최종 일관성</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q10. 복제본이 몇 초 전의 값을 돌려줘도 괜찮은가?</h3>
+<ul>
+<li>학습할 주제: 복제 지연, 읽기 전용 복제본</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<h2>3. 부하와 읽기·쓰기의 양상</h2>
+<section class="card">
+<h3>Q11. 부하를 숫자로 말할 수 있는가?</h3>
+<p>다른 질문에 답하려면 먼저 이 숫자가 필요하다.</p>
+<ul>
+<li>초당 요청 수</li>
+<li>동시 접속 수</li>
+<li>응답 시간 목표 (평균이 아니라 느린 쪽 1%까지 포함한 시간)</li>
+<li>데이터가 늘어나는 속도</li>
+<li>특정 데이터에 요청이 몰리는지 여부</li>
+</ul>
+<p>학습할 주제와 답:</p>
+<ul>
+<li>학습할 주제: 부하 측정(<code>pgbench</code>), 커넥션 풀, 요청 쏠림(핫스팟)</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q12. 읽기가 많은가, 쓰기가 많은가?</h3>
+<p>대략 몇 대 몇인지 본다.</p>
+<ul>
+<li>학습할 주제: B-tree 인덱스, LSM-tree 기반 저장 엔진, 인덱스가 쓰기에 주는 비용</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q13. 몇 건을 정확히 찾는 조회가 많은가, 수백만 건을 모으는 분석이 많은가?</h3>
+<ul>
+<li>학습할 주제: 행 저장과 열 저장, 거래 처리용 DB(OLTP)와 분석용 DB(OLAP), 둘을 함께 처리하는 방식</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q14. 같은 데이터를 반복해서 읽는가?</h3>
+<p>응답 시간 목표가 몇 밀리초인지도 함께 본다.</p>
+<ul>
+<li>학습할 주제: 버퍼 풀, 캐시, 메모리 DB</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q15. 문장 속 단어를 찾는 검색 기능이 필요한가?</h3>
+<ul>
+<li>학습할 주제: 역색인(전문 검색 인덱스)</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<h2>4. 규모와 장애</h2>
+<section class="card">
+<h3>Q16. 서버 한 대로 감당할 수 있는가?</h3>
+<p>지금과 1년 뒤를 나눠서 본다. 먼저 서버 한 대의 한계를 직접 측정한다.</p>
+<ul>
+<li>학습할 주제: 한 서버의 한계 측정, 수직 확장과 수평 확장, 샤딩</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q17. 장애가 났을 때 데이터를 얼마나 잃어도 되는가?</h3>
+<p>이 값을 "목표 복구 시점(RPO)"이라고 부른다. 장애 종류마다 답이 다르다.</p>
+<ol>
+<li>DB 프로세스가 갑자기 꺼졌을 때</li>
+<li>디스크나 서버를 통째로 잃었을 때</li>
+<li>사람이 실수로 데이터를 지웠을 때</li>
+</ol>
+<p>학습할 주제와 답:</p>
+<ul>
+<li>학습할 주제: 선기록 로그(WAL)와 재시작 복구, 백업, 특정 시점으로 되돌리는 복구(PITR)</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q18. 서비스가 얼마 동안 멈춰도 되는가?</h3>
+<p>이 값을 "목표 복구 시간(RTO)"이라고 부른다.</p>
+<ul>
+<li>학습할 주제: 복제, 장애 조치(페일오버), 고가용성</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q19. 여러 지역(국가)에 서버를 둬야 하는가?</h3>
+<p>지역 사이의 거리만큼 응답이 느려진다. 그래서 무엇을 포기할지 정해야 한다.</p>
+<ul>
+<li>학습할 주제: 지역 간 복제와 지연, 네트워크가 끊겼을 때의 선택(CAP), 평소의 지연과 일관성 균형(PACELC)</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<h2>5. 운영과 조직</h2>
+<section class="card">
+<h3>Q20. 서비스를 멈추지 않고 테이블 구조를 바꿀 수 있어야 하는가?</h3>
+<ul>
+<li>학습할 주제: 스키마 변경 방식, 온라인 마이그레이션</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q21. 운영할 사람과 경험이 있는가?</h3>
+<p>팀이 이미 잘 아는 DB가 있는지 본다. 직접 운영할지, 클라우드 관리형 서비스를 쓸지도 정한다.</p>
+<ul>
+<li>학습할 주제: 운영 비용, 관리형 서비스</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<section class="card">
+<h3>Q22. 라이선스나 비용 제약이 있는가?</h3>
+<ul>
+<li>학습할 주제: 오픈소스 라이선스, 클라우드 요금 구조</li>
+<li>내 답: <em>아직 학습 전</em></li>
+</ul>
+</section>
+<h2>학습 순서</h2>
+<p>질문 번호 순서대로 학습하지 않는다. 앞 주제가 뒤 주제의 기초가 되도록 묶었다.</p>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>주제</th>
+<th>답하는 질문</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>관계형 모델: SQL과 <code>JOIN</code>, 키와 제약조건, 정규화</td>
+<td>Q1, Q2, Q6</td>
+</tr>
+<tr>
+<td>2</td>
+<td>인덱스와 실행 계획: 스캔·조인 방식, 행 수 추정, 페이지와 버퍼 기초, 부하 측정 시작</td>
+<td>Q3, Q11, Q12, Q14, Q16</td>
+</tr>
+<tr>
+<td>3</td>
+<td>트랜잭션: 격리 수준, 잠금, MVCC, 충돌 뒤 재시도</td>
+<td>Q5, Q6, Q7</td>
+</tr>
+<tr>
+<td>4</td>
+<td>저장 구조: 페이지, 버퍼 풀, 행 버전과 <code>VACUUM</code>, B-tree 인덱스와 LSM-tree 기반 엔진</td>
+<td>Q12, Q14, Q16</td>
+</tr>
+<tr>
+<td>5</td>
+<td>로그와 복구: WAL, 백업, 특정 시점 복구</td>
+<td>Q17</td>
+</tr>
+<tr>
+<td>6</td>
+<td>데이터 모델과 특화된 접근 방식: 문서형, 키-값, 그래프, 시계열, 전문 검색</td>
+<td>Q1–Q4, Q15</td>
+</tr>
+<tr>
+<td>7</td>
+<td>행 저장과 열 저장, 분석용 DB</td>
+<td>Q13</td>
+</tr>
+<tr>
+<td>8</td>
+<td>복제와 고가용성</td>
+<td>Q8, Q9, Q10, Q18</td>
+</tr>
+<tr>
+<td>9</td>
+<td>분산: 샤딩, CAP와 PACELC, 일관성 모델</td>
+<td>Q9, Q16, Q19</td>
+</tr>
+<tr>
+<td>10</td>
+<td>운영: 커넥션 풀, 모니터링, 스키마 변경, 비용</td>
+<td>Q20, Q21, Q22</td>
+</tr>
+<tr>
+<td>마지막</td>
+<td>나만의 DBMS 선택 가이드</td>
+<td>전체</td>
+</tr>
+</tbody>
+</table>
+<p>주제 정리 파일은 그 주제를 시작할 때 <code>_template.md</code>를 복사해서 만든다.</p>
+</main>
+</body>
+</html>
