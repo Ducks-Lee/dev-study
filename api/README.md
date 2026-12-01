@@ -89,7 +89,7 @@ API를 설계하고 운영할 때 여러 방식 중 하나를 고르고, 그 이
 |---|---|---|---|
 | 0 | [선택 기준 질문 목록](00-design-questions.md) | | 준비됨 |
 | 1 | [HTTP 기초](01-http-basics.md) | 책 목록을 보여 준다 | 정리 완료 |
-| 2 | 자원 중심(REST) 주소 설계 | 책을 등록, 수정, 삭제한다. 이때부터 자동 시험을 붙인다 | 시작 전 |
+| 2 | [자원 중심(REST) 주소 설계](02-rest-design.md) | 책을 등록, 수정, 삭제한다. 이때부터 자동 시험을 붙인다 | 정리 완료 |
 | 3 | 입력 검증과 오류 응답 | 잘못된 값이 들어오면 이유를 알려 준다 | 시작 전 |
 | 4 | 코드 계층 나누기 | 대여 규칙(한 사람당 최대 3권)이 생긴다 | 시작 전 |
 | 5 | DB 연동과 트랜잭션 | 같은 책을 두 사람이 동시에 빌리면 안 된다. DB를 SQLite에서 PostgreSQL로 옮긴다 | 시작 전 |
@@ -144,7 +144,7 @@ API를 설계하고 운영할 때 여러 방식 중 하나를 고르고, 그 이
 |---|---|---|
 | 언어 | Python 3.14 | 다른 주제 폴더의 예제와 같은 언어다 |
 | 프레임워크 | FastAPI | 입력 검증과 OpenAPI 문서 생성을 기본으로 지원한다. 그래서 이 두 가지는 다른 도구 없이 다룰 수 있다 |
-| DB | 1–4단계는 SQLite, 5단계부터 PostgreSQL(Docker) | 앞 단계는 설치 없이 가볍게 시작하고, 동시성 실험이 필요한 5단계부터 실제 서버 DB를 쓴다 |
+| DB | 1–2단계는 메모리, 3–4단계는 SQLite, 5단계부터 PostgreSQL(Docker) | 주소와 메서드만 보는 1–2단계는 DB가 필요 없어 메모리에 둔다. 3–4단계는 설치 없이 쓰는 SQLite로 저장을 시작하고, 동시성 실험이 필요한 5단계부터 실제 서버 DB를 쓴다 |
 
 5단계에서 DB를 옮기는 방법은 이렇게 정한다.
 
@@ -172,10 +172,15 @@ python -m pip install --user -r requirements.txt
 | 1 | FastAPI 서버 실행 | `python -m uvicorn fastapi_app:app --port 8002 --http h11` |
 | 1 | 두 서버를 비교하는 실험 (화면에 출력) | `python experiment.py` |
 | 1 | 실험 결과를 파일로 저장 | `python experiment.py --out results.txt` |
+| 2 | 동작 이름 주소 서버 실행 | `python -m uvicorn action_style_app:app --port 8011 --http h11` |
+| 2 | 자원 중심 주소 서버 실행 | `python -m uvicorn resource_app:app --port 8012 --http h11` |
+| 2 | 시험 실행 | `python -m unittest -v` |
+| 2 | 멱등성과 주소 설계 실험 | `python experiment.py --out results.txt` |
+| 2 | FastAPI 기본 405 응답 확인 | `python default_405_check.py` |
 
 Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8"`을 실행한다.
 
-- 실험 스크립트는 서버를 직접 띄우고 끈다. 실험 전에 직접 띄운 서버(8001, 8002번 포트)는 꺼 둔다. 포트가 이미 쓰이고 있으면 스크립트는 실험하지 않고 멈춘다.
+- 실험 스크립트는 서버를 직접 띄우고 끈다. 실험 전에 직접 띄운 서버(1단계 8001, 8002번, 2단계 8011, 8012번 포트)는 꺼 둔다. 포트가 이미 쓰이고 있으면 스크립트는 실험하지 않고 멈춘다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 
 ## 문서를 고치고 HTML로 보는 방법

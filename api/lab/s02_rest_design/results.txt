@@ -1,0 +1,80 @@
+# 2단계 실험 결과
+
+## 1. 같은 요청을 두 번 보내기 (B. 자원 중심 주소)
+
+[GET /books]
+    1회째 응답: 200 | [{"id":1,"title":"데이터 중심 애플리케이션 설계","author":"마틴 클레프만","copies":2},{"id":2,"title":"HTTP 완벽 가이드","author":"데이빗 고울리 외","c ...
+    2회째 응답: 200 | [{"id":1,"title":"데이터 중심 애플리케이션 설계","author":"마틴 클레프만","copies":2},{"id":2,"title":"HTTP 완벽 가이드","author":"데이빗 고울리 외","c ...
+    1회째에 상태가 바뀌었나: 아니오 / 1회 뒤와 2회 뒤의 상태: 같음
+[POST /books]
+    1회째 응답: 201 | Location: /books/4 | {"id":4,"title":"리팩터링","author":"마틴 파울러","copies":1}
+    2회째 응답: 201 | Location: /books/5 | {"id":5,"title":"리팩터링","author":"마틴 파울러","copies":1}
+    1회째에 상태가 바뀌었나: 예 / 1회 뒤와 2회 뒤의 상태: 다름
+[PUT /books/1 (전체 교체)]
+    1회째 응답: 200 | {"id":1,"title":"데이터 중심 애플리케이션 설계 (개정판)","author":"마틴 클레프만","copies":2}
+    2회째 응답: 200 | {"id":1,"title":"데이터 중심 애플리케이션 설계 (개정판)","author":"마틴 클레프만","copies":2}
+    1회째에 상태가 바뀌었나: 예 / 1회 뒤와 2회 뒤의 상태: 같음
+[PATCH /books/2 (권수만 3으로)]
+    1회째 응답: 200 | {"id":2,"title":"HTTP 완벽 가이드","author":"데이빗 고울리 외","copies":3}
+    2회째 응답: 200 | {"id":2,"title":"HTTP 완벽 가이드","author":"데이빗 고울리 외","copies":3}
+    1회째에 상태가 바뀌었나: 예 / 1회 뒤와 2회 뒤의 상태: 같음
+[DELETE /books/3]
+    1회째 응답: 204 | (본문 없음)
+    2회째 응답: 404 | {"detail":"책 3번이 없습니다"}
+    1회째에 상태가 바뀌었나: 예 / 1회 뒤와 2회 뒤의 상태: 같음
+[POST /rentals (1번 책 대여)]
+    1회째 응답: 201 | Location: /rentals/1 | {"id":1,"book_id":1,"member":"kim","returned":false}
+    2회째 응답: 201 | Location: /rentals/2 | {"id":2,"book_id":1,"member":"kim","returned":false}
+    1회째에 상태가 바뀌었나: 예 / 1회 뒤와 2회 뒤의 상태: 다름
+[PATCH /rentals/1 (반납 표시)]
+    1회째 응답: 200 | {"id":1,"book_id":1,"member":"kim","returned":true}
+    2회째 응답: 200 | {"id":1,"book_id":1,"member":"kim","returned":true}
+    1회째에 상태가 바뀌었나: 예 / 1회 뒤와 2회 뒤의 상태: 같음
+
+요약 (요청 | 1회째 | 2회째 | 1회째에 상태 변화 | 1회 뒤와 2회 뒤 상태)
+    GET /books | 200 | 200 | 아니오 | 같음
+    POST /books | 201 | 201 | 예 | 다름
+    PUT /books/1 (전체 교체) | 200 | 200 | 예 | 같음
+    PATCH /books/2 (권수만 3으로) | 200 | 200 | 예 | 같음
+    DELETE /books/3 | 204 | 404 | 예 | 같음
+    POST /rentals (1번 책 대여) | 201 | 201 | 예 | 다름
+    PATCH /rentals/1 (반납 표시) | 200 | 200 | 예 | 같음
+
+## 2. PUT(전체 교체)과 PATCH(일부 수정)에 같은 일부 필드만 보내기 (B)
+
+    시작 상태:             {"id": 2, "title": "HTTP 완벽 가이드", "author": "데이빗 고울리 외", "copies": 3}
+    PUT  {title만} 응답:  422 | {"detail":[{"type":"missing","loc":["body","author"],"msg":"Field required","input":{"title":"HTTP 완벽 가이드 (2판)"}},{"type ...
+    PUT 뒤 다시 조회:      {"id": 2, "title": "HTTP 완벽 가이드", "author": "데이빗 고울리 외", "copies": 3}
+    PATCH {title만} 응답: 200 | {"id":2,"title":"HTTP 완벽 가이드 (2판)","author":"데이빗 고울리 외","copies":3}
+    PATCH 뒤 다시 조회:    {"id": 2, "title": "HTTP 완벽 가이드 (2판)", "author": "데이빗 고울리 외", "copies": 3}
+
+## 3. 같은 일을 두 방식으로 하기 (두 서버 모두 처음 데이터로 되돌린 뒤)
+
+[책 한 권 조회]
+    A: POST /getBook -> 200 | {"id":1,"title":"데이터 중심 애플리케이션 설계","author":"마틴 클레프만","copies":2}
+    B: GET /books/1 -> 200 | {"id":1,"title":"데이터 중심 애플리케이션 설계","author":"마틴 클레프만","copies":2}
+[책 등록]
+    A: POST /createBook -> 200 | {"id":4,"title":"테스트 주도 개발","author":"켄트 벡","copies":1}
+    B: POST /books -> 201 | Location: /books/4 | {"id":4,"title":"테스트 주도 개발","author":"켄트 벡","copies":1}
+[대여하기]
+    A: POST /rentBook -> 200 | {"id":1,"book_id":1,"member":"lee","returned":false}
+    B: POST /rentals -> 201 | Location: /rentals/1 | {"id":1,"book_id":1,"member":"lee","returned":false}
+[없는 책 삭제]
+    A: POST /deleteBook -> 404 | {"detail":"책 999번이 없습니다"}
+    B: DELETE /books/999 -> 404 | {"detail":"책 999번이 없습니다"}
+
+## 4. 주소와 메서드 수 (OpenAPI 문서에서 셈. 실험용 /_debug 주소는 뺌)
+
+[A. 동작 이름 주소]
+    주소 7개, 주소와 메서드 조합 7개
+    메서드만 보고 '두 번 보내도 효과가 같다'고 알 수 있는 조합: 0개 / 7개
+    조합 목록: POST /getBooks, POST /getBook, POST /createBook, POST /updateBook, POST /deleteBook, POST /rentBook, POST /returnBook
+[B. 자원 중심 주소]
+    주소 4개, 주소와 메서드 조합 9개
+    메서드만 보고 '두 번 보내도 효과가 같다'고 알 수 있는 조합: 5개 / 9개
+    조합 목록: GET /books, POST /books, GET /books/{book_id}, PUT /books/{book_id}, PATCH /books/{book_id}, DELETE /books/{book_id}, POST /rentals, GET /rentals/{rental_id}, PATCH /rentals/{rental_id}
+
+## 5. 405 응답의 Allow 헤더 (B, 기본 동작을 고친 뒤)
+
+    POST /books/1 -> 405 | Allow: DELETE, GET, PATCH, PUT | {"detail":"Method Not Allowed"}
+    DELETE /rentals/1 -> 405 | Allow: GET, PATCH | {"detail":"Method Not Allowed"}
