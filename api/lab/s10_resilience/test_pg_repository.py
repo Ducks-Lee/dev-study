@@ -138,7 +138,7 @@ class Migration0004(unittest.TestCase):
                 "SELECT column_name FROM information_schema.columns WHERE table_name = 'books'")}
         self.assertNotIn("created_at", cols)
         migrate("head")
-        self.assertEqual(current_revision(), "0008")  # 10단계: 최신은 0008(결제, 멱등 키, 연체료 하나에 결제 하나)
+        self.assertEqual(current_revision(), "0009")  # 10단계: 최신은 0009(결제, 멱등 키, 연체료 하나에 결제 하나, 시도 번호와 사람 확인)
 
 
 class _PausingRepo(PgRepository):

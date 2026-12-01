@@ -143,13 +143,24 @@ class RetryAfterHeader(unittest.TestCase):
 
     def test_seconds_and_dates(self):
         self.assertEqual(retry_after_seconds("3"), 3.0)
-        self.assertEqual(retry_after_seconds("100000"), 86400.0)  # 상한(줄여도 전체 마감보다 훨씬 길어 일찍 보내지 않는다)
-        self.assertEqual(retry_after_seconds("9" * 400), 86400.0)  # float 로 무한대가 되는 숫자도 상한
+        self.assertEqual(retry_after_seconds("172800"), 172800.0)  # 24시간보다 긴 값도 그대로(상한은 30일)
+        self.assertEqual(retry_after_seconds("3000000"), 2592000.0)  # 30일 상한
+        self.assertEqual(retry_after_seconds("9" * 400), 2592000.0)  # float 로 무한대가 되는 숫자도 상한
         self.assertEqual(retry_after_seconds("Wed, 21 Oct 2026 07:28:30 GMT", self.NOW), 30.0)  # HTTP 날짜(RFC 9110 10.2.3)
+        self.assertEqual(retry_after_seconds("Wednesday, 21-Oct-26 07:28:30 GMT", self.NOW), 30.0)  # RFC 850 형식
+        self.assertEqual(retry_after_seconds("Wed Oct 21 07:28:30 2026", self.NOW), 30.0)  # asctime 형식(시간대 없음 = UTC)
         self.assertEqual(retry_after_seconds("Wed, 21 Oct 2026 07:27:00 GMT", self.NOW), 0.0)  # 지난 날짜
-        for bad in (None, "", "-1", "1.5", "inf", "nan", "soon", "Wed, 99 Oct 2026 07:28:00 GMT"):
+        for bad in (None, "", "-1", "1.5", "inf", "nan", "soon", "Wed, 99 Oct 2026 07:28:00 GMT",
+                    "\u00b2", "\u0663", "1\u00b2"):  # 비 ASCII 숫자: isdigit() 는 참이지만 초가 아니다
             with self.subTest(bad=bad):
                 self.assertIsNone(retry_after_seconds(bad, self.NOW))
+
+    def test_non_ascii_digits_in_429_do_not_make_500(self):
+        """원시 바이트 0xB2(latin-1 로 '²')가 든 Retry-After 는 무시한다. 예전에는 float() 오류가 500 이 되고 결제가 processing 에 남았다."""
+        gw = mock_gateway(lambda request: httpx.Response(429, headers=[(b"Retry-After", b"\xb2")]))
+        with self.assertRaises(GatewayBusy) as ctx:
+            gw.charge(500, "pay_1_x", "gk", 1.0)
+        self.assertIsNone(ctx.exception.retry_after)
 
     def test_long_retry_after_ends_payment_instead_of_sending_early(self):
         """Retry-After 가 전체 마감까지 남은 시간보다 길면 일찍 보내지 않고 이번 결제를 끝낸다(requested + 그 값)."""
@@ -185,11 +196,26 @@ class StrictClassification(unittest.TestCase):
             "huge amount": httpx.Response(201, content=b'{"id": "ch_1", "amount": 1e309, "reference": "pay_1_x"}'),
             "bool amount": httpx.Response(201, json={**self.CHARGE, "amount": True}),
             "broken gzip": httpx.Response(201, stream=httpx.ByteStream(b"not gzip"), headers={"Content-Encoding": "gzip"}),
+            # 2회차 교차검토: 아래는 예전에 성공으로 저장되거나(id null → "None") 저장·직렬화에서 500 이 났다
+            "id null, status pending": httpx.Response(201, json={**self.CHARGE, "id": None, "status": "pending"}),
+            "id null": httpx.Response(201, json={**self.CHARGE, "id": None}),
+            "status pending": httpx.Response(201, json={**self.CHARGE, "status": "pending"}),
+            "lone surrogate id": httpx.Response(201, content=b'{"id": "ch_\\ud800", "amount": 500, "reference": "pay_1_x"}'),
+            "NUL in id": httpx.Response(201, content=b'{"id": "ch_\\u0000", "amount": 500, "reference": "pay_1_x"}'),
+            "empty id": httpx.Response(201, json={**self.CHARGE, "id": ""}),
+            "number id": httpx.Response(201, json={**self.CHARGE, "id": 7}),
+            "long id": httpx.Response(201, json={**self.CHARGE, "id": "c" * 256}),
+            "body is a list": httpx.Response(201, json=[self.CHARGE]),
         }
         for name, response in cases.items():
             with self.subTest(name):
                 with self.assertRaises(GatewayAmbiguous):
                     self.charge_with(response)
+
+    def test_408_is_not_sent(self):
+        """408 은 결제 서비스가 요청을 끝까지 받지 못했다는 뜻이라 보내지 못함(다시 보내도 된다)."""
+        with self.assertRaises(GatewayNotSent):
+            self.charge_with(httpx.Response(408))
 
     def test_lookup_null_is_not_no_charge(self):
         def lookup(body):

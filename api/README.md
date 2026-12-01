@@ -168,7 +168,7 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | `library_s08_test` | 8단계 시험(날짜 방식의 계정 고정 시험). 실험은 DB를 쓰지 않는다 | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 | `library_s09` | 9단계 서버, `setup_db.py`. 9단계는 표 구조가 달라(마이그레이션 0006, 책의 판 번호와 수정 시각, 요청 수 카운터 표) DB를 따로 쓴다 | `BOOKS_DATABASE_URL`. 9단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s09` |
 | `library_s09_test` | 9단계 시험과 실험(실험은 책을 100권까지 넣고, 요청 수 카운터 표를 비운다) | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
-| `library_s10` | 10단계 서버, `setup_db.py`. 10단계는 표 구조가 달라(마이그레이션 0007, 0008: 결제 표, 멱등 키 표, 대여 기록 하나에 결제 하나) DB를 따로 쓴다 | `BOOKS_DATABASE_URL`. 10단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s10` |
+| `library_s10` | 10단계 서버, `setup_db.py`. 10단계는 표 구조가 달라(마이그레이션 0007, 0008, 0009: 결제 표, 멱등 키 표, 대여 기록 하나에 결제 하나, 결제 시도 번호와 사람 확인 상태) DB를 따로 쓴다 | `BOOKS_DATABASE_URL`. 10단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s10` |
 | `library_s10_test` | 10단계 시험과 실험(결제 표와 멱등 키 표를 비운다) | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 
 시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.
@@ -284,7 +284,7 @@ python -m pip install --user -r requirements.txt
 | 9 | 외부 API 관찰 (인터넷 필요. GitHub에 인증 없는 GET 3번, Cloudflare에 1번. 결과 파일을 먼저 쓰고 화면에 보여 준다) | `python external_check.py --out external_results.txt` |
 | 10 | PostgreSQL 띄우기 (`api/lab` 폴더에서. 5단계와 같은 컨테이너. 아래 행부터는 단계 폴더에서) | `docker compose up -d` |
 | 10 | 서버용 DB(`library_s10`)를 만들고 표 구조를 최신으로 올리기 (접속 오류가 나면 몇 초 뒤 다시 실행) | `python setup_db.py` |
-| 10 | 위 행이 "같은 대여 기록에 failed 가 아닌 결제가 둘 이상" 오류로 멈췄을 때 (앞선 실습의 결제가 남은 실습 DB에서만. 서버용 DB의 결제 기록을 지운 뒤 위 행을 다시 실행한다. 표 구조를 올리지 않은 채로는 서버가 "인덱스(마이그레이션 0008)가 없다"는 오류로 뜨지 않는다) | `docker compose -p api-lab -f ../docker-compose.yml exec -T postgres psql -U api -d library_s10 -c "TRUNCATE idempotency_keys, payments"` |
+| 10 | 위 행이 "같은 대여 기록에 failed 가 아닌 결제가 둘 이상" 오류로 멈췄을 때 (앞선 실습의 결제가 남은 실습 DB에서만. 서버용 DB의 결제 기록을 지운 뒤 위 행을 다시 실행한다. 표 구조를 올리지 않은 채로는 서버가 "마이그레이션 0009가 아니다" 또는 "인덱스가 없다"는 오류로 뜨지 않는다) | `docker compose -p api-lab -f ../docker-compose.yml exec -T postgres psql -U api -d library_s10 -c "TRUNCATE idempotency_keys, payments"` |
 | 10 | 가짜 결제 서비스 띄우기 (터미널을 하나 더 열어 단계 폴더에서. 서버보다 먼저 띄운다. 실제 결제 서비스에는 보내지 않는다) | `python fake_payment_server.py --port 8175` |
 | 10 | 실습용 주소 열기 (`/_debug/reset`, `/_debug/reconcile`을 쓰려면 필요하다. 실습할 때만 켠다) | `$env:BOOKS_DEBUG_ROUTES="1"` |
 | 10 | 예제 회원 비밀번호 정하기 (6단계 행과 같다. 이 실습에서만 쓰는 값을 직접 정하고, 아래 행의 `practice-only-pw`도 같은 값으로 바꾼다) | `$env:BOOKS_SEED_PASSWORD="practice-only-pw"` |
@@ -297,10 +297,10 @@ python -m pip install --user -r requirements.txt
 | 10 | 다른 책 하나 더 빌리기 (연체료 하나에 결제 하나라서, 두 번째 결제 실습에는 대여 기록이 따로 필요하다. 처음부터 따라 했다면 대여 번호는 2) | `curl.exe -s -X POST http://127.0.0.1:8075/v2/rentals -H "Authorization: Bearer <토큰>" -H "Content-Type: application/json" -d '{\"book_id\":2}'` |
 | 10 | 가짜 결제 서비스를 "결제하고 응답을 버림" 모드로 한 번만 바꾸기 (그다음 아래 행으로 대여 2를 결제하면, 첫 시도는 응답 없이 끊기고 같은 결제 서비스 키로 다시 보내 201, `attempts: 2`가 된다. 결제 서비스의 결제는 한 번이다. 202와 `status: unknown`을 보려면 서버를 켜기 전에 `$env:BOOKS_PAYMENT_RETRY="none:1"`로 재시도를 끈다) | `curl.exe -X POST http://127.0.0.1:8175/_control/config -d '{\"mode\":\"drop_after_charge\",\"fail_times\":1}'` |
 | 10 | 두 번째 대여 기록 결제 | `curl.exe -i -X POST http://127.0.0.1:8075/v2/payments -H "Authorization: Bearer <토큰>" -H "Idempotency-Key: try-2" -H "Content-Type: application/json" -d '{\"rental_id\":2,\"amount\":1500}'` |
-| 10 | 대조 작업 한 번 돌리기 (`min_age=0`은 방금 만든 결제도 본다. 기본은 30초보다 오래된 결제만 본다. 재시도를 끄고 202를 받았다면 `succeeded: 1`이 나온다. 결제 서비스에서 찾지 못한 결제는 `not_found`로 세고 unknown으로 둔다. 금액이 다르면 `mismatched`로 세고 바꾸지 않는다) | `curl.exe -X POST "http://127.0.0.1:8075/_debug/reconcile?min_age=0"` |
+| 10 | 대조 작업 한 번 돌리기 (`min_age=0`은 방금 만든 결제도 본다. `min_age`를 주지 않으면 설정값 `BOOKS_RECONCILE_MIN_AGE`(기본값 30초)보다 오래된 결제만 본다. 재시도를 끄고 202를 받았다면 `succeeded: 1`이 나온다. 결제 서비스에서 찾지 못한 결제는 `not_found`로 세고 unknown으로 둔다. 금액이 다르면 `mismatched`로 세고 review(사람 확인)로 보낸다. 10번 연속 묻지 못한 결제도 review로 보내며, 이번에 review로 보낸 수가 `review`다) | `curl.exe -X POST "http://127.0.0.1:8075/_debug/reconcile?min_age=0"` |
 | 10 | 시험 실행 (PostgreSQL이 없으면 DB 시험은 건너뜀. 시험 전용 DB를 비움) | `python -W ignore -m unittest -v` |
 | 10 | 시간 제한, 재시도, 멱등 키 실험 (빈 포트에 서버와 가짜 결제 서비스를 띄움, 약 2분 10초. 시험 전용 DB를 비움. 결과 파일은 UTF-8로 쓴다) | `python experiment.py --out results.txt` |
-| 10 | 대조 작업을 명령줄에서 한 번 돌리기 (서버와 같은 환경 변수를 읽는다. 30초보다 오래된 결제만 본다) | `python reconcile.py` |
+| 10 | 대조 작업을 명령줄에서 한 번 돌리기 (서버와 같은 환경 변수를 읽는다. `BOOKS_RECONCILE_MIN_AGE`(기본값 30초)보다 오래된 결제만 본다. 출력 칸은 위 행과 같다) | `python reconcile.py` |
 | 10 | 문서를 바꾼 뒤 고정 파일 다시 만들기 | `python dump_openapi.py` |
 
 Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8"`을 실행한다.
@@ -318,8 +318,8 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 - 7단계는 6단계와 표 구조가 달라(마이그레이션 0004, 책의 등록 시각과 정렬용 인덱스) DB를 따로 쓴다. 서버용은 `library_s07`, 시험과 실험용은 `library_s07_test`다. `GET /books`의 응답이 배열에서 객체(`{"items": [...]}`)로 바뀌었다. 커서 서명 키 `BOOKS_CURSOR_SECRET`(32바이트 이상)을 정하지 않으면 서버를 켤 때마다 새로 만들어서, 다시 켠 뒤에는 예전 커서가 422가 된다.
 - 8단계는 7단계와 표 구조가 달라(마이그레이션 0005, 회원의 `api_version` 열) DB를 따로 쓴다. 서버용은 `library_s08`, 시험용은 `library_s08_test`다. 버전 방식은 `BOOKS_VERSIONING`으로 고른다. path 방식(기본)에서 버전 없는 `/books`는 6단계와 같은 배열(모양 1)을 주고, 7단계의 객체 응답은 `/v2/books`로 옮겼다. 환경 변수 전체 목록은 `layered/main.py` 머리말에 있다.
 - 9단계는 8단계와 표 구조가 달라(마이그레이션 0006, 책의 `version`과 `updated_at` 열, `rate_counters` 표) DB를 따로 쓴다. 서버용은 `library_s09`, 시험과 실험용은 `library_s09_test`다. 서버는 요청 수 제한을 기본으로 켠다(`BOOKS_RATE_LIMIT=token_bucket:120/60`, 로그인은 이메일마다 `BOOKS_LOGIN_LIMIT=fixed:10/300`). 끄려면 `off`로 정한다. 캐시와 요청 수 제한 환경 변수는 틀린 값(빈 문자열 포함)이면 서버를 켤 때 멈춘다. 전체 목록은 `layered/main.py` 머리말에 있다.
-- 10단계는 9단계와 표 구조가 달라(마이그레이션 0007의 `payments`와 `idempotency_keys` 표, 0008의 "대여 기록 하나에 결제 하나" 부분 고유 인덱스) DB를 따로 쓴다. 서버용은 `library_s10`, 시험과 실험용은 `library_s10_test`다. 결제 주소(`POST /v2/payments`)는 `Idempotency-Key` 헤더가 꼭 있어야 한다. 서버는 결제 서비스 주소(`BOOKS_PAYMENT_URL`, 기본 `http://127.0.0.1:8175`)로 결제를 보내므로, 가짜 결제 서비스를 먼저 띄운다. 띄우지 않으면 결제가 503(결제 서비스에 보내지 못함)으로 끝난다. 결제 설정 환경 변수 전체 목록은 `layered/main.py` 머리말에 있다.
-  - 결제 서비스 주소는 내 컴퓨터(루프백, `127.0.0.1`)의 가짜 결제 서비스다. 실제 결제 서비스 주소를 넣지 않는다. 서버는 주소의 형식(http나 https, 호스트, 1–65535 포트)만 검사하고 어디인지는 막지 않는다. `HTTP_PROXY`나 `ALL_PROXY` 환경 변수가 있으면 httpx가 프록시로 보낼 수 있으니 `$env:NO_PROXY="127.0.0.1"`을 함께 둔다.
+- 10단계는 9단계와 표 구조가 달라(마이그레이션 0007의 `payments`와 `idempotency_keys` 표, 0008의 "대여 기록 하나에 결제 하나" 부분 고유 인덱스, 0009의 시도 번호·대조 시각·다시 보내도 되는 시각 열과 review 상태, 결제를 지우지 않는 외래 키) DB를 따로 쓴다. 서버용은 `library_s10`, 시험과 실험용은 `library_s10_test`다. 결제 주소(`POST /v2/payments`)는 `Idempotency-Key` 헤더가 꼭 있어야 한다. 서버는 결제 서비스 주소(`BOOKS_PAYMENT_URL`, 기본 `http://127.0.0.1:8175`)로 결제를 보내므로, 가짜 결제 서비스를 먼저 띄운다. 띄우지 않으면 결제가 503(결제 서비스에 보내지 못함)으로 끝난다. 결제 설정 환경 변수 전체 목록은 `layered/main.py` 머리말에 있다.
+  - 결제 서비스 주소는 내 컴퓨터(루프백, `127.0.0.1`)의 가짜 결제 서비스다. 실제 결제 서비스 주소를 넣지 않는다. 서버는 주소의 형식(http나 https, ASCII 호스트, 1–65535 포트, 쿼리와 조각 없음)만 검사하고 어디인지는 막지 않는다. `HTTP_PROXY`나 `ALL_PROXY` 환경 변수가 있으면 httpx가 프록시로 보낼 수 있으니 `$env:NO_PROXY="127.0.0.1"`을 함께 둔다.
   - 위 표의 `-d '{\"book_id\":1}'`처럼 따옴표 앞에 `\`를 붙인 것은 Windows PowerShell 5.1 기준이다. PowerShell 7.3 이상은 외부 프로그램에 따옴표를 그대로 넘기므로 `-d '{"book_id":1}'`처럼 `\` 없이 쓴다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 

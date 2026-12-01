@@ -5,7 +5,7 @@ import unittest
 
 from layered import payments
 from layered.domain import NotFound, Principal, Rental
-from layered.payments import (FAILED, PROCESSING, REQUESTED, SUCCEEDED, UNKNOWN, InvalidAmount, InvalidTransition, Payment,
+from layered.payments import (FAILED, PROCESSING, REQUESTED, REVIEW, SUCCEEDED, UNKNOWN, InvalidAmount, InvalidTransition, Payment,
                               ensure_amount, ensure_can_see_payment, ensure_transition, fingerprint, parse_idempotency_key)
 from layered.ports import GatewayAmbiguous, GatewayBusy, GatewayNotSent, GatewayRejected
 from layered.resilience import GIVE_UP, RETRY, CircuitBreaker, CircuitOpen, RetryPolicy
@@ -106,6 +106,19 @@ class Breaker(unittest.TestCase):
         self.assertEqual(b.state, "closed")
         b.before_call(10)  # 다음 요청은 보낸다
 
+    def test_trial_without_result_does_not_stick_half_open(self):
+        """시험 요청이 결과를 알리지 못하고 끝나도, reset_after 가 지나면 새 시험 요청을 허락한다. 앞 시험 요청의 늦은 결과는 무시한다."""
+        b = CircuitBreaker(threshold=1, reset_after=10)
+        b.on_failure(0.0, GatewayNotSent("x"), b.before_call(0.0))
+        lost = b.before_call(11.0)             # 시험 요청. 결과를 알리지 못한다
+        with self.assertRaises(CircuitOpen):
+            b.before_call(15.0)
+        trial = b.before_call(21.0)            # 10초가 지나 새 시험 요청
+        b.on_failure(21.5, GatewayNotSent("x"), lost)  # 앞 시험 요청의 늦은 실패는 무시
+        self.assertEqual(b.state, "half_open")
+        b.on_success(trial)
+        self.assertEqual(b.state, "closed")
+
     def test_success_resets_count(self):
         b = CircuitBreaker(threshold=2)
         b.on_failure(0, GatewayNotSent("x"))
@@ -151,7 +164,10 @@ class StateMachine(unittest.TestCase):
         ensure_transition(UNKNOWN, SUCCEEDED)
         ensure_transition(FAILED, SUCCEEDED)
         ensure_transition(REQUESTED, PROCESSING)
-        for current, new in ((SUCCEEDED, FAILED), (SUCCEEDED, REQUESTED), (UNKNOWN, FAILED), (FAILED, PROCESSING)):
+        ensure_transition(UNKNOWN, REVIEW)
+        ensure_transition(REVIEW, SUCCEEDED)
+        for current, new in ((SUCCEEDED, FAILED), (SUCCEEDED, REQUESTED), (UNKNOWN, FAILED), (FAILED, PROCESSING),
+                             (REVIEW, PROCESSING), (REVIEW, FAILED), (REQUESTED, REVIEW)):
             with self.subTest(current=current, new=new), self.assertRaises(InvalidTransition):
                 ensure_transition(current, new)
 

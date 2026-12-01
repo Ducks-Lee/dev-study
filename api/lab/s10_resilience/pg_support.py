@@ -121,15 +121,15 @@ def clear_data() -> None:
 
 
 def migrate(target: str, clear_first: bool = False) -> None:
-    """표 구조를 target("base", "0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"/"head") 단계로 맞춘다.
+    """표 구조를 target("base", "0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"/"head") 단계로 맞춘다.
 
     clear_first=True 면 먼저 데이터를 비운다. 잠금 없음 실험 뒤에는 규칙을 어긴 데이터(대여 4건인 회원 등)가
     남는데, 그 상태로는 0002 의 검사 제약조건을 추가할 수 없기 때문이다(test_migrations 참고).
     """
     if clear_first:
         clear_data()
-    order = [None, "0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008"]
-    want = {"base": None, "head": "0008"}.get(target, target)
+    order = [None, "0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"]
+    want = {"base": None, "head": "0009"}.get(target, target)
     have = current_revision()
     if order.index(want) > order.index(have):
         command.upgrade(_config(), want)

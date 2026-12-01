@@ -4,6 +4,7 @@
 몇 밀리초 만에 확인하고, 기다린 시간도 정확히 비교한다.
 """
 
+import logging
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -12,10 +13,12 @@ from layered.domain import NotFound, Principal
 from layered.memory_gateway import MemoryPaymentGateway
 from layered.memory_repo import MemoryRepository
 from layered.payment_service import PaymentService, reference_of
-from layered.payments import (FAILED, PROCESSING, REQUESTED, SUCCEEDED, UNKNOWN, IdempotencyInProgress, IdempotencyKeyReused,
+from layered.payments import (FAILED, PROCESSING, REQUESTED, REVIEW, SUCCEEDED, UNKNOWN, IdempotencyInProgress, IdempotencyKeyReused,
                               InvalidAmount, Payment, PaymentAlreadyExists, fingerprint)
 from layered.ports import GatewayNotSent
 from layered.resilience import CircuitBreaker, CircuitOpen, RetryPolicy
+
+import late_result_scenario
 
 MEMBER, OTHER, ADMIN = Principal(1, "member"), Principal(2, "member"), Principal(3, "admin")
 BASE = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -212,6 +215,7 @@ class IdempotentRequests(Base):
         self.make(["not_sent"] * 3)
         first = self.pay()
         self.assertEqual(first.payment.status, REQUESTED)
+        self.clock.t += 1  # 다시 보내도 되는 시각(Retry-After, 없으면 1초)이 지난 뒤
         again = self.pay()
         self.assertEqual((again.payment.id, again.payment.status, again.replayed), (first.payment.id, SUCCEEDED, False))
         self.assertEqual(again.payment.attempts, 4)
@@ -359,14 +363,20 @@ class Reconcile(Base):
         self.assertEqual(p.id, r.payment.id)
 
     def test_amount_mismatch_is_left_for_a_person(self):
+        """같은 참조값인데 금액이 다르면 succeeded 로 바꾸지 않고 review(사람 확인)로 보낸다. 같은 키로 다시 와도 다시 보내지 않는다."""
         from layered.ports import Charge
         self.make(["lost_before"], send_keys=False)
         p = self.pay().payment
         self.gateway.charges.append(Charge("ch_x", 999, reference_of(self.repo.get_payment(p.id))))
         self.clock.t += 60
         report = self.svc.reconcile(30)
-        self.assertEqual((report.mismatched, report.succeeded), (1, 0))
-        self.assertEqual(self.repo.get_payment(p.id).status, UNKNOWN)
+        self.assertEqual((report.mismatched, report.succeeded, report.review), (1, 0, 1))
+        stored = self.repo.get_payment(p.id)
+        self.assertEqual((stored.status, stored.failure_reason), (REVIEW, "amount_mismatch:ch_x:999"))
+        again = self.pay()
+        self.assertEqual((again.replayed, again.payment.status, self.gateway.calls), (True, REVIEW, 1))
+        with self.assertRaises(PaymentAlreadyExists):  # 돈이 나갔을 수 있어 열린 결제로 센다
+            self.pay("other-key")
 
     def test_reused_payment_number_does_not_match_old_charge(self):
         """우리 DB 를 비워 결제 번호가 1부터 다시 시작해도, 참조값에 결제 서비스 키가 들어 있어 예전 결제와 섞이지 않는다."""
@@ -439,8 +449,153 @@ class Reconcile(Base):
         self.make()
         _, _, p = self.repo.claim_idempotency_key(1, "k", "fp", self.rental.id, 500, "gk")
         self.repo.move_payment(p.id, (PROCESSING,), REQUESTED)
-        self.assertEqual(self.svc._record_success(p.id, "ch_9", 1).status, SUCCEEDED)
+        self.assertEqual(self.svc._record_success(p.id, "ch_9", 1, "other-gk").status, REQUESTED)  # 다른 결제 서비스 키의 결제는 아니다
+        self.assertEqual(self.svc._record_success(p.id, "ch_9", 1, "gk").status, SUCCEEDED)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LateResults(Base):
+    def test_late_failure_of_old_attempt_does_not_overwrite_new_attempt(self):
+        """2회차 교차검토 높음 1: A가 늦게 거절로 끝나도, 같은 결제를 이어 가는 B의 진행 상태를 failed 로 덮지 않는다.
+        그래서 새 키의 C는 409 이고 결제는 한 번이다. 순서는 late_result_scenario.py 머리말."""
+        self.make(strategy="none")
+        gateway = late_result_scenario.SteppedGateway()
+        self.svc.gateway = self.gateway = gateway
+
+        def reconcile():
+            self.clock.t += 60
+            return self.svc.reconcile(30)
+
+        out = late_result_scenario.run(self.svc, gateway, lambda: self.pay("k-a"), lambda: self.pay("k-c"), reconcile)
+        self.assertEqual(out["reconciled"].not_found, 1)
+        self.assertIsInstance(out["c"], PaymentAlreadyExists)
+        self.assertEqual(out["charges"], 1)
+        self.assertEqual(out["b"].status, SUCCEEDED)
+        self.assertEqual(self.repo.get_payment(out["b"].id).status, SUCCEEDED)
+        self.assertNotEqual(out["a"].status, FAILED)  # A는 남의 시도를 덮지 못하고 지금 상태를 돌려받는다
+
+
+class OddGatewayBehaviour(Base):
+    """2회차 교차검토 높음 3: 분류되지 않은 예외가 500 이 되고 결제가 processing 에 남던 문제."""
+
+    def setUp(self):
+        logging.getLogger("s10_payments").disabled = True  # 일부러 내는 이상 응답의 경고 기록을 시험 출력에서 뺀다
+
+    def tearDown(self):
+        logging.getLogger("s10_payments").disabled = False
+
+    def test_unexpected_exception_ends_as_unknown_not_processing(self):
+        self.make(strategy="none")
+
+        def boom(*args):
+            raise ValueError("이상 응답")
+        self.gateway.charge = boom
+        r = self.pay()
+        self.assertEqual(r.payment.status, UNKNOWN)
+        self.assertTrue(r.payment.failure_reason.startswith("ambiguous:이상 응답(ValueError)"))
+        self.assertEqual(self.repo.get_payment(r.payment.id).status, UNKNOWN)
+
+    def test_unexpected_exception_in_half_open_trial_does_not_stick_circuit(self):
+        breaker = CircuitBreaker(threshold=1, reset_after=10)
+        self.make(["not_sent"], attempts=1, breaker=breaker)
+        self.pay("k1")                               # 회로가 열린다
+        self.clock.t += 11
+        calls = []
+
+        def boom(*args):
+            calls.append(1)
+            raise ValueError("이상 응답")
+        normal = self.gateway.charge
+        self.gateway.charge = boom
+        self.pay("k2", rental=self.new_rental())     # half_open 의 시험 요청이 이상 응답으로 끝난다
+        self.assertEqual((breaker.state, len(calls)), ("open", 1))  # 실패로 알렸으므로 다시 열린다(고착되지 않는다)
+        self.gateway.charge = normal
+        self.clock.t += 11
+        third = self.repo.add_rental(3, MEMBER.member_id)
+        self.assertEqual(self.pay("k3", rental=third).payment.status, SUCCEEDED)
+        self.assertEqual(breaker.state, "closed")
+
+
+class RetryAfterIsKept(Base):
+    """2회차 교차검토 중간 4: requested 결제에 다시 보내도 되는 시각을 저장해, 같은 키로 일찍 와도 결제 서비스를 부르지 않는다."""
+
+    def test_same_key_before_retry_after_does_not_call_gateway(self):
+        self.make([("busy", 120.0)], deadline=5.0)
+        first = self.pay()
+        self.assertEqual((first.payment.status, first.retry_after, self.gateway.calls), (REQUESTED, 120.0, 1))
+        self.clock.t += 30
+        early = self.pay()
+        self.assertEqual((early.payment.status, self.gateway.calls), (REQUESTED, 1))
+        self.assertAlmostEqual(early.retry_after, 90.0)
+        self.clock.t += 90
+        self.assertEqual(self.pay().payment.status, SUCCEEDED)
+        self.assertEqual(self.gateway.calls, 2)
+
+    def test_long_retry_after_without_deadline_is_not_waited_inline(self):
+        """마감이 없어도(무한대) 60초보다 긴 Retry-After 는 요청 안에서 기다리지 않고 requested 로 끝낸다(기다린 값도 줄이지 않는다)."""
+        self.make([("busy", 172800.0)], deadline=float("inf"))
+        r = self.pay()
+        self.assertEqual((r.payment.status, r.retry_after, self.clock.sleeps), (REQUESTED, 172800.0, []))
+
+
+class ResumeWindow(Base):
+    def test_unknown_near_end_of_gateway_key_window_is_not_resumed(self):
+        """결제 서비스가 이번 요청을 받는 시점(지금 + 전체 마감)과 시계 어긋남(300초)까지 24시간 안이어야 이어서 시도한다."""
+        self.make(["lost_after"], strategy="none", deadline=5.0)
+        p = self.pay().payment
+        self.assertEqual(p.status, UNKNOWN)
+        self.clock.t += 86400 - 300          # 24시간에서 5분 전: 5초 + 300초 여유를 더하면 넘는다
+        again = self.pay()
+        self.assertEqual((again.replayed, again.payment.status, self.gateway.calls), (True, UNKNOWN, 1))
+
+    def test_unknown_well_inside_window_is_resumed(self):
+        self.make(["lost_after"], strategy="none", deadline=5.0)
+        self.pay()
+        self.clock.t += 86400 - 400
+        again = self.pay()
+        self.assertEqual((again.payment.status, len(self.gateway.charges)), (SUCCEEDED, 1))
+
+
+class ReconcileRotation(Base):
+    """2회차 교차검토 높음 2: 대조 대상이 번호순 앞 100건에 고착되던 문제와, 계속 묻지 못하는 결제."""
+
+    def stale_processing(self, n):
+        made = []
+        for i in range(n):
+            rental = self.repo.add_rental(1, MEMBER.member_id)
+            _, _, p = self.repo.claim_idempotency_key(1, f"k{i}", "fp", rental.id, 500, f"gk{i}")
+            made.append(p)
+        return made
+
+    def test_101st_payment_gets_its_turn(self):
+        from layered.ports import Charge
+        self.make()
+        made = self.stale_processing(101)
+        last = made[-1]
+        self.gateway.charges.append(Charge("ch_last", 500, reference_of(last)))
+        self.clock.t += 60
+        first = self.svc.reconcile(30)
+        self.assertEqual((first.checked, first.not_found, first.succeeded), (100, 100, 0))
+        self.clock.t += 60
+        second = self.svc.reconcile(30)
+        self.assertEqual(second.succeeded, 1)  # 한 번도 안 본 101번째가 먼저 골라졌다
+        self.assertEqual(self.repo.get_payment(last.id).status, SUCCEEDED)
+
+    def test_stale_processing_with_lookup_errors_becomes_unknown_then_review(self):
+        self.make(max_lookup_errors=3)
+        p = self.stale_processing(1)[0]
+        self.gateway.lookup_fails = 10
+        self.clock.t += 60
+        r1 = self.svc.reconcile(30)
+        self.assertEqual((r1.errors, self.repo.get_payment(p.id).status), (1, UNKNOWN))  # 영원히 409 를 주지 않게 unknown 으로
+        for _ in range(2):
+            self.clock.t += 60
+            last = self.svc.reconcile(30)
+        stored = self.repo.get_payment(p.id)
+        self.assertEqual((last.review, stored.status, stored.lookup_errors), (1, REVIEW, 3))
+        self.assertEqual(stored.failure_reason, "lookup_failed:3")
+        self.clock.t += 60
+        self.assertEqual(self.svc.reconcile(30).checked, 0)  # review 는 더 고르지 않는다

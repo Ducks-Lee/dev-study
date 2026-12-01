@@ -41,10 +41,11 @@ from datetime import datetime
 
 import psycopg
 from psycopg import errors
-from psycopg.rows import dict_row
+from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import ConnectionPool
 
-from .payments import PROCESSING, UNKNOWN, Payment, PaymentAlreadyExists
+from .payments import PROCESSING, UNKNOWN, BookHasPayments, Payment, PaymentAlreadyExists
+from .seed import INITIAL_BOOKS, INITIAL_MEMBERS
 from .ports import StorageNotReady
 from .domain import (Book, BookFilter, BookHasActiveRentals, Keyset, Sort, CopiesBelowRented, DuplicateIsbn, Member, NoCopiesLeft,
                      Rental, RentalLimitExceeded, MAX_ACTIVE_RENTALS)
@@ -59,25 +60,16 @@ SORT_SQL = {"id": "id", "title": 'title COLLATE "C"', "created_at": "created_at"
 
 DEFAULT_URL = "postgresql://api:api@127.0.0.1:5470/library_s10"
 PAYMENT_SELECT = ("id, member_id, rental_id, amount, status, gateway_key, charge_id, failure_reason, attempts, "
-                  "created_at, updated_at")
+                  "created_at, updated_at, run, lookup_errors, checked_at, retry_at")
 LOCK_MODES = ("none", "for_update")
 
-# 예제 데이터. 4단계 SqliteRepository 와 같다. 데이터는 옮기지 않고 reset() 이 새로 넣는다.
-INITIAL_BOOKS = [
-    ("데이터 중심 애플리케이션 설계", "마틴 클레프만", "9791158391140", 2),
-    ("HTTP 완벽 가이드", "데이빗 고울리 외", "9788966261208", 1),
-    ("클린 아키텍처", "로버트 C. 마틴", "9788966262472", 1),
-    ("오브젝트", "조영호", "9791158391409", 3),
-]
-# 이름, 등급, 이메일, 역할. example.com 은 예시용 도메인이다. 비밀번호는 여기 두지 않는다(reset 의 password_hashes)
-INITIAL_MEMBERS = [("김민준", "regular", "minjun@example.com", "member"),
-                   ("이서연", "premium", "seoyeon@example.com", "member"),
-                   ("관리자", "regular", "admin@example.com", "admin")]
+# 예제 데이터는 seed.py 에 있다(메모리 저장소와 함께 쓴다). reset() 이 새로 넣는다.
 
 # DB 제약조건 이름. 0001 은 PostgreSQL 이 붙인 기본 이름, 0002 는 마이그레이션 파일에 적은 이름이다.
 ISBN_UNIQUE = "books_isbn_key"
 ONE_PAYMENT_PER_RENTAL = "payments_one_open_per_rental"  # 마이그레이션 0008
 RENTAL_BOOK_FK = "rentals_book_id_fkey"
+PAYMENT_RENTAL_FK = "payments_rental_id_fkey"  # 0009 부터 ON DELETE RESTRICT
 
 # 마이그레이션 0002 의 검사 제약조건 이름 → 도메인 오류
 CHECK_ERRORS = {
@@ -91,19 +83,40 @@ def database_url() -> str:
     return os.environ.get("BOOKS_DATABASE_URL", DEFAULT_URL)
 
 
+REQUIRED_REVISION = "0009"  # 이 코드가 기대하는 표 구조(마이그레이션 번호)
+# pg_get_indexdef 가 돌려주는 인덱스 정의의 끝부분. 고유 여부와 함께 비교해 "이름만 같은 다른 인덱스"를 걸러 낸다
+ONE_PAYMENT_INDEX_DEF = "USING btree (rental_id) WHERE (status <> 'failed'::text)"
+
+
 def _require_payment_index(conn) -> None:
-    """결제를 받기 전에 "연체료 하나에 결제 하나" 인덱스(마이그레이션 0008)가 있는지 확인한다.
+    """결제를 받기 전에 표 구조를 확인한다. 둘 중 하나라도 아니면 StorageNotReady.
+    1. 마이그레이션 번호가 REQUIRED_REVISION 이다(이 코드가 쓰는 열이 모두 있다)
+    2. "연체료 하나에 결제 하나" 인덱스가 이름만 있는 것이 아니라 고유 인덱스이고, 조건(status <> 'failed')과 열(rental_id)이 맞고,
+       쓸 수 있는 상태(indisvalid, indisready)다. CREATE INDEX CONCURRENTLY 가 실패하면 이름은 있지만 쓸 수 없는 인덱스가 남는다
     이 인덱스가 없으면 새 키로 다시 보낸 결제가 그대로 한 번 더 결제된다
-    (마이그레이션 0008 이 실패한 DB에 서버를 띄웠을 때 10단계 마무리 확인에서 실제로 두 번 결제됐다)."""
-    row = conn.execute("SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = %s",
-                       (ONE_PAYMENT_PER_RENTAL,)).fetchone()
+    (마이그레이션 0008 이 실패한 DB에 서버를 띄웠을 때 10단계 마무리 확인에서 실제로 두 번 결제됐다).
+    서버를 켤 때와 구성을 처음 만들 때만 확인한다. 그 뒤에 누가 인덱스를 바꾸면 알아채지 못한다."""
+    cur = conn.cursor(row_factory=tuple_row)
+    has_table = cur.execute("SELECT to_regclass('alembic_version') IS NOT NULL").fetchone()[0]
+    revision = cur.execute("SELECT version_num FROM alembic_version").fetchone() if has_table else None
+    if revision is None or revision[0] != REQUIRED_REVISION:
+        raise StorageNotReady(f"DB 표 구조가 {revision[0] if revision else '없음'}이고 이 코드는 {REQUIRED_REVISION} 이 필요하다. "
+                              "python setup_db.py 로 표 구조를 최신으로 올린다")
+    row = cur.execute("""SELECT i.indisunique, i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid)
+                         FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                         JOIN pg_namespace n ON n.oid = c.relnamespace
+                         WHERE c.relname = %s AND n.nspname = current_schema()""", (ONE_PAYMENT_PER_RENTAL,)).fetchone()
     if row is None:
         raise StorageNotReady(f"DB에 {ONE_PAYMENT_PER_RENTAL} 인덱스(마이그레이션 0008)가 없다. "
                               "python setup_db.py 로 표 구조를 최신으로 올린다")
+    unique, valid, ready, definition = row
+    if not (unique and valid and ready and definition.endswith(ONE_PAYMENT_INDEX_DEF)):
+        raise StorageNotReady(f"{ONE_PAYMENT_PER_RENTAL} 인덱스가 기대한 모양이 아니다(고유 {unique}, 사용 가능 {valid and ready}, "
+                              f"정의 {definition}). 인덱스를 지우고 마이그레이션 0008 을 다시 적용한다")
 
 
 def require_payment_schema_at(url: str | None = None, connect_timeout: int = 5) -> None:
-    """서버를 켤 때(lifespan) 연결 하나로 표 구조를 확인한다. 인덱스가 없으면 StorageNotReady,
+    """서버를 켤 때(lifespan) 연결 하나로 표 구조를 확인한다. 표 구조가 맞지 않으면 StorageNotReady,
     DB에 접속하지 못하면 psycopg.OperationalError 가 난다(무엇을 할지는 부르는 쪽이 정한다)."""
     with psycopg.connect(url or database_url(), connect_timeout=connect_timeout) as conn:
         _require_payment_index(conn)
@@ -266,7 +279,17 @@ class PgRepository:
     def delete_book(self, book_id: int, expected_version: int | None = None) -> bool:
         """expected_version 을 주면 DELETE … AND version = %s 로 조건과 지우기를 한 문장에 한다(조건부 저장과 같은 이유).
         False 면 호출한 쪽이 트랜잭션을 되돌린다(앞에서 지운 반납 기록도 함께 되돌아간다)."""
-        self._q("DELETE FROM rentals WHERE book_id = %s AND returned", (book_id,))
+        paid = self._q("""SELECT count(*) AS n FROM payments p JOIN rentals r ON r.id = p.rental_id
+                          WHERE r.book_id = %s""", (book_id,)).fetchone()["n"]
+        if paid:
+            # 결제는 돈이 오간 기록이라 지우지 않는다(0009 의 외래 키 RESTRICT 도 막는다). 읽기 쉬운 409 로 먼저 알린다
+            raise BookHasPayments(f"책 {book_id}번의 대여 기록에 결제가 {paid}건 있어서 지울 수 없습니다", payments=paid)
+        try:
+            self._q("DELETE FROM rentals WHERE book_id = %s AND returned", (book_id,))
+        except errors.ForeignKeyViolation as e:  # 확인한 뒤 결제가 막 생긴 경우(외래 키가 마지막 방어)
+            if e.diag.constraint_name != PAYMENT_RENTAL_FK:
+                raise
+            raise BookHasPayments(f"책 {book_id}번의 대여 기록에 결제가 있어서 지울 수 없습니다(DB 외래 키)") from e
         sql, params = "DELETE FROM books WHERE id = %s", (book_id,)
         if expected_version is not None:
             sql, params = sql + " AND version = %s", (book_id, expected_version)
@@ -408,8 +431,10 @@ class PgRepository:
             if found is not None:
                 return found
             existing = self._q("SELECT id FROM payments WHERE rental_id = %s AND status <> 'failed'", (rental_id,)).fetchone()
-            raise PaymentAlreadyExists(f"대여 기록 {rental_id}번의 연체료는 이미 결제 {existing['id'] if existing else '?'}번으로 "
-                                       "결제했거나 결제하는 중입니다", payment_id=existing["id"] if existing else None)
+            if existing is None:
+                return None  # 고유 위반 뒤 그 결제가 failed 로 바뀌었다. 처음부터 다시 한다(이번에는 새 결제가 들어갈 수 있다)
+            raise PaymentAlreadyExists(f"대여 기록 {rental_id}번의 연체료는 이미 결제 {existing['id']}번으로 "
+                                       "결제했거나 결제하는 중입니다", payment_id=existing["id"])
         payment = _payment(row)
         placed = self._q("""INSERT INTO idempotency_keys (member_id, key, fingerprint, payment_id)
                             VALUES (%s, %s, %s, %s) ON CONFLICT (member_id, key) DO NOTHING RETURNING key""",
@@ -426,7 +451,10 @@ class PgRepository:
                       (member_id, key)).fetchone()
         if row is None:
             return None  # 그 사이 키 정리가 지웠다
-        return False, row["fingerprint"], self.get_payment(row["payment_id"])
+        payment = self.get_payment(row["payment_id"])
+        if payment is None:
+            return None  # 결제가 그 사이 지워졌다(0009 부터 외래 키가 막아 실습용 reset 말고는 생기지 않는다). 처음부터 다시 한다
+        return False, row["fingerprint"], payment
 
     def _after_key_conflict(self, member_id: int, key: str) -> None:
         """시험이 "충돌 직후 키가 지워지는" 엇갈림을 만들려고 바꿔 끼우는 자리. 평소에는 아무 일도 하지 않는다."""
@@ -437,20 +465,35 @@ class PgRepository:
 
     def move_payment(self, payment_id: int, expected: tuple[str, ...], new: str, charge_id: str | None = None,
                      failure_reason: str | None = None, add_attempts: int = 0,
-                     expected_updated_at: datetime | None = None) -> Payment | None:
+                     expected_updated_at: datetime | None = None, expected_run: int | None = None,
+                     expected_gateway_key: str | None = None, next_run: bool = False,
+                     retry_after: float | None = None) -> Payment | None:
         row = self._q(f"""UPDATE payments SET status = %s, charge_id = COALESCE(%s, charge_id),
                               failure_reason = CASE WHEN %s = 'succeeded' THEN NULL ELSE %s END,
-                              attempts = attempts + %s, updated_at = clock_timestamp()
+                              attempts = attempts + %s, updated_at = clock_timestamp(),
+                              run = run + CASE WHEN %s THEN 1 ELSE 0 END,
+                              retry_at = CASE WHEN %s::float8 IS NULL THEN NULL
+                                              ELSE clock_timestamp() + make_interval(secs => %s::float8) END
                           WHERE id = %s AND status = ANY(%s)
-                            AND (%s::timestamptz IS NULL OR updated_at = %s::timestamptz) RETURNING {PAYMENT_SELECT}""",
-                      (new, charge_id, new, failure_reason, add_attempts, payment_id, list(expected),
-                       expected_updated_at, expected_updated_at)).fetchone()
+                            AND (%s::timestamptz IS NULL OR updated_at = %s::timestamptz)
+                            AND (%s::int IS NULL OR run = %s::int)
+                            AND (%s::text IS NULL OR gateway_key = %s::text) RETURNING {PAYMENT_SELECT}""",
+                      (new, charge_id, new, failure_reason, add_attempts, next_run, retry_after, retry_after,
+                       payment_id, list(expected), expected_updated_at, expected_updated_at, expected_run, expected_run,
+                       expected_gateway_key, expected_gateway_key)).fetchone()
+        return None if row is None else _payment(row)
+
+    def mark_checked(self, payment_id: int, lookup_failed: bool) -> Payment | None:
+        row = self._q(f"""UPDATE payments SET checked_at = clock_timestamp(),
+                              lookup_errors = lookup_errors + CASE WHEN %s THEN 1 ELSE 0 END
+                          WHERE id = %s RETURNING {PAYMENT_SELECT}""", (lookup_failed, payment_id)).fetchone()
         return None if row is None else _payment(row)
 
     def payments_to_reconcile(self, min_age: float, limit: int) -> list[Payment]:
+        # 오래 안 본 것부터(한 번도 안 본 것이 먼저). 예전처럼 번호순이면 찾지 못하는 앞 100건만 계속 골라 101번째는 차례가 오지 않았다
         rows = self._q(f"""SELECT {PAYMENT_SELECT} FROM payments
                            WHERE status IN (%s, %s) AND updated_at < clock_timestamp() - make_interval(secs => %s)
-                           ORDER BY id LIMIT %s""", (UNKNOWN, PROCESSING, min_age, limit))
+                           ORDER BY checked_at NULLS FIRST, id LIMIT %s""", (UNKNOWN, PROCESSING, min_age, limit))
         return [_payment(r) for r in rows]
 
     def purge_idempotency_keys(self, min_age: float) -> int:

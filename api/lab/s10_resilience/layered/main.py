@@ -6,7 +6,7 @@
 - 실습용 주소 POST /_debug/reconcile: 대조 작업을 한 번 돌린다(운영이라면 따로 도는 작업이다. reconcile.py)
 
 10단계 환경 변수
-- BOOKS_PAYMENT_URL:              결제 서비스 주소(기본 http://127.0.0.1:8175, 이 컴퓨터의 가짜 결제 서비스). 호스트와 포트를 켤 때 검사한다
+- BOOKS_PAYMENT_URL:              결제 서비스 주소(기본 http://127.0.0.1:8175, 이 컴퓨터의 가짜 결제 서비스). ASCII 호스트와 포트, 쿼리·조각 없음을 켤 때 검사한다
 - BOOKS_PAYMENT_CONNECT_TIMEOUT:  연결을 맺을 때까지 기다리는 최대 초(기본 1). off 면 끝없이 기다린다(실험용)
 - BOOKS_PAYMENT_READ_TIMEOUT:     응답 데이터 한 덩어리를 기다리는 최대 초(기본 2). off 가능
 - BOOKS_PAYMENT_WRITE_TIMEOUT:    요청 데이터 한 덩어리를 보내는 최대 초(기본 2). off 가능
@@ -17,7 +17,7 @@
 - BOOKS_PAYMENT_BREAKER:          "연속 실패 수/쉬는 초"(기본 5/10) 또는 off
 - BOOKS_PAYMENT_CALL_IN_TX:       1(잠금 비교 실험 전용)이면 결제 서비스를 부르는 동안 DB 트랜잭션을 열어 둔다. 기본 0.
                                   결제가 두 번 될 수 있어 BOOKS_DEBUG_ROUTES=1 일 때만 받는다(아니면 서버가 뜨지 않음)
-- BOOKS_RECONCILE_MIN_AGE:        대조 작업이 볼 결제의 최소 나이(초, 기본 30). 전체 마감(BOOKS_PAYMENT_DEADLINE)보다 길어야 한다
+- BOOKS_RECONCILE_MIN_AGE:        대조 작업이 볼 결제의 최소 나이(초, 기본 30). 전체 마감(BOOKS_PAYMENT_DEADLINE)보다 길고 30일(2592000) 이하
 - BOOKS_IDEMPOTENCY_TTL:          멱등 키 보관 시간(초, 기본 86400 = 24시간, 최대 2592000 = 30일). 대조 작업이 지난 키를 지운다
 
 9단계: HTTP 캐시와 요청 수 제한
@@ -86,6 +86,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Callable
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, Header, Request, Response
 from fastapi.openapi.utils import get_openapi
 from psycopg_pool import PoolTimeout
@@ -126,7 +127,7 @@ class Services:
     def seed_hashes(self) -> dict[str, str]:
         """예제 회원의 비밀번호 해시. argon2 계산은 느리므로 처음 한 번만 만들고 다시 쓴다."""
         if self._seed_hashes is None:
-            from .pg_repo import INITIAL_MEMBERS
+            from .seed import INITIAL_MEMBERS
             if self.seed_password is None:
                 self._seed_hashes = {}
             else:
@@ -283,20 +284,24 @@ def _seconds_or_off(name: str, default: str) -> float | None:
     return value
 
 
+MAX_RECONCILE_MIN_AGE = 30 * 86400.0  # 대조 작업 최소 나이의 상한(초)
 MAX_IDEMPOTENCY_TTL = 30 * 86400  # 30일. 이보다 길게 키를 들고 있을 이유가 없고, DB 의 시간 계산(make_interval)이 넘치지 않는 범위다
 
 
 def _check_payment_url(url: str) -> None:
     """주소 모양뿐 아니라 호스트와 포트까지 서버를 켤 때 확인한다. 예전에는 http://127.0.0.1:nope 가 통과해,
     첫 요청에서 결제 서비스 클라이언트를 만들다 500 이 났다(10단계 교차검토)."""
-    bad = RuntimeError(f"BOOKS_PAYMENT_URL 은 http:// 또는 https:// 로 시작하고 호스트(와 1–65535 의 포트)가 있는 주소여야 한다"
-                       f"(지금 {url!r})")
-    if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", url):
+    bad = RuntimeError(f"BOOKS_PAYMENT_URL 은 http:// 또는 https:// 로 시작하고 ASCII 호스트(와 1–65535 의 포트)가 있으며 "
+                       f"쿼리(?)와 조각(#)이 없는 주소여야 한다(지금 {url!r})")
+    # ASCII 만 받는다. 비 ASCII 호스트(예: http://☃.invalid)는 예전에 여기를 통과하고 httpx 클라이언트를 만들 때 InvalidURL(500)이 났다.
+    # 쿼리가 붙은 기본 주소는 /v1/charges 가 쿼리 값 뒤에 붙는다(2회차 교차검토)
+    if not url.isascii() or not re.fullmatch(r"https?://[^\s/?#]+(/[^\s?#]*)?", url):
         raise bad
     try:
         parts = urlsplit(url)
         port = parts.port  # 숫자가 아니거나 범위 밖이면 ValueError
-    except ValueError:
+        httpx.URL(url)     # httpx 가 받지 않는 주소도 여기서 걸러 낸다(클라이언트를 만드는 곳과 같은 해석)
+    except (ValueError, httpx.InvalidURL):
         raise bad from None
     if not parts.hostname or parts.username is not None or parts.password is not None or port == 0:
         raise bad
@@ -322,6 +327,8 @@ def payment_settings_from_env() -> PaymentSettings:
             raise RuntimeError(f"BOOKS_PAYMENT_BREAKER 는 '연속 실패 수/쉬는 초'(예: 5/10) 또는 off 여야 한다(지금 {raw_breaker!r})")
         breaker = (int(b.group(1)), float(b.group(2)))
     min_age = _positive_number("BOOKS_RECONCILE_MIN_AGE", "30")
+    if min_age > MAX_RECONCILE_MIN_AGE:  # 아주 큰 값은 DB 의 시각 계산(make_interval) 범위를 넘어 대조 작업이 500 이 된다
+        raise RuntimeError(f"BOOKS_RECONCILE_MIN_AGE({min_age})는 {MAX_RECONCILE_MIN_AGE:.0f}초(30일) 이하여야 한다")
     if deadline is not None and min_age <= deadline:
         raise RuntimeError(f"BOOKS_RECONCILE_MIN_AGE({min_age})는 BOOKS_PAYMENT_DEADLINE({deadline})보다 커야 한다. "
                            "같거나 작으면 아직 진행 중인 결제를 대조 작업이 '도착하지 않음'으로 볼 수 있다")
@@ -707,7 +714,7 @@ def create_app(mode: str = "path") -> FastAPI:
         report = services.payments.reconcile(services.reconcile_min_age if min_age is None else min_age)
         purged = services.payments.purge_keys(services.idempotency_ttl)
         return {"checked": report.checked, "succeeded": report.succeeded, "not_found": report.not_found,
-                "mismatched": report.mismatched, "errors": report.errors, "purged_keys": purged}
+                "mismatched": report.mismatched, "errors": report.errors, "review": report.review, "purged_keys": purged}
 
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError):

@@ -309,7 +309,7 @@ class PgDateMode(Base):
         migrate("0004", clear_first=True)
         self.assertEqual(current_revision(), "0004")
         migrate("head")
-        self.assertEqual(current_revision(), "0008")
+        self.assertEqual(current_revision(), "0009")
 
 
 if __name__ == "__main__":

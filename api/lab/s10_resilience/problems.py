@@ -45,6 +45,7 @@ PROBLEM_TYPES = {
     "RentalLimitExceeded": (409, "rental-limit-exceeded", "대여 한도를 넘었습니다"),
     "CopiesBelowRented": (409, "copies-below-rented", "대여 중인 권수보다 적게 줄일 수 없습니다"),
     "BookHasActiveRentals": (409, "book-has-active-rentals", "대여 중인 책은 지울 수 없습니다"),
+    "BookHasPayments": (409, "book-has-payments", "결제 기록이 있는 책은 지울 수 없습니다"),
     "Unauthenticated": (401, "unauthenticated", "로그인이 필요합니다"),
     "Forbidden": (403, "forbidden", "권한이 없습니다"),
     "AccountSuspended": (403, "account-suspended", "정지된 계정입니다"),

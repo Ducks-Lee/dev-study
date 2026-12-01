@@ -214,7 +214,7 @@ def payment_view(p: Payment) -> dict:
 
 def payment_response(result: PayResult, location: str) -> Response:
     """결제의 지금 상태로 응답을 만든다. 같은 키로 다시 온 요청(replayed)도 같은 규칙으로 만든다.
-    - succeeded → 201, unknown(또는 processing) → 202 와 상태를 볼 주소(Location)
+    - succeeded → 201, unknown·processing·review → 202 와 상태를 볼 주소(Location)
     - failed → 502(결제 서비스가 거절), requested → 503 + Retry-After(결제 서비스에 보내지 못함)"""
     p = result.payment
     extra = {"Idempotent-Replayed": "true"} if result.replayed else {}

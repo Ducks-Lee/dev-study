@@ -20,11 +20,11 @@ import copy
 from dataclasses import replace
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .domain import Book, BookFilter, Keyset, Member, Rental, Sort, sort_value
-from .payments import FAILED, PROCESSING, UNKNOWN, Payment, PaymentAlreadyExists
-from .pg_repo import INITIAL_BOOKS, INITIAL_MEMBERS
+from .payments import FAILED, PROCESSING, UNKNOWN, BookHasPayments, Payment, PaymentAlreadyExists
+from .seed import INITIAL_BOOKS, INITIAL_MEMBERS
 
 
 class MemoryRepository:
@@ -132,6 +132,10 @@ class MemoryRepository:
         current = self.books.get(book_id)
         if current is None or (expected_version is not None and current.version != expected_version):
             return False
+        rental_ids = {i for i, r in self.rentals.items() if r.book_id == book_id}
+        paid = sum(1 for p in self.payments.values() if p.rental_id in rental_ids)
+        if paid:  # PostgreSQL 의 외래 키 RESTRICT(마이그레이션 0009)와 같은 규칙
+            raise BookHasPayments(f"책 {book_id}번의 대여 기록에 결제가 {paid}건 있어서 지울 수 없습니다", payments=paid)
         self.rentals = {i: r for i, r in self.rentals.items() if r.book_id != book_id}
         del self.books[book_id]
         return True
@@ -254,16 +258,34 @@ class MemoryRepository:
 
     def move_payment(self, payment_id: int, expected: tuple[str, ...], new: str, charge_id: str | None = None,
                      failure_reason: str | None = None, add_attempts: int = 0,
-                     expected_updated_at: datetime | None = None) -> Payment | None:
+                     expected_updated_at: datetime | None = None, expected_run: int | None = None,
+                     expected_gateway_key: str | None = None, next_run: bool = False,
+                     retry_after: float | None = None) -> Payment | None:
         self._count()
         current = self.payments.get(payment_id)
         if current is None or current.status not in expected:
             return None
         if expected_updated_at is not None and current.updated_at != expected_updated_at:
             return None
+        if expected_run is not None and current.run != expected_run:
+            return None
+        if expected_gateway_key is not None and current.gateway_key != expected_gateway_key:
+            return None
+        now = self.now()
         moved = replace(current, status=new, charge_id=charge_id or current.charge_id,
                         failure_reason=None if new == "succeeded" else failure_reason,
-                        attempts=current.attempts + add_attempts, updated_at=self.now())
+                        attempts=current.attempts + add_attempts, updated_at=now,
+                        run=current.run + (1 if next_run else 0),
+                        retry_at=None if retry_after is None else now + timedelta(seconds=retry_after))
+        self.payments[payment_id] = moved
+        return moved
+
+    def mark_checked(self, payment_id: int, lookup_failed: bool) -> Payment | None:
+        self._count()
+        current = self.payments.get(payment_id)
+        if current is None:
+            return None
+        moved = replace(current, checked_at=self.now(), lookup_errors=current.lookup_errors + (1 if lookup_failed else 0))
         self.payments[payment_id] = moved
         return moved
 
@@ -272,7 +294,8 @@ class MemoryRepository:
         now = self.now()
         due = [p for p in self.payments.values()
                if p.status in (UNKNOWN, PROCESSING) and (now - p.updated_at).total_seconds() > min_age]
-        return sorted(due, key=lambda p: p.id)[:limit]
+        # 오래 안 본 것부터(한 번도 안 본 것이 먼저). PostgreSQL 의 ORDER BY checked_at NULLS FIRST, id 와 같다
+        return sorted(due, key=lambda p: (p.checked_at is not None, p.checked_at or now, p.id))[:limit]
 
     def purge_idempotency_keys(self, min_age: float) -> int:
         self._count()

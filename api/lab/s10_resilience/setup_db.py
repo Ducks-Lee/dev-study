@@ -1,6 +1,6 @@
-"""서버용 DB 준비: library_s10 이 없으면 만들고, 표 구조를 최신(0008)으로 올린다.
+"""서버용 DB 준비: library_s10 이 없으면 만들고, 표 구조를 최신(0009)으로 올린다.
 
-10단계는 9단계와 표 구조가 달라(마이그레이션 0007, 0008) 같은 PostgreSQL(api-lab, 5470번 포트) 안에서 DB를 따로 쓴다.
+10단계는 9단계와 표 구조가 달라(마이그레이션 0007, 0008, 0009) 같은 PostgreSQL(api-lab, 5470번 포트) 안에서 DB를 따로 쓴다.
 예제 데이터는 서버를 띄운 뒤 POST /_debug/reset 으로 넣는다(예제 회원의 비밀번호는 BOOKS_SEED_PASSWORD).
 
 실행 (s10_resilience 폴더에서): python setup_db.py

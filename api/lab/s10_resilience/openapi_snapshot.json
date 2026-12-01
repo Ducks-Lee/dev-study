@@ -328,7 +328,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -383,7 +383,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -417,7 +417,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -762,7 +762,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -796,7 +796,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -832,7 +832,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -1177,7 +1177,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -1211,7 +1211,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -1247,7 +1247,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -1443,7 +1443,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -1483,7 +1483,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -1519,7 +1519,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -1781,7 +1781,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -1821,7 +1821,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -1857,7 +1857,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -2297,7 +2297,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -2331,7 +2331,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -2367,7 +2367,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -2615,7 +2615,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -2769,7 +2769,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -2803,7 +2803,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -2839,7 +2839,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -3199,7 +3199,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -3233,7 +3233,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -3269,7 +3269,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -3626,7 +3626,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -3924,7 +3924,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -3958,7 +3958,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -3994,7 +3994,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -4363,7 +4363,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -4661,7 +4661,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -4695,7 +4695,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -4731,7 +4731,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -4987,7 +4987,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -5141,7 +5141,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -5181,7 +5181,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -5217,7 +5217,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -5474,7 +5474,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -5514,7 +5514,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -5550,7 +5550,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -5811,7 +5811,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -5851,7 +5851,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -5887,7 +5887,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -6180,7 +6180,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "headers": {
        "Cache-Control": {
         "description": "인증 정보(Authorization 헤더, 세션 쿠키)를 실은 요청의 응답과 401·403·428·429 는 no-store. 로그인하지 않은 책 읽기는 no-cache(쓸 때마다 확인) 또는 max-age=N",
@@ -6334,7 +6334,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -6368,7 +6368,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -6404,7 +6404,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -6666,7 +6666,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -6706,7 +6706,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -6742,7 +6742,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -7045,7 +7045,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -7199,7 +7199,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -7233,7 +7233,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -7269,7 +7269,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -7337,7 +7337,7 @@
         }
        },
        "Idempotent-Replayed": {
-        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 결과를 아직 모르는 unknown 이면 202(결제 서비스 키를 보내지 않는 설정이거나 24시간이 지난 결제), failed 면 502. Stripe 문서에 같은 이름의 헤더가 있다",
+        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 끝나지 않은 결제(unknown 중 결제 서비스 키를 보내지 않는 설정이거나 24시간 가까이 지난 것, review)면 202, failed 면 502. requested 를 이어서 시도하지 않고 돌려준 503 에는 붙지 않는다. Stripe 문서에 같은 이름의 헤더가 있다",
         "schema": {
          "type": "string",
          "enum": [
@@ -7576,7 +7576,7 @@
       }
      },
      "409": {
-      "description": "결제 등록의 409 는 두 가지다. type 으로 나뉜다. ① idempotency-in-progress: 같은 Idempotency-Key 의 요청이 아직 처리 중이다. Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다 ② payment-already-exists: 이 대여 기록의 연체료는 이미 결제했거나 결제하는 중이다(키가 달라도). 본문의 payment_url 로 그 결제의 상태를 본다. 이때는 Retry-After 가 없다",
+      "description": "결제 등록의 409 는 두 가지다. type 으로 나뉜다. ① idempotency-in-progress: 같은 Idempotency-Key 의 요청이 아직 처리 중이다. Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다 ② payment-already-exists: 이 대여 기록의 연체료는 이미 결제했거나 결제하는 중이다(키가 달라도). 본문의 payment_id 와 payment_url 로 그 결제의 상태를 본다. 이때는 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -7592,7 +7592,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -7767,7 +7767,7 @@
         }
        },
        "Idempotent-Replayed": {
-        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 결과를 아직 모르는 unknown 이면 202(결제 서비스 키를 보내지 않는 설정이거나 24시간이 지난 결제), failed 면 502. Stripe 문서에 같은 이름의 헤더가 있다",
+        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 끝나지 않은 결제(unknown 중 결제 서비스 키를 보내지 않는 설정이거나 24시간 가까이 지난 것, review)면 202, failed 면 502. requested 를 이어서 시도하지 않고 돌려준 503 에는 붙지 않는다. Stripe 문서에 같은 이름의 헤더가 있다",
         "schema": {
          "type": "string",
          "enum": [
@@ -7790,7 +7790,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -7806,7 +7806,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -7844,7 +7844,7 @@
       }
      },
      "202": {
-      "description": "결제 서비스의 답을 받지 못해 결제됐는지 아직 모름(status=unknown). Location 의 주소로 나중에 상태를 다시 본다. 같은 Idempotency-Key 로 다시 보내면 같은 결제(같은 결제 서비스 키)로 이어서 시도하거나 지금 상태를 돌려준다(새 결제를 만들지 않는다)",
+      "description": "결제가 아직 끝나지 않음. status 가 셋 중 하나다: unknown(결제 서비스의 답을 받지 못해 결제됐는지 모름), processing(다른 시도가 이 결제를 이어서 처리하는 중), review(대조 작업이 결론을 내지 못해 사람이 확인함). Location 의 주소로 나중에 상태를 다시 본다. 같은 Idempotency-Key 로 다시 보내면 같은 결제(같은 결제 서비스 키)로 이어서 시도하거나 지금 상태를 돌려준다(새 결제를 만들지 않는다)",
       "content": {
        "application/json": {
         "schema": {
@@ -7866,7 +7866,7 @@
         }
        },
        "Idempotent-Replayed": {
-        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 결과를 아직 모르는 unknown 이면 202(결제 서비스 키를 보내지 않는 설정이거나 24시간이 지난 결제), failed 면 502. Stripe 문서에 같은 이름의 헤더가 있다",
+        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 끝나지 않은 결제(unknown 중 결제 서비스 키를 보내지 않는 설정이거나 24시간 가까이 지난 것, review)면 202, failed 면 502. requested 를 이어서 시도하지 않고 돌려준 503 에는 붙지 않는다. Stripe 문서에 같은 이름의 헤더가 있다",
         "schema": {
          "type": "string",
          "enum": [
@@ -7933,7 +7933,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -8203,7 +8203,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -8243,7 +8243,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -8279,7 +8279,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -8515,7 +8515,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -8552,7 +8552,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -8568,7 +8568,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -8805,7 +8805,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -8821,7 +8821,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -8857,7 +8857,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -9094,7 +9094,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -9110,7 +9110,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -9146,7 +9146,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -9288,7 +9288,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -9310,7 +9310,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -9346,7 +9346,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -9536,7 +9536,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -9558,7 +9558,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -9594,7 +9594,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -9958,7 +9958,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -9974,7 +9974,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -10010,7 +10010,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -10186,7 +10186,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -10286,7 +10286,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -10302,7 +10302,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -10338,7 +10338,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -10608,7 +10608,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -10624,7 +10624,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -10660,7 +10660,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -10927,7 +10927,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -11117,7 +11117,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -11133,7 +11133,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -11169,7 +11169,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -11448,7 +11448,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -11638,7 +11638,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -11654,7 +11654,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -11690,7 +11690,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -11874,7 +11874,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -11974,7 +11974,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -11996,7 +11996,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -12032,7 +12032,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -12217,7 +12217,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -12239,7 +12239,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -12275,7 +12275,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -12464,7 +12464,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -12486,7 +12486,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -12522,7 +12522,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -12725,7 +12725,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "headers": {
        "Cache-Control": {
         "description": "인증 정보(Authorization 헤더, 세션 쿠키)를 실은 요청의 응답과 401·403·428·429 는 no-store. 로그인하지 않은 책 읽기는 no-cache(쓸 때마다 확인) 또는 max-age=N",
@@ -12825,7 +12825,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -12841,7 +12841,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -12877,7 +12877,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -13067,7 +13067,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -13089,7 +13089,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -13125,7 +13125,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -13338,7 +13338,7 @@
       }
      },
      "409": {
-      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
+      "description": "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). 처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -13438,7 +13438,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -13454,7 +13454,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -13490,7 +13490,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -13558,7 +13558,7 @@
         }
        },
        "Idempotent-Replayed": {
-        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 결과를 아직 모르는 unknown 이면 202(결제 서비스 키를 보내지 않는 설정이거나 24시간이 지난 결제), failed 면 502. Stripe 문서에 같은 이름의 헤더가 있다",
+        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 끝나지 않은 결제(unknown 중 결제 서비스 키를 보내지 않는 설정이거나 24시간 가까이 지난 것, review)면 202, failed 면 502. requested 를 이어서 시도하지 않고 돌려준 503 에는 붙지 않는다. Stripe 문서에 같은 이름의 헤더가 있다",
         "schema": {
          "type": "string",
          "enum": [
@@ -13707,7 +13707,7 @@
       }
      },
      "409": {
-      "description": "결제 등록의 409 는 두 가지다. type 으로 나뉜다. ① idempotency-in-progress: 같은 Idempotency-Key 의 요청이 아직 처리 중이다. Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다 ② payment-already-exists: 이 대여 기록의 연체료는 이미 결제했거나 결제하는 중이다(키가 달라도). 본문의 payment_url 로 그 결제의 상태를 본다. 이때는 Retry-After 가 없다",
+      "description": "결제 등록의 409 는 두 가지다. type 으로 나뉜다. ① idempotency-in-progress: 같은 Idempotency-Key 의 요청이 아직 처리 중이다. Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다 ② payment-already-exists: 이 대여 기록의 연체료는 이미 결제했거나 결제하는 중이다(키가 달라도). 본문의 payment_id 와 payment_url 로 그 결제의 상태를 본다. 이때는 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -13723,7 +13723,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -13826,7 +13826,7 @@
         }
        },
        "Idempotent-Replayed": {
-        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 결과를 아직 모르는 unknown 이면 202(결제 서비스 키를 보내지 않는 설정이거나 24시간이 지난 결제), failed 면 502. Stripe 문서에 같은 이름의 헤더가 있다",
+        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 끝나지 않은 결제(unknown 중 결제 서비스 키를 보내지 않는 설정이거나 24시간 가까이 지난 것, review)면 202, failed 면 502. requested 를 이어서 시도하지 않고 돌려준 503 에는 붙지 않는다. Stripe 문서에 같은 이름의 헤더가 있다",
         "schema": {
          "type": "string",
          "enum": [
@@ -13849,7 +13849,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -13865,7 +13865,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -13885,7 +13885,7 @@
       }
      },
      "202": {
-      "description": "결제 서비스의 답을 받지 못해 결제됐는지 아직 모름(status=unknown). Location 의 주소로 나중에 상태를 다시 본다. 같은 Idempotency-Key 로 다시 보내면 같은 결제(같은 결제 서비스 키)로 이어서 시도하거나 지금 상태를 돌려준다(새 결제를 만들지 않는다)",
+      "description": "결제가 아직 끝나지 않음. status 가 셋 중 하나다: unknown(결제 서비스의 답을 받지 못해 결제됐는지 모름), processing(다른 시도가 이 결제를 이어서 처리하는 중), review(대조 작업이 결론을 내지 못해 사람이 확인함). Location 의 주소로 나중에 상태를 다시 본다. 같은 Idempotency-Key 로 다시 보내면 같은 결제(같은 결제 서비스 키)로 이어서 시도하거나 지금 상태를 돌려준다(새 결제를 만들지 않는다)",
       "content": {
        "application/json": {
         "schema": {
@@ -13907,7 +13907,7 @@
         }
        },
        "Idempotent-Replayed": {
-        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 결과를 아직 모르는 unknown 이면 202(결제 서비스 키를 보내지 않는 설정이거나 24시간이 지난 결제), failed 면 502. Stripe 문서에 같은 이름의 헤더가 있다",
+        "description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: succeeded 면 201, 끝나지 않은 결제(unknown 중 결제 서비스 키를 보내지 않는 설정이거나 24시간 가까이 지난 것, review)면 202, failed 면 502. requested 를 이어서 시도하지 않고 돌려준 503 에는 붙지 않는다. Stripe 문서에 같은 이름의 헤더가 있다",
         "schema": {
          "type": "string",
          "enum": [
@@ -13956,7 +13956,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -14154,7 +14154,7 @@
       }
      },
      "503": {
-      "description": "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+      "description": "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. 결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 Retry-After 가 없다",
       "content": {
        "application/problem+json": {
         "schema": {
@@ -14176,7 +14176,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -14212,7 +14212,7 @@
         }
        },
        "Retry-After": {
-        "description": "다시 보내기 전에 기다릴 초",
+        "description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다",
         "schema": {
          "type": "string"
         }
@@ -14599,10 +14599,11 @@
        "succeeded",
        "failed",
        "unknown",
-       "requested"
+       "requested",
+       "review"
       ],
       "title": "Status",
-      "description": "processing(처리 중), succeeded(결제됨), failed(결제 서비스가 거절), unknown(결제됐는지 아직 모름. 대조 작업이 확인한다), requested(결제 안 됨. 같은 키로 다시 보내면 이어서 시도)"
+      "description": "processing(처리 중), succeeded(결제됨), failed(결제 서비스가 거절), unknown(결제됐는지 아직 모름. 대조 작업이 확인한다), requested(결제 안 됨. 같은 키로 다시 보내면 이어서 시도), review(사람 확인 필요. 대조 작업이 결론을 내지 못함. 자동으로 다시 보내지 않는다)"
      },
      "charge_id": {
       "anyOf": [
@@ -14626,7 +14627,7 @@
        }
       ],
       "title": "Failure Reason",
-      "description": "succeeded 가 아닐 때의 이유(예: not_sent, busy, circuit_open, deadline, rejected:422, ambiguous:…, not_found_yet)"
+      "description": "succeeded 가 아닐 때의 이유(예: not_sent, busy, circuit_open, deadline, rejected:422, ambiguous:…, not_found_yet, lookup_failed, amount_mismatch:…)"
      },
      "attempts": {
       "type": "integer",

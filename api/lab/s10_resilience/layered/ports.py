@@ -121,14 +121,23 @@ class Repository(Protocol):
 
     def move_payment(self, payment_id: int, expected: tuple[str, ...], new: str, charge_id: str | None = None,
                      failure_reason: str | None = None, add_attempts: int = 0,
-                     expected_updated_at: datetime | None = None) -> Payment | None:
+                     expected_updated_at: datetime | None = None, expected_run: int | None = None,
+                     expected_gateway_key: str | None = None, next_run: bool = False,
+                     retry_after: float | None = None) -> Payment | None:
         """결제 상태가 expected 중 하나일 때만 new 로 바꾸고 바뀐 결제를 돌려준다. 아니면 아무것도 바꾸지 않고 None.
         expected_updated_at 을 주면 마지막 변경 시각도 같아야 한다(대조 작업이 읽은 뒤 다른 요청이 바꿨으면 덮지 않는다).
-        조건과 쓰기를 한 문장으로 해서, 같은 결제를 두 요청(또는 요청과 대조 작업)이 동시에 바꿔도 한쪽만 성공한다."""
+        expected_run 을 주면 시도 번호도 같아야 한다(늦게 끝난 앞 시도가 지금 시도를 덮지 않는다).
+        expected_gateway_key 를 주면 결제 서비스 키도 같아야 한다(성공 기록이 그 키의 결제인지).
+        next_run=True 면 시도 번호를 1 올린다(이어서 시도할 때). retry_after(초)를 주면 다시 보내도 되는 시각을 저장하고,
+        주지 않으면 지운다. 조건과 쓰기를 한 문장으로 해서, 같은 결제를 두 요청(또는 요청과 대조 작업)이 동시에 바꿔도 한쪽만 성공한다."""
+        ...
+
+    def mark_checked(self, payment_id: int, lookup_failed: bool) -> Payment | None:
+        """대조 작업이 이 결제를 봤다고 적는다(마지막으로 본 시각, 묻지 못했으면 묻지 못한 횟수 +1). 상태와 마지막 변경 시각은 그대로 둔다."""
         ...
 
     def payments_to_reconcile(self, min_age: float, limit: int) -> list[Payment]:
-        """대조할 결제: 상태가 unknown 이나 processing 이고, 마지막으로 바뀐 지 min_age 초가 넘은 것.
+        """대조할 결제: 상태가 unknown 이나 processing 이고, 마지막으로 바뀐 지 min_age 초가 넘은 것. 오래 안 본 것부터 limit 개.
         processing 이 오래 남아 있으면 서버가 처리 도중 멈춘 경우다. 시각은 저장소의 시계(PostgreSQL 이면 DB 시계)로 잰다."""
         ...
 

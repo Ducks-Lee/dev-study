@@ -87,12 +87,14 @@ class PaymentOut(BaseModel):
     id: int
     rental_id: int
     amount: int
-    status: Literal["processing", "succeeded", "failed", "unknown", "requested"] = Field(
+    status: Literal["processing", "succeeded", "failed", "unknown", "requested", "review"] = Field(
         description="processing(처리 중), succeeded(결제됨), failed(결제 서비스가 거절), "
-                    "unknown(결제됐는지 아직 모름. 대조 작업이 확인한다), requested(결제 안 됨. 같은 키로 다시 보내면 이어서 시도)")
+                    "unknown(결제됐는지 아직 모름. 대조 작업이 확인한다), requested(결제 안 됨. 같은 키로 다시 보내면 이어서 시도), "
+                    "review(사람 확인 필요. 대조 작업이 결론을 내지 못함. 자동으로 다시 보내지 않는다)")
     charge_id: str | None = Field(description="결제 서비스의 결제 번호. succeeded 일 때만 있다")
     failure_reason: str | None = Field(description="succeeded 가 아닐 때의 이유(예: not_sent, busy, circuit_open, deadline, "
-                                                   "rejected:422, ambiguous:…, not_found_yet)")
+                                                   "rejected:422, ambiguous:…, not_found_yet, lookup_failed, "
+                                                   "amount_mismatch:…)")
     attempts: int = Field(description="결제 서비스에 보낸 요청 수(재시도 포함)")
     created_at: datetime
     updated_at: datetime
@@ -169,23 +171,29 @@ PAYMENT_UNPROCESSABLE = {"oneOf": [VALIDATION_REF, IDEMPOTENCY_REF]}
 PAYMENT_CONFLICT = ("결제 등록의 409 는 두 가지다. type 으로 나뉜다. "
                     "① idempotency-in-progress: 같은 Idempotency-Key 의 요청이 아직 처리 중이다. Retry-After 초 뒤에 같은 키와 같은 내용으로 "
                     "다시 보낸다 ② payment-already-exists: 이 대여 기록의 연체료는 이미 결제했거나 결제하는 중이다(키가 달라도). "
-                    "본문의 payment_url 로 그 결제의 상태를 본다. 이때는 Retry-After 가 없다")
+                    "본문의 payment_id 와 payment_url 로 그 결제의 상태를 본다. 이때는 Retry-After 가 없다")
 
 DESCRIPTIONS = {
     400: "요청을 읽을 수 없음(JSON 문법 오류, 받지 않는 버전 값, 결제의 Idempotency-Key 가 없거나 형식이 틀림 등)",
-    202: "결제 서비스의 답을 받지 못해 결제됐는지 아직 모름(status=unknown). Location 의 주소로 나중에 상태를 다시 본다. "
-         "같은 Idempotency-Key 로 다시 보내면 같은 결제(같은 결제 서비스 키)로 이어서 시도하거나 지금 상태를 돌려준다(새 결제를 만들지 않는다)",
+    202: "결제가 아직 끝나지 않음. status 가 셋 중 하나다: unknown(결제 서비스의 답을 받지 못해 결제됐는지 모름), "
+         "processing(다른 시도가 이 결제를 이어서 처리하는 중), review(대조 작업이 결론을 내지 못해 사람이 확인함). "
+         "Location 의 주소로 나중에 상태를 다시 본다. 같은 Idempotency-Key 로 다시 보내면 같은 결제(같은 결제 서비스 키)로 이어서 "
+         "시도하거나 지금 상태를 돌려준다(새 결제를 만들지 않는다)",
     502: "결제 서비스가 결제를 거절함(결제되지 않음). 본문의 payment_id 로 결제 상태(failed)를 볼 수 있다",
     401: "로그인이 필요함",
     403: "권한이 없거나 계정이 정지됨",
     404: "자원이 없음(남의 대여 기록도 404 로 숨김)",
-    409: "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). "
+    409: "업무 규칙과 충돌(이미 등록된 ISBN, 남은 권수 없음, 결제 기록이 있는 책 삭제(book-has-payments), 같은 Idempotency-Key 의 결제 요청이 아직 처리 중 등). "
          "처리 중일 때는 Retry-After 초 뒤에 같은 키와 같은 내용으로 다시 보낸다",
     415: "본문이 JSON 이 아님",
     422: "요청 값이 규칙에 맞지 않음",
     500: "서버 안의 예상하지 못한 오류. instance 값으로 서버 기록을 찾는다. 이 응답에는 Cache-Control, Vary, 버전 헤더가 붙지 않는다",
-    503: "DB 연결이 부족함(모든 주소), 또는 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). "
-         "Retry-After 초 뒤에 다시 보낸다. 결제는 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다",
+    503: "type 으로 나뉜다. ① db-busy: DB 연결이 부족함(모든 주소). Retry-After 초 뒤에 다시 보낸다. "
+         "결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 "
+         "409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). "
+         "Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 "
+         "남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 "
+         "Retry-After 가 없다",
     304: "바뀌지 않음(If-None-Match 의 ETag 가 지금 판과 같음, 또는 If-Modified-Since 이후로 고치지 않음). 본문 없음. 가진 응답을 그대로 쓴다",
     412: "조건이 맞지 않음. If-Match(또는 If-Unmodified-Since)가 가리킨 판이 아님. 다른 사람이 먼저 고쳤으니 다시 읽고 고친다",
     428: "조건이 필요함. If-Match 헤더에 GET 으로 받은 ETag 를 넣어 다시 보낸다",
@@ -199,7 +207,7 @@ HEADER_DOCS = {
              "schema": {"type": "string"}},
     "Location": {"description": "새로 만든 자원의 주소", "schema": {"type": "string"}},
     "WWW-Authenticate": {"description": "인증 방식(Bearer)", "schema": {"type": "string"}},
-    "Retry-After": {"description": "다시 보내기 전에 기다릴 초", "schema": {"type": "string"}},
+    "Retry-After": {"description": "다시 보내기 전에 기다릴 초. 503 중 storage-not-ready 에는 없다", "schema": {"type": "string"}},
     "Cache-Control": {"description": "인증 정보(Authorization 헤더, 세션 쿠키)를 실은 요청의 응답과 401·403·428·429 는 no-store. "
                                      "로그인하지 않은 책 읽기는 no-cache(쓸 때마다 확인) 또는 max-age=N", "schema": {"type": "string"}},
     "ETag": {"description": "이 응답의 판을 나타내는 값(RFC 9110 8.8.3). 다음 읽기의 If-None-Match, 고치기의 If-Match 에 그대로 보낸다",
@@ -213,8 +221,8 @@ HEADER_DOCS = {
     HEADER: {"description": "이 응답에 쓴 버전", "schema": {"type": "string"}},
     "Idempotent-Replayed": {"description": "true 면 같은 Idempotency-Key 로 이미 만든 결제의 지금 상태를 다시 돌려준 응답이다(결제 서비스를 다시 "
                                            "부르지 않음). 응답 본문을 저장해 두지 않고 지금 상태로 만들므로, 처음 응답과 다를 수 있다: "
-                                           "succeeded 면 201, 결과를 아직 모르는 unknown 이면 202(결제 서비스 키를 보내지 않는 설정이거나 "
-                                           "24시간이 지난 결제), failed 면 502. Stripe 문서에 같은 이름의 헤더가 있다",
+                                           "succeeded 면 201, 끝나지 않은 결제(unknown 중 결제 서비스 키를 보내지 않는 설정이거나 24시간 가까이 지난 것, "
+                                           "review)면 202, failed 면 502. requested 를 이어서 시도하지 않고 돌려준 503 에는 붙지 않는다. Stripe 문서에 같은 이름의 헤더가 있다",
                             "schema": {"type": "string", "enum": ["true"]}},
 }
 

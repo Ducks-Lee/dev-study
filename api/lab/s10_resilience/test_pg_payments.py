@@ -26,6 +26,8 @@ from layered.pg_repo import PgRepository, database_url
 from layered.resilience import RetryPolicy
 from pg_support import migrate, needs_pg
 
+import late_result_scenario
+
 
 @needs_pg
 class Payments(unittest.TestCase):
@@ -213,6 +215,26 @@ class Payments(unittest.TestCase):
         with psycopg.connect(database_url()) as conn:
             self.assertEqual(conn.execute("SELECT count(*), min(member_id) FROM payments").fetchone(), (1, 1))
 
+    def test_late_failure_of_old_attempt_does_not_overwrite_new_attempt(self):
+        """2회차 교차검토 높음 1을 PostgreSQL 에서: A의 늦은 거절이 B의 진행 상태를 덮지 않아 C는 409, 결제는 한 번.
+        B의 성공 기록도 고유 위반 없이 들어간다(failed → succeeded 가 생기지 않아서)."""
+        gateway = late_result_scenario.SteppedGateway()
+        svc = PaymentService(self.repo, gateway, RetryPolicy("none"), sleep=lambda s: None)
+        member = Principal(1, "member")
+
+        def reconcile():
+            time.sleep(0.05)
+            return svc.reconcile(0.01)
+
+        out = late_result_scenario.run(svc, gateway, lambda: svc.pay(member, self.rental, 500, "k-a", "fp-a"),
+                                       lambda: svc.pay(member, self.rental, 500, "k-c", "fp-c"), reconcile)
+        self.assertEqual(out["reconciled"].not_found, 1)
+        self.assertIsInstance(out["c"], PaymentAlreadyExists)
+        self.assertEqual(out["charges"], 1)
+        self.assertEqual(getattr(out["b"], "status", out["b"]), SUCCEEDED)
+        with psycopg.connect(database_url()) as conn:
+            self.assertEqual(conn.execute("SELECT count(*), min(status) FROM payments").fetchone(), (1, SUCCEEDED))
+
     def test_key_purged_between_conflict_and_reread(self):
         """키 충돌을 확인한 직후 키 정리가 그 키를 지워도 500(TypeError)이 아니라 처음부터 다시 해서 새 결제를 만든다.
         (앞 결제는 failed 라 대여 기록 규칙에 걸리지 않는 경우)"""
@@ -234,6 +256,98 @@ class Payments(unittest.TestCase):
         self.assertTrue(created)
         self.assertNotEqual(p.id, first.id)
         self.assertEqual(p.gateway_key, "gk-new")
+
+    def test_open_payment_turning_failed_after_conflict_is_retried(self):
+        """고유 위반 직후 그 결제가 failed 로 바뀌면 열린 결제를 찾지 못한다. payment_url 없는 409 대신 처음부터 다시 해 새 결제를 만든다."""
+        _, _, first = self.claim("k-old", gateway_key="gk-old")
+
+        class Racing(PgRepository):
+            flipped = False
+
+            def _existing_key(self, member_id, key):
+                if not Racing.flipped:
+                    Racing.flipped = True
+                    with psycopg.connect(database_url(), autocommit=True) as other:
+                        other.execute("UPDATE payments SET status = 'failed' WHERE id = %s", (first.id,))
+                return super()._existing_key(member_id, key)
+
+        racing = Racing(pool_size=2, pool_timeout=5)
+        try:
+            with racing.transaction():
+                created, _, p = racing.claim_idempotency_key(1, "k-new", "fp", self.rental, 500, "gk-new")
+        finally:
+            racing.close()
+        self.assertTrue(created)
+        self.assertNotEqual(p.id, first.id)
+
+    def test_run_number_guards_failure_record(self):
+        """이어서 시도하면 시도 번호가 오르고, 앞 시도 번호로는 실패를 기록하지 못한다."""
+        _, _, p = self.claim()
+        with self.repo.transaction():
+            self.repo.move_payment(p.id, (PROCESSING,), UNKNOWN)
+            resumed = self.repo.move_payment(p.id, (UNKNOWN,), PROCESSING, next_run=True)
+            self.assertEqual(resumed.run, p.run + 1)
+            self.assertIsNone(self.repo.move_payment(p.id, (PROCESSING,), FAILED, expected_run=p.run))
+            self.assertIsNone(self.repo.move_payment(p.id, (PROCESSING,), SUCCEEDED, expected_gateway_key="other"))
+            done = self.repo.move_payment(p.id, (PROCESSING,), REQUESTED, expected_run=resumed.run, retry_after=120)
+        self.assertEqual(done.status, REQUESTED)
+        self.assertAlmostEqual((done.retry_at - done.updated_at).total_seconds(), 120, delta=1)
+
+    def test_reconcile_reaches_the_101st_payment(self):
+        """대조 대상을 오래 안 본 것부터 고른다. 찾지 못하는 앞 100건 때문에 101번째가 굶지 않는다."""
+        from layered.ports import Charge
+        from layered.payment_service import reference_of
+        with psycopg.connect(database_url(), autocommit=True) as conn:
+            rentals = [r[0] for r in conn.execute(
+                "INSERT INTO rentals (book_id, member_id, returned) SELECT 1, 1, true FROM generate_series(1, 101) RETURNING id")]
+        made = []
+        with self.repo.transaction():
+            for i, rid in enumerate(rentals):
+                made.append(self.repo.claim_idempotency_key(1, f"k{i}", "fp", rid, 500, f"gk{i}")[2])
+        gateway = MemoryPaymentGateway()
+        gateway.charges.append(Charge("ch_last", 500, reference_of(made[-1])))
+        svc = PaymentService(self.repo, gateway, RetryPolicy("none"), sleep=lambda s: None)
+        time.sleep(0.05)
+        first = svc.reconcile(0.01)
+        self.assertEqual((first.checked, first.not_found, first.succeeded), (100, 100, 0))
+        second = svc.reconcile(0.01)
+        self.assertEqual(second.succeeded, 1)
+        with self.repo.transaction():
+            self.assertEqual(self.repo.get_payment(made[-1].id).status, SUCCEEDED)
+
+    def test_book_with_payments_cannot_be_deleted(self):
+        """결제는 돈이 오간 기록이라 책·대여 기록을 지워도 함께 사라지면 안 된다(0009: 외래 키 RESTRICT, 409)."""
+        from layered.payments import BookHasPayments
+        with psycopg.connect(database_url(), autocommit=True) as conn:
+            conn.execute("UPDATE rentals SET returned = true WHERE id = %s", (self.rental,))
+        self.claim()
+        with self.assertRaises(BookHasPayments):
+            with self.repo.transaction():
+                self.repo.delete_book(1)
+        with psycopg.connect(database_url(), autocommit=True) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM payments").fetchone()[0], 1)
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):  # 규칙 검사를 지나쳐도 외래 키가 막는다
+                conn.execute("DELETE FROM rentals WHERE id = %s", (self.rental,))
+
+    def test_index_with_same_name_but_wrong_shape_is_refused(self):
+        """시작 검사는 이름만 보지 않는다. 같은 이름의 고유가 아닌 인덱스, 조건이 다른 인덱스는 StorageNotReady."""
+        right = "CREATE UNIQUE INDEX payments_one_open_per_rental ON payments (rental_id) WHERE status <> 'failed'"
+        wrong = ["CREATE INDEX payments_one_open_per_rental ON payments (rental_id) WHERE status <> 'failed'",
+                 "CREATE UNIQUE INDEX payments_one_open_per_rental ON payments (rental_id) WHERE status = 'succeeded'",
+                 "CREATE UNIQUE INDEX payments_one_open_per_rental ON payments (rental_id, member_id) WHERE status <> 'failed'"]
+        try:
+            for ddl in wrong:
+                with self.subTest(ddl=ddl):
+                    with psycopg.connect(database_url(), autocommit=True) as conn:
+                        conn.execute("DROP INDEX payments_one_open_per_rental")
+                        conn.execute(ddl)
+                    with self.assertRaisesRegex(StorageNotReady, "기대한 모양"):
+                        self.repo.require_payment_schema()
+        finally:
+            with psycopg.connect(database_url(), autocommit=True) as conn:
+                conn.execute("DROP INDEX IF EXISTS payments_one_open_per_rental")
+                conn.execute(right)
+        self.repo.require_payment_schema()
 
     def test_stale_move_is_refused(self):
         _, _, p = self.claim()
@@ -266,7 +380,7 @@ class Payments(unittest.TestCase):
         migrate("0007")
         try:
             with mock.patch.dict(os.environ, {"BOOKS_STORE": "pg"}):
-                with self.assertRaisesRegex(StorageNotReady, "0008"):
+                with self.assertRaisesRegex(StorageNotReady, "0009"):
                     with TestClient(main.app):
                         pass
         finally:

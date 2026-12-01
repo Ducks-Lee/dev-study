@@ -85,6 +85,7 @@ class CircuitBreaker:
     state: str = "closed"
     failures: int = 0
     opened_at: float = 0.0
+    trial_at: float = 0.0   # half_open 에서 시험 요청을 보낸 시각
     generation: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -103,8 +104,15 @@ class CircuitBreaker:
                 if now - self.opened_at < self.reset_after:
                     raise CircuitOpen(f"회로 차단기가 열려 있다(연속 실패 {self.failures}번, {self.reset_after}초 동안 보내지 않음)")
                 self._move("half_open")
+                self.trial_at = now
                 return self.generation
             if self.state == "half_open":
+                # 시험 요청의 결과가 reset_after 가 지나도록 오지 않으면(결과를 알리지 못하고 끝난 경우) 새 시험 요청을 허락한다.
+                # 회차를 올리므로 앞 시험 요청의 결과가 늦게 와도 무시된다. 이 장치가 없으면 회로가 half_open 에 고착된다
+                if now - self.trial_at >= self.reset_after:
+                    self._move("half_open")
+                    self.trial_at = now
+                    return self.generation
                 raise CircuitOpen("회로 차단기가 시험 요청의 결과를 기다리는 중이다")
             return self.generation
 

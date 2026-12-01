@@ -4,6 +4,7 @@
 """
 
 import logging
+from dataclasses import replace
 import os
 import unittest
 from unittest import mock
@@ -209,8 +210,12 @@ class GatewayOutcomes(Base):
         res = self.pay()
         self.assertEqual((res.status_code, res.headers["retry-after"]), (503, "1"))
         self.assertEqual(res.json()["type"], TYPE + "payment-gateway-unavailable")
+        early = self.pay()  # Retry-After(1초)가 지나기 전: 결제 서비스를 부르지 않고 남은 초를 알려 준다
+        self.assertEqual((early.status_code, early.headers["retry-after"], self.gateway.calls), (503, "1", 3))
+        pid = res.json()["payment_id"]
+        self.repo.payments[pid] = replace(self.repo.payments[pid], retry_at=None)  # 시각이 지난 것으로 만든다
         again = self.pay()
-        self.assertEqual((again.status_code, again.json()["id"]), (201, res.json()["payment_id"]))
+        self.assertEqual((again.status_code, again.json()["id"]), (201, pid))
         self.assertEqual(len(self.gateway.charges), 1)
 
     def test_lost_response_is_202_then_reconcile_fixes_it(self):
@@ -302,7 +307,11 @@ class Settings(unittest.TestCase):
                ("BOOKS_PAYMENT_URL", "http://127.0.0.1:nope"), ("BOOKS_PAYMENT_URL", "http://127.0.0.1:0"),
                ("BOOKS_PAYMENT_URL", "http://127.0.0.1:70000"), ("BOOKS_PAYMENT_URL", "http://:8175"),
                ("BOOKS_PAYMENT_URL", "http://user:pw@127.0.0.1:8175"), ("BOOKS_PAYMENT_URL", "http://[::1"),
-               ("BOOKS_IDEMPOTENCY_TTL", "1e300"), ("BOOKS_IDEMPOTENCY_TTL", "2592001"), ("BOOKS_PAYMENT_CALL_IN_TX", "1")]
+               ("BOOKS_IDEMPOTENCY_TTL", "1e300"), ("BOOKS_IDEMPOTENCY_TTL", "2592001"), ("BOOKS_PAYMENT_CALL_IN_TX", "1"),
+               # 2회차 교차검토: 비 ASCII 호스트, 쿼리나 조각이 붙은 주소, 아주 큰 대조 최소 나이
+               ("BOOKS_PAYMENT_URL", "http://☃.invalid"), ("BOOKS_PAYMENT_URL", "http://127.0.0.1:8175/?x=1"),
+               ("BOOKS_PAYMENT_URL", "http://127.0.0.1:8175/base#frag"), ("BOOKS_PAYMENT_URL", "http://127.0.0.1:8175?x"),
+               ("BOOKS_RECONCILE_MIN_AGE", "1e13"), ("BOOKS_RECONCILE_MIN_AGE", "2592001")]
         for name, value in bad:
             with self.subTest(name=name, value=value):
                 with mock.patch.dict(os.environ, {"BOOKS_STORE": "memory", "BOOKS_DEBUG_ROUTES": "0", name: value}):
