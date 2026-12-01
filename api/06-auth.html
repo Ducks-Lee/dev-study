@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6. 인증과 권한 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>6. 인증과 권한</h1>
+<p>1부(기본 설계)의 여섯 번째 단계다. 예제 서비스에 로그인을 붙이고, "누구인가"(인증)와 "무엇을 할 수 있는가"(권한)를 나눠 구현한다. 비밀번호를 저장하는 방식 네 가지, 로그인 상태를 다루는 방식 세 가지, 남의 자원에 답하는 방식 두 가지를 비교한다. 실험마다 맞춘 조건과 다른 조건은 각 실험의 설명에 적는다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q8. 로그인 상태를 서버가 저장해 두고 조회하는가, 요청에 담긴 토큰만 검사하는가?</li>
+<li>Q18. 비밀번호와 키를 코드나 로그에 남기지 않는가? (이 단계에서는 비밀번호 저장과 로그 부분만 다룬다. 비밀 값 관리 전체는 13단계와 15단계에서 다룬다.)</li>
+<li>함께 붙인 것: Q17(로그인한 사용자가 남의 데이터를 볼 수 없는가)의 기본 권한 시험. 보안 위험 목록 전체로 다시 보는 일은 13단계에서 한다.</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 회원만 빌리고, 관리자만 책을 등록한다. 비밀번호를 안전하게 저장한다.</li>
+<li>이 요구사항을 아래 규칙으로 정했다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>하려는 일</th>
+<th>로그인 없이</th>
+<th>회원</th>
+<th>관리자</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>책 목록과 책 한 권 보기</td>
+<td>된다</td>
+<td>된다</td>
+<td>된다</td>
+</tr>
+<tr>
+<td>책 등록, 수정, 삭제</td>
+<td>401</td>
+<td>403</td>
+<td>된다</td>
+</tr>
+<tr>
+<td>책 빌리기</td>
+<td>401</td>
+<td>자기 이름으로만 된다</td>
+<td>자기 이름으로만 된다</td>
+</tr>
+<tr>
+<td>대여 기록 보기, 반납하기</td>
+<td>401</td>
+<td>자기 기록만 된다. 남의 기록은 404</td>
+<td>누구의 기록이든 된다</td>
+</tr>
+<tr>
+<td>회원 정보와 대여 목록 보기</td>
+<td>401</td>
+<td>자기 것만 된다. 남의 것은 403</td>
+<td>누구의 것이든 된다</td>
+</tr>
+<tr>
+<td>계정 정지</td>
+<td>401</td>
+<td>403</td>
+<td>된다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>지금 코드에서 불편한 점: 5단계까지는 대여 요청 본문에 <code>member_id</code>를 적었다. 누구든 <code>{"book_id": 1, "member_id": 2}</code>를 보내면 회원 2번의 이름으로 빌릴 수 있었다. 대여 기록 번호만 알면 누구의 기록이든 열 수 있었다.</li>
+<li>바꾼 것: 대여 요청 본문에서 <code>member_id</code>를 뺐다. 빌리는 사람은 로그인한 사람(토큰의 주인)이다. 본문에 <code>member_id</code>를 보내면 "모르는 필드"로 422를 준다(시험 <code>test_member_id_in_body_rejected</code>). (근거: 직접 확인(실행))</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>인증과 권한</h3>
+<table>
+<thead>
+<tr>
+<th>구분</th>
+<th>묻는 것</th>
+<th>실패하면</th>
+<th>이 예제에서 맡은 곳</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>인증</td>
+<td>이 요청을 보낸 사람이 누구인가</td>
+<td>401 Unauthorized</td>
+<td>표현 계층이 요청에서 토큰을 꺼내고(<code>api.py</code>), 응용 계층이 토큰을 확인한다(<code>auth_service.py</code>)</td>
+</tr>
+<tr>
+<td>권한(인가)</td>
+<td>그 사람이 이 일을 할 수 있는가</td>
+<td>403 Forbidden 또는 404 Not Found</td>
+<td>도메인 계층의 규칙 함수(<code>domain.py</code>의 <code>ensure_admin</code> 등)를 응용 계층(<code>services.py</code>)이 부른다</td>
+</tr>
+</tbody>
+</table>
+<p>401이라는 이름은 "Unauthorized"지만 뜻은 "인증이 안 됐다"이다. RFC 9110 15.5.2절은 401 응답에 <code>WWW-Authenticate</code> 헤더를 반드시 넣으라고 한다. 이 예제는 <code>WWW-Authenticate: Bearer realm="books"</code>를 보낸다(<code>Bearer</code>라는 이름은 RFC 6750 3절이 정했다). (근거: 문서, 직접 확인(실행))</p>
+<p>권한 판단을 도메인 계층에 둔 이유는 "관리자만 책을 등록한다"가 HTTP와 상관없는 업무 규칙이기 때문이다. 도메인 시험(<code>test_domain.py</code>)은 서버 없이 함수만 불러서 권한 규칙을 확인한다.</p>
+</section>
+<section class="card">
+<h3>세션 방식과 토큰 방식</h3>
+<p>두 방식 모두 로그인하면 서버가 무언가를 주고, 클라이언트는 요청마다 그것을 보낸다. 차이는 요청을 받은 서버가 로그인 상태를 저장소에서 조회하는가에 있다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>로그인하면 주는 것</th>
+<th>요청마다 서버가 하는 일</th>
+<th>서버가 저장하는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>서버 세션</td>
+<td>무작위 문자열(세션 토큰)</td>
+<td>저장소에서 그 토큰을 찾아 누구인지 안다</td>
+<td>세션 표(토큰의 해시, 회원, 만료 시각)</td>
+</tr>
+<tr>
+<td>토큰(JWT)</td>
+<td>내용(회원 번호, 역할, 만료 시각)에 서버가 서명한 문자열</td>
+<td>서명과 만료만 확인한다. 저장소를 보지 않는다</td>
+<td>없음(새로 고침 토큰을 쓰면 그것만 저장)</td>
+</tr>
+</tbody>
+</table>
+<p>JWT는 토큰을 만드는 형식의 하나다. JWT를 세션 토큰처럼 쓰고 서버가 매번 조회할 수도 있다. 반대로 JWT가 아닌 형식으로도 서명한 토큰을 만들 수 있다. 그래서 이 문서는 "JWT 대 세션"이 아니라 "서버가 조회하는가"로 나눈다.</p>
+<p>이 예제는 비교 조건을 맞추려고 세 방식 모두 같은 방법(<code>Authorization: Bearer &lt;토큰&gt;</code> 헤더)으로 토큰을 받는다. 세션 방식은 쿠키로도 받는다. 쿠키는 아래 "쿠키와 CSRF"에서 따로 다룬다.</p>
+</section>
+<section class="card">
+<h3>비밀번호 저장</h3>
+<p>비밀번호는 다시 꺼내 볼 필요가 없다. 로그인할 때 들어온 비밀번호가 저장된 것과 같은지만 확인하면 된다. 그래서 되돌릴 수 없는 값(해시)으로 바꿔 저장한다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>DB가 새면</th>
+<th>문제</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>평문</td>
+<td>비밀번호가 그대로 드러난다</td>
+<td>막는 것이 없다</td>
+</tr>
+<tr>
+<td>SHA-256 한 번</td>
+<td>해시만 드러난다</td>
+<td>① 같은 비밀번호는 늘 같은 값이 되어, 한 번 풀린 값으로 같은 비밀번호를 쓴 사람을 모두 찾는다 ② 계산이 아주 빨라서 추측한 비밀번호를 대량으로 시험할 수 있다</td>
+</tr>
+<tr>
+<td>소금(사람마다 다른 무작위 값) + SHA-256</td>
+<td>해시와 소금이 드러난다</td>
+<td>①은 풀린다. ②는 그대로다</td>
+</tr>
+<tr>
+<td>argon2id</td>
+<td>해시와 소금, 설정값이 드러난다</td>
+<td>일부러 시간과 메모리를 쓰게 만들어 ②를 늦춘다. 소금은 라이브러리가 저절로 붙인다</td>
+</tr>
+</tbody>
+</table>
+<p>OWASP Password Storage Cheat Sheet는 argon2id를 첫째로 권하고, 최소 설정으로 메모리 19 MiB, 반복 2회, 병렬 1을 든다. SHA-256 같은 빠른 해시는 비밀번호 저장에 맞지 않는다고 적는다. bcrypt는 Argon2와 scrypt를 쓸 수 없는 오래된 시스템에서만 쓰라고 하고, 입력이 72바이트까지라는 한계도 적는다. 이 예제는 argon2-cffi 25.1.0의 기본 설정(메모리 64 MiB, 반복 3회, 병렬 4)을 쓴다. 이 값은 RFC 9106 4절이 두 번째로 권하는 설정(메모리를 적게 쓸 때)과 같다. (근거: 문서. 기본값은 직접 확인(실행): 실험 결과 파일 첫 줄)</p>
+<p>bcrypt는 설치하지 않았고 비교하지 않았다. 위 OWASP 권고에 따라 argon2id만 썼다.</p>
+</section>
+<h2>비교한 방식</h2>
+<section class="card">
+<h3>비밀번호 저장 네 가지</h3>
+<ul>
+<li>파일: <code>lab/s06_auth/layered/passwords.py</code></li>
+<li>서버가 쓰는 것은 <code>Argon2Hasher</code> 하나다. <code>PlainHasher</code>, <code>Sha256Hasher</code>, <code>SaltedSha256Hasher</code>는 실험에서 비교용으로만 쓴다.</li>
+<li>저장 형식: argon2id 해시 문자열 하나에 알고리즘, 설정값, 소금, 해시가 모두 들어 있다. 예: <code>$argon2id$v=19$m=65536,t=3,p=4$(소금)$(해시)</code>. 그래서 나중에 설정을 올려도 옛 해시를 계속 확인할 수 있다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>로그인 상태 세 가지</h3>
+<ul>
+<li>파일: <code>lab/s06_auth/layered/auth_service.py</code>(응용), <code>jwt_codec.py</code>(인프라), <code>pg_repo.py</code>(인프라), 마이그레이션 <code>0003_accounts_and_sessions.py</code></li>
+<li>서버 환경 변수 <code>BOOKS_AUTH_MODE</code>로 고른다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>로그인 응답</th>
+<th>요청마다 확인</th>
+<th>로그아웃</th>
+<th>계정 정지</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>session</code> (기본)</td>
+<td>세션 토큰. 서버는 <code>sessions</code> 표에 그 해시를 둔다</td>
+<td><code>sessions</code> 표 조회 1번</td>
+<td>그 행을 지운다</td>
+<td>그 회원의 행을 모두 지운다</td>
+</tr>
+<tr>
+<td><code>jwt</code></td>
+<td>접근 토큰(JWT, 기본 15분)과 새로 고침 토큰</td>
+<td>서명과 만료만 확인. 조회 0번</td>
+<td>새로 고침 토큰만 지운다. 접근 토큰은 그대로</td>
+<td>새로 고침 토큰을 모두 지운다. 접근 토큰은 그대로</td>
+</tr>
+<tr>
+<td><code>jwt_denylist</code></td>
+<td><code>jwt</code>와 같다</td>
+<td>서명과 만료 확인 + 차단 목록(<code>token_denylist</code> 표) 조회 1번</td>
+<td>접근 토큰의 고유 번호(jti)를 차단 목록에 넣는다</td>
+<td><code>jwt</code>와 같다. 정지된 회원이 가진 토큰의 번호를 서버가 모르기 때문이다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>새로 고침 토큰: 접근 토큰이 만료되면 새로 고침 토큰을 보내 새 접근 토큰을 받는다. 한 번 쓴 새로 고침 토큰은 지우고 새것을 준다. 찾기와 지우기를 SQL 한 문장(<code>DELETE ... RETURNING</code>)으로 해서, 같은 새로 고침 토큰으로 동시에 8번 요청해도 1번만 성공한다(시험 <code>test_concurrent_take_session_only_one_wins</code>, <code>test_concurrent_refresh_only_one_wins</code>). 지우기와 새 토큰 발급은 한 트랜잭션이라, 발급하다 실패하면 지우기도 취소돼 같은 새로 고침 토큰으로 다시 시도할 수 있다(시험 <code>test_refresh_kept_when_issue_fails</code>). (근거: 직접 확인(실행))</li>
+<li>정지와 발급이 겹칠 때: 로그인은 비밀번호를 확인한 뒤(수십 ms) 토큰을 발급한다. 그 사이에 정지가 커밋될 수 있으므로, 발급하는 트랜잭션에서 회원 행을 다시 읽어(PostgreSQL 저장소는 <code>SELECT ... FOR UPDATE</code>로 잠금) 정지 여부를 확인한다(시험 <code>test_suspended_between_password_check_and_issue</code>, 메모리 저장소로 끼어드는 순간을 흉내 냄). 정지, 로그인 발급, 새로 고침은 모두 "회원 행 → 세션 행" 순서로 잠가 서로 반대 순서로 기다리는 교착을 피한다. 실제 PostgreSQL에서 정지와 발급을 동시에 보내는 시험은 만들지 않았다. (근거: 직접 확인(소스, 실행). PostgreSQL 동시 실행은 확인 못 함)</li>
+<li>로그아웃 본문의 새로 고침 토큰: <code>jwt</code> 계열에서 로그아웃할 때 본문에 새로 고침 토큰을 함께 보내야 그것이 지워진다(보내지 않으면 남는다). 남의 새로 고침 토큰을 보내면 지우지 않는다(시험 <code>test_logout_ignores_someone_elses_refresh_token</code>). 로그아웃은 유효한 접근 토큰이 있어야 할 수 있으므로, 접근 토큰이 이미 만료됐으면 새로 고침으로 새 접근 토큰을 받은 뒤 로그아웃해야 한다. (근거: 직접 확인(소스, 실행))</li>
+<li>토큰 원문은 저장하지 않는다. 세션 토큰과 새로 고침 토큰은 SHA-256 해시로 저장한다. 비밀번호와 달리 이 토큰은 서버가 만든 32바이트 무작위 값이라, 빠른 해시여도 해시에서 원래 값을 추측해 찾을 수 없다. (근거: 직접 확인(소스). 추측 불가능하다는 부분은 32바이트 무작위 값의 경우의 수에서 나온 판단이다)</li>
+<li>JWT 확인에서 지키는 것: 받을 알고리즘을 HS256 하나로 고정한다. 서명 없는 토큰(<code>alg: none</code>), 내용을 바꾼 토큰, 다른 키로 서명한 토큰, 만료된 토큰, 필요한 값(<code>exp</code>, <code>sub</code>, <code>jti</code>, <code>role</code>)이 없는 토큰을 모두 거절한다(시험 <code>test_passwords.py</code>의 <code>Jwt</code>). 서명이 맞아도 회원 번호가 양의 정수가 아니거나 역할이 <code>member</code>, <code>admin</code>이 아니면 401이다(시험 <code>test_signed_token_with_bad_shape_is_401</code>). 2048글자보다 긴 토큰은 해석하지 않고 401이다.</li>
+<li>경계 입력: PyJWT 2.13.0은 머리말이 아주 깊게 중첩된 JSON(괄호 10만 겹)이면 자기 오류(<code>PyJWTError</code>)가 아니라 파이썬의 <code>RecursionError</code>를 냈다. 처음 코드는 <code>PyJWTError</code>만 잡아서 이 토큰이 500이 됐다. 지금은 함께 잡아 401로 바꾼다(시험 <code>test_deeply_nested_header_is_invalid_not_crash</code>). (근거: 직접 확인(실행)) RFC 8725 3.1절은 받을 알고리즘을 호출하는 쪽이 정하라고 하고, RFC 7518 3.2절은 HS256 키가 256비트 이상이어야 한다고 한다. 이 예제는 32바이트보다 짧은 키를 거절한다. (근거: 문서, 직접 확인(실행))</li>
+<li>만료 시각의 단위: PyJWT 2.13.0은 만료 시각을 초 단위로 버림해 넣는다. 그래서 수명을 1초보다 잘게 정할 수 없고, 실제 수명은 정한 값보다 1초 안쪽으로 짧을 수 있다(시험 <code>test_exp_is_whole_seconds</code>). (근거: 직접 확인(실행))</li>
+</ul>
+</section>
+<section class="card">
+<h3>남의 자원에 답하는 두 가지</h3>
+<ul>
+<li>파일: <code>lab/s06_auth/layered/domain.py</code>의 <code>ensure_can_see_rental</code></li>
+<li>서버 환경 변수 <code>BOOKS_HIDE_FOREIGN</code>으로 고른다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>남의 대여 기록을 물으면</th>
+<th>얻는 것</th>
+<th>잃는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>1</code> (기본): 숨김</td>
+<td>404. 없는 번호와 같은 응답</td>
+<td>번호를 바꿔 가며 물어도 어떤 번호가 있는지 모른다</td>
+<td>정말 권한 문제인데 "없다"고 하므로, 정상 사용자가 원인을 찾기 어렵다</td>
+</tr>
+<tr>
+<td><code>0</code>: 권한 없음</td>
+<td>403</td>
+<td>이유가 정확하다</td>
+<td>그 번호의 기록이 있다는 사실이 드러난다</td>
+</tr>
+</tbody>
+</table>
+<p>RFC 9110 15.5.4절은 금지된 자원의 존재를 숨기고 싶은 서버가 403 대신 404로 답해도 된다고 적는다. 15.5.5절은 404가 "존재를 알려 주지 않으려는 경우"에도 쓰인다고 적는다. (근거: 문서)</p>
+<p>이 예제는 자원마다 다르게 골랐다.</p>
+<ul>
+<li>대여 기록: 404로 숨긴다. 번호가 1, 2, 3처럼 차례로 매겨져 있어서 번호를 바꿔 보는 공격이 쉽다.</li>
+<li>회원 정보: 403을 준다. 다만 이 403은 회원이 있는지 DB에서 보기 전에 나간다(<code>services.py</code>의 <code>get_member</code>는 권한부터 확인한다). 그래서 회원 2번(있음)과 회원 999번(없음)을 물어도 같은 403이고, 403이어도 존재가 드러나지 않는다(시험 <code>test_member_page_403_does_not_reveal_existence</code>). 대여 기록은 "빌린 사람이 누구인가"를 기록을 읽어 봐야 알 수 있으므로 이 방법을 쓸 수 없다. 그래서 기록을 읽은 뒤 404로 숨긴다. (근거: 직접 확인(소스, 실행))</li>
+<li>권한 확인 순서: 회원이 이미 있는 ISBN으로 책을 등록하면 409(ISBN 중복)가 아니라 403이다. 권한이 없는 사람에게 업무 규칙의 결과(그 ISBN이 이미 있다는 사실)를 알려 주지 않으려고 권한을 먼저 본다(시험 <code>test_role_checked_before_input_rules</code>). 본문이 JSON으로 읽히는 경우 순서는 401 → 422 → 403이다. 토큰이 없으면 본문이 틀려도 401이다. 로그인한 회원이 틀린 본문을 보내면 403이 아니라 422다. 인증은 FastAPI 의존성에서, 본문 검사는 그다음에, 역할 확인은 응용 계층에서 하기 때문이다. 그래서 권한 없는 회원도 "본문 모양이 틀렸다"는 것은 알 수 있다. 이 예제에서는 본문 규칙이 공개 정보라 문제로 보지 않았다. 본문이 JSON 문법부터 틀린 경우의 순서는 시험하지 않았다. (근거: 직접 확인(실행): 시험 <code>test_check_order_401_422_403</code>)</li>
+</ul>
+</section>
+<section class="card">
+<h3>쿠키와 CSRF (세션 방식만)</h3>
+<ul>
+<li>파일: <code>lab/s06_auth/layered/api.py</code></li>
+<li>세션 방식은 로그인 응답에서 쿠키 두 개를 준다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>쿠키</th>
+<th>속성</th>
+<th>이유</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>session</code> (세션 토큰)</td>
+<td><code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>, <code>Path=/</code></td>
+<td>① <code>HttpOnly</code>: 자바스크립트가 읽지 못하게 해, 페이지에 끼어든 스크립트(XSS)가 토큰을 훔쳐 가지 못하게 한다 ② <code>Secure</code>: HTTPS 요청에만 붙인다 ③ <code>SameSite=Lax</code>: 다른 사이트에서 시작한 요청에는 붙이지 않는다. 다른 사이트에서 링크를 눌러 이동하는 것처럼 주소창이 바뀌는 GET 요청에는 붙는다</td>
+</tr>
+<tr>
+<td><code>csrf_token</code></td>
+<td><code>Secure</code>, <code>SameSite=Lax</code>, <code>Path=/</code>. <code>HttpOnly</code>는 붙이지 않는다</td>
+<td>자바스크립트가 이 값을 읽어 <code>X-CSRF-Token</code> 헤더에 넣어야 하기 때문이다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>서버를 <code>http://127.0.0.1</code>로 띄워도 브라우저는 <code>Secure</code> 쿠키를 보낸다. MDN은 <code>Secure</code> 쿠키를 <code>https:</code> 요청에만 보내되 localhost는 예외라고 적는다. 그 밖의 주소에서 HTTP로 띄우면 쿠키가 돌아오지 않는다. 시험은 <code>https://testserver</code> 주소로 보내 이 조건을 맞춘다. (근거: 문서, 직접 확인(소스))</li>
+<li>쿠키는 브라우저가 알아서 붙인다. 그래서 다른 사이트가 사용자 몰래 이 서버로 요청을 보내게 만드는 공격(CSRF)에 쓰일 수 있다. 이 예제는 쿠키로 로그인한 요청이 상태를 바꾸면(GET, HEAD, OPTIONS가 아니면) <code>X-CSRF-Token</code> 헤더에 CSRF 토큰을 요구한다.</li>
+<li>CSRF 토큰은 세션 토큰을 서버 비밀 키로 HMAC한 값이다. OWASP CSRF Prevention Cheat Sheet는 이 방식(세션에 묶어 서명한 이중 제출 쿠키)을 권하고, 서명하지 않은 단순 이중 제출 방식은 대상 도메인에 쿠키를 써 넣을 수 있는 공격자에게 뚫린다며 권하지 않는다. 시험 <code>test_cookie_post_needs_csrf_header</code>는 쿠키와 헤더를 같은 가짜 값으로 맞춘 요청이 403을 받는지 확인한다. (근거: 문서, 직접 확인(실행))</li>
+<li><code>Authorization</code> 헤더는 브라우저가 알아서 붙이지 않으므로 CSRF 검사를 하지 않는다.</li>
+<li>세션 방식의 로그인 응답은 쿠키와 함께 본문의 <code>access_token</code>에도 같은 세션 토큰을 담는다. 헤더로 보내는 클라이언트(모바일 앱, 명령줄)도 같은 서버를 쓰게 하려는 것이다. 브라우저 화면이 본문의 토큰을 자바스크립트 변수나 저장소에 두면 <code>HttpOnly</code>의 보호가 사라지므로, 브라우저에서는 본문의 토큰을 쓰지 않고 쿠키만 쓴다는 전제다. 쿠키 클라이언트와 헤더 클라이언트에 응답을 나누는 방법은 다루지 않았다.</li>
+<li>로그인 요청 자체는 CSRF 검사를 하지 않는다. 다른 사이트가 사용자의 브라우저로 공격자 계정에 로그인시키는 공격(로그인 CSRF)은 이번 범위 밖이다.</li>
+<li>확인하지 못한 것: 실제 브라우저에서 다른 사이트가 보낸 요청에 쿠키가 붙지 않는지는 실험하지 않았다. 시험은 서버가 내보내는 <code>Set-Cookie</code> 헤더의 속성과 서버 쪽 CSRF 검사만 확인한다. 브라우저 동작은 문서에 기댄다. MDN은 일부 브라우저가 <code>SameSite</code>가 없을 때 <code>Lax</code>로 다룬다고 적고, OWASP CSRF 치트시트는 크로미움 계열은 그렇게 하지만 Firefox와 Safari는 그렇지 않다고 적는다. OWASP는 SameSite만으로는 대부분의 경우 충분하지 않고 CSRF 토큰과 함께 쓰라고 한다. (근거: 문서)</li>
+</ul>
+</section>
+<section class="card">
+<h3>로그인에서 지키는 것</h3>
+<ul>
+<li>없는 이메일과 틀린 비밀번호에 같은 문장("이메일 또는 비밀번호가 맞지 않습니다")과 같은 상태 코드(401)를 준다(시험 <code>test_wrong_password_and_unknown_email_same_message</code>).</li>
+<li>없는 이메일이어도 가짜 해시로 확인을 한 번 한다. 하지 않으면 응답 시간으로 가입 여부가 드러난다(실험 5).</li>
+<li>이메일은 대소문자를 가리지 않는다. DB에 <code>lower(email)</code> 고유 색인을 둔다.</li>
+<li>예제 회원 세 명(관리자 포함)은 같은 비밀번호(<code>BOOKS_SEED_PASSWORD</code>)를 받는다. 실습 편의를 위한 것이다. 회원마다 따로 해시하므로 저장값은 서로 다르다.</li>
+<li>예제 데이터를 넣는 주소(<code>POST /_debug/reset</code>)는 로그인 없이 표를 비우고 예제 회원을 다시 만든다. 그래서 서버 환경 변수 <code>BOOKS_DEBUG_ROUTES=1</code>일 때만 열고, 없으면 404로 답한다(시험 <code>test_debug_routes_closed_by_default</code>). 실제 서비스라면 이런 주소를 두지 않는다.</li>
+<li>비밀번호 길이 상한은 256글자다. 아주 긴 값으로 해시 계산을 오래 붙잡는 요청을 막으려는 것이다. argon2id는 bcrypt와 달리 72바이트 한계가 없다.</li>
+<li>이메일에 NUL 문자가 들어 있으면 422로 막는다(5단계에서 PostgreSQL 오류로 500이 나던 경우와 같은 처리).</li>
+<li>비밀번호가 응답과 로그에 남지 않는지: 시험 <code>test_password_not_in_responses_or_logs</code>가 앱 로그를 모두 잡은 채로 다섯 요청을 보낸다. ① 로그인 성공 ② 틀린 비밀번호 ③ 이메일 형식 오류(422) ④ 모르는 필드에 비밀번호 값을 담은 요청(422) ⑤ 해시 확인 중 예상하지 못한 오류(500). 다섯 응답 본문과 로그 어디에도 비밀번호가 없음을 확인한다. 422 응답은 틀린 필드의 이름과 위치만 담고 값은 담지 않는다. 범위: 시험한 입력과 예외에 한정된다. 500 처리기는 예외 메시지와 호출 기록을 로그에 남기므로, 비밀번호를 예외 메시지에 넣는 코드가 생기면 로그에 남는다. uvicorn의 접속 로그는 주소와 상태 코드만 남기고 본문은 남기지 않지만, 이 시험이 잡는 범위 밖이다. (근거: 직접 확인(실행). 접속 로그는 서버를 띄워 본 화면으로 확인)</li>
+<li>토큰이 든 응답에는 <code>Cache-Control: no-store</code>와 <code>Pragma: no-cache</code>를 붙인다. RFC 6749 5.1절이 토큰 응답에 요구하는 헤더다. (근거: 문서, 직접 확인(실행))</li>
+</ul>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에, 각 방식에서 어떤 결과가 나올지 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. argon2id 해시 한 번은 SHA-256 한 번보다 몇 배 느린가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>1. 같은 비밀번호를 두 번 저장하면 같은 값이 되는 방식은 어느 것인가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. JWT 방식에서 로그아웃한 뒤 그 접근 토큰으로 요청하면 어떻게 되나</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. 차단 목록 방식에서 계정을 정지하면 그 회원의 기존 접근 토큰은 막히나</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 요청 하나를 인증할 때 DB 조회는 방식마다 몇 번인가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 차단 목록이 10만 행이 되면 인증 시간이 얼마나 늘어나나</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. 403으로 답하면 남의 대여 기록이 있다는 것이 드러나나</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 가짜 해시 확인을 끄면 없는 이메일과 틀린 비밀번호의 응답 시간이 얼마나 다른가</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Python 3.14.6, Windows 11, PostgreSQL 17(Docker, api-lab, 시험 전용 DB <code>library_s06_test</code>), argon2-cffi 25.1.0, PyJWT 2.13.0. 개발용 PC 한 대.</li>
+<li>HTTP 요청은 FastAPI 시험 도구(<code>TestClient</code>)로 같은 프로세스 안에서 보냈다. 네트워크와 uvicorn은 거치지 않는다.</li>
+<li>세 회차를 돌렸다. 결과 파일: <code>lab/s06_auth/results.txt</code>(1회차), <code>results_run2.txt</code>(2회차), <code>results_run3.txt</code>(3회차). 아래 표의 범위는 세 회차의 중앙값 가운데 가장 작은 값과 가장 큰 값이다. 배수는 같은 회차의 값끼리 나눈 뒤 세 회차의 범위를 적는다.</li>
+<li>실행 순서는 실험 1, 5, 2, 3, 4다. 이유는 실험 5의 "주의"에 있다.</li>
+<li>실험 2–4는 예제 회원의 비밀번호 해시를 값싼 시험용 설정으로 만든다. 이 세 실험은 해시 시간을 재지 않으므로 결과에 영향이 없다.</li>
+<li>실행한 명령 (<code>api/lab/s06_auth</code> 폴더에서, api-lab PostgreSQL을 띄운 뒤):</li>
+</ul>
+<pre><code>python experiment.py --out results.txt
+python experiment.py --out results_run2.txt
+python experiment.py --out results_run3.txt
+python sleep_check.py --out sleep_check.txt
+</code></pre>
+<section class="card">
+<h3>실험 1. 비밀번호 저장 방식</h3>
+<p>해시 한 번에 걸린 시간이다. 평문과 SHA-256 계열은 예열 1000번 뒤 표본 200개를 쟀고, 표본 하나마다 1000번 연달아 돌려 나눴다. Windows의 시계(<code>time.perf_counter</code>)가 0.1 마이크로초 단위라(<code>time.get_clock_info("perf_counter")</code>의 <code>resolution=1e-07</code>, 직접 확인(실행)) 1 마이크로초 안쪽의 일은 한 번씩 재면 시계 단위에 묻히기 때문이다. argon2id는 예열 3번 뒤 30번 한 번씩 쟀다. 측정한 일이 방식마다 조금 다르다. 평문은 문자열을 그대로 돌려주는 시간, 소금 + SHA-256은 소금(난수)을 만드는 시간까지 들어 있다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>해시 한 번 시간 (중앙값, 세 회차)</th>
+<th>같은 비밀번호 두 번 → 같은 값?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>평문</td>
+<td>0.0000789–0.0000831 ms</td>
+<td>예</td>
+</tr>
+<tr>
+<td>SHA-256 한 번</td>
+<td>0.0006826–0.0006927 ms</td>
+<td>예</td>
+</tr>
+<tr>
+<td>소금 + SHA-256 한 번</td>
+<td>0.001089–0.001096 ms</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td>argon2id, OWASP 최소 설정(19 MiB, 반복 2, 병렬 1)</td>
+<td>20.63–20.88 ms</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td>argon2id, argon2-cffi 기본 설정(64 MiB, 반복 3, 병렬 4)</td>
+<td>39.67–42.85 ms</td>
+<td>아니오</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>결과 해석: argon2id 기본 설정은 SHA-256 한 번보다 약 5만 7천–6만 3천 배 느렸다(같은 회차끼리: 1회차 42.85 ÷ 0.0006826 = 약 6만 2800, 2회차 39.8 ÷ 0.0006927 = 약 5만 7500, 3회차 39.67 ÷ 0.0006881 = 약 5만 7700).</li>
+<li>이 PC에서 1초에 해시를 몇 번 계산할 수 있는지로 바꾸면 SHA-256은 약 145만 번, argon2id 기본 설정은 약 23–25번이다(1000 ÷ 중앙값). 공격자는 GPU와 여러 컴퓨터를 쓰므로 실제 속도는 이보다 빠르다. 여기서 볼 것은 방식 사이의 배수다. (근거: 직접 확인(실행))</li>
+<li>argon2id가 시간과 함께 메모리를 쓰게 하는 이유는, 코어는 많지만 코어마다 쓸 수 있는 메모리가 적은 장비(GPU 등)의 이점을 줄이려는 것으로 알려져 있다. 이번에 문서로 확인하지는 않았다. (근거: 추측)</li>
+<li>서버 쪽 비용: 로그인 한 번에 해시 확인 한 번(이 PC에서 약 40 ms, CPU 코어 여러 개)이 든다. 로그인 요청이 몰리면 이 비용이 그대로 늘어난다. 로그인 시도 수 제한은 9단계(요청 수 제한)에서 다룬다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 로그아웃과 계정 정지 뒤 기존 토큰</h3>
+<p>접근 토큰 수명을 2초로 줄여 돌렸다(실제 수명은 1초 초과 2초 이하). 세 회차 결과가 모두 같았다. HTTP를 거치지 않고 응용 계층(<code>AuthService</code>)을 직접 불렀다. 표의 "막힘(401)"은 응용 계층이 낸 예외(<code>Unauthenticated</code>)를 그 예외가 바뀌는 HTTP 상태 코드로 적은 것이다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>로그아웃 직후 그 토큰</th>
+<th>정지 직후 기존 토큰</th>
+<th>정지 직후 새로 고침</th>
+<th>정지 뒤 수명이 지나서 기존 토큰</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>session</code></td>
+<td>막힘(401)</td>
+<td>막힘(401)</td>
+<td>해당 없음</td>
+<td>막힘(401)</td>
+</tr>
+<tr>
+<td><code>jwt</code></td>
+<td>통함</td>
+<td>통함</td>
+<td>거절</td>
+<td>막힘(401)</td>
+</tr>
+<tr>
+<td><code>jwt_denylist</code></td>
+<td>막힘(401)</td>
+<td>통함</td>
+<td>거절</td>
+<td>막힘(401)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>결과 해석: 서버가 로그인 상태를 조회하지 않는 <code>jwt</code>는 로그아웃해도, 계정을 정지해도, 이미 준 접근 토큰이 만료될 때까지 통한다. 접근 토큰 수명이 15분이면 정지 뒤 최대 15분 동안 그 회원이 요청할 수 있다는 뜻이다.</li>
+<li>차단 목록은 로그아웃한 토큰만 막는다. 서버는 로그아웃 요청에 담긴 토큰의 번호를 알지만, 정지된 회원이 가진 다른 토큰들의 번호는 모른다. 정지까지 바로 막으려면 "회원 번호로 막는 목록"이나 "이 시각 이전에 만든 토큰은 무효"처럼 회원 단위로 조회해야 한다. 그러면 요청마다 회원 단위 조회가 생겨 세션 방식과 비용이 같아진다. 이 방법은 구현하지 않았다. (근거: 결과는 직접 확인(실행), 회원 단위 방법은 추측)</li>
+<li>새로 고침 토큰을 서버에 두고 정지할 때 지우면, 정지된 회원은 지금 가진 접근 토큰이 만료되는 순간부터 아무것도 못 한다. "짧은 접근 토큰 + 서버에 둔 새로 고침 토큰"은 무효화가 늦는 시간을 접근 토큰 수명 이하로 줄이는 방법이다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3. 요청 하나를 인증할 때의 DB 조회</h3>
+<p>SQL 문장 수는 저장소가 보낸 문장만 센다(BEGIN, COMMIT은 세지 않는다). 시간은 <code>authenticate()</code> 한 번(토큰 확인부터 회원 정보 얻기까지)이다. 예열 50번 뒤 1000번 쟀다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th><code>authenticate()</code> 한 번의 SQL 문장 수</th>
+<th><code>GET /me</code> 한 번의 SQL 문장 수</th>
+<th><code>authenticate()</code> 시간 (중앙값, 세 회차)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>session</code></td>
+<td>1</td>
+<td>2</td>
+<td>1.372–1.68 ms</td>
+</tr>
+<tr>
+<td><code>jwt</code></td>
+<td>0</td>
+<td>1</td>
+<td>0.0401–0.083 ms</td>
+</tr>
+<tr>
+<td><code>jwt_denylist</code></td>
+<td>1</td>
+<td>2</td>
+<td>1.321–1.593 ms</td>
+</tr>
+</tbody>
+</table>
+<p>차단 목록 행 수를 바꿔 <code>jwt_denylist</code>의 <code>authenticate()</code> 시간을 쟀다.</p>
+<table>
+<thead>
+<tr>
+<th>차단 목록 행 수</th>
+<th>시간 (중앙값, 세 회차)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>1.312–1.438 ms</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>1.326–1.705 ms</td>
+</tr>
+<tr>
+<td>100,000</td>
+<td>1.336–1.875 ms</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>결과 해석: 조회가 있는 두 방식은 조회가 없는 <code>jwt</code>보다 요청마다 약 1.3–1.6 ms 더 걸렸다(같은 회차끼리 뺀 값). 이 시간이 이 PC의 함수 호출 시간이라는 점에 주의한다. 추측: 대부분은 같은 PC 안의 DB와 주고받는 시간이고, DB가 다른 컴퓨터에 있으면 네트워크 왕복 시간만큼 더 늘어난다. 둘 다 이번에 나눠 재지 않았다.</li>
+<li>차단 목록이 10만 행이 되어도 세 회차의 범위가 서로 겹쳐, 행 수에 따른 차이를 이 측정으로 구별하지 못했다. 추측: 고유 번호(jti) 기본 키 색인으로 한 행만 찾기 때문이다. 실행 계획(<code>EXPLAIN</code>)은 기록하지 않았다. 10만 행보다 큰 경우는 재지 않았다.</li>
+<li><code>jwt</code>의 중앙값 범위(0.0401–0.083 ms)가 회차마다 두 배 넘게 흔들렸다. 아주 짧은 시간이라 PC 상태의 영향이 크다. 비교할 것은 "조회가 있으면 1 ms 넘게 늘어난다"는 크기다.</li>
+<li>차단 목록의 비용은 시간보다 운영에 있다. 로그아웃한 토큰마다 행이 생기고, 만료 시각이 지난 행을 지우는 작업이 따로 필요하다. 이 예제는 행에 만료 시각만 저장하고 지우는 작업은 만들지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 남의 대여 기록을 물었을 때 404와 403</h3>
+<p>회원 1번이 빌린 기록을 회원 2번이 조회했다. 비교 대상은 회원 2번이 없는 번호(999)를 조회한 응답이다. 세 회차 결과가 모두 같았다.</p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>남의 기록</th>
+<th>없는 번호</th>
+<th>두 응답을 구별할 수 있나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>숨김 (<code>BOOKS_HIDE_FOREIGN=1</code>, 기본)</td>
+<td>404 Not Found</td>
+<td>404 Not Found</td>
+<td>구별 못 함(상태 코드, type, title이 같음)</td>
+</tr>
+<tr>
+<td>권한 없음 (<code>BOOKS_HIDE_FOREIGN=0</code>)</td>
+<td>403 권한이 없습니다</td>
+<td>404 Not Found</td>
+<td>구별함. 그 번호의 기록이 있다는 것이 드러남</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>시험 <code>test_see_rental_three_people</code>은 실험보다 엄격하게 본다. 번호와 매번 새로 만드는 <code>instance</code>를 빼면 두 404 응답의 본문 전체가 같은지 확인한다.</li>
+<li>범위: 응답 내용만 비교했다. 응답 시간으로 구별할 수 있는지는 재지 않았다. 남의 기록은 DB에서 행을 찾은 뒤 거절하고, 없는 번호는 행을 못 찾고 끝나므로 시간이 조금 다를 수 있다(확인 못 함).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 로그인 실패 응답 시간</h3>
+<p>서버 기본 argon2 설정으로 <code>login()</code> 한 번의 시간을 쟀다. 예열 3번 뒤 30번 쟀고, 없는 이메일과 틀린 비밀번호를 번갈아 쟀다.</p>
+<table>
+<thead>
+<tr>
+<th>가짜 해시 확인</th>
+<th>없는 이메일 (중앙값, 세 회차)</th>
+<th>틀린 비밀번호 (중앙값, 세 회차)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>켬 (기본)</td>
+<td>140.3–144.4 ms</td>
+<td>142–146.6 ms</td>
+</tr>
+<tr>
+<td>끔</td>
+<td>4.089–4.221 ms</td>
+<td>134.6–143.4 ms</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>결과 해석: 가짜 해시 확인을 끄면 없는 이메일은 해시 계산을 건너뛰어 약 32–34배 빨리 실패했다(같은 회차끼리: 143.4 ÷ 4.216 = 약 34.0, 134.6 ÷ 4.089 = 약 32.9, 135.2 ÷ 4.221 = 약 32.0). 응답 시간만 보고 그 이메일이 가입됐는지 알 수 있다. 켜면 두 경우의 범위가 겹쳐 이 측정으로는 구별하지 못했다. 범위가 겹친다는 것이 두 분포가 같다는 증거는 아니다. 측정 순서도 고정돼 있다(켬 다음 끔, 각 조건 안에서는 없는 이메일과 틀린 비밀번호를 번갈아).</li>
+<li>주의: <code>login()</code> 시간(약 140 ms)이 실험 1의 해시 한 번(약 40 ms)보다 크다. 이 PC에서는 프로세스가 잠깐 쉬었다가(예: DB 응답을 기다림, <code>time.sleep</code>) 다시 계산하면 argon2 계산이 느려지는 현상을 봤다. 확인용 스크립트(<code>sleep_check.py</code>, 결과 <code>sleep_check.txt</code>)로 쟀더니 같은 프로세스에서 argon2 확인 한 번의 중앙값이 쉬기 전 37.09 ms, 6초 쉰 뒤 130.45 ms, 그 직후 다시 151.02 ms였고, 새 프로세스에서는 39.39 ms였다. 한 번만 잰 값이다. 원인은 확인하지 못했다. 추측: Windows의 전원 관리나 스레드 배치 정책. 그래서 이 표는 같은 조건으로 잰 두 열끼리만 비교한다. 실험 2가 토큰 만료를 기다리며 쉬므로, 실험 5를 실험 2보다 먼저 돌린다. (근거: 직접 확인(실행), 원인은 추측)</li>
+<li>범위: 같은 프로세스 안의 함수 호출로 쟀다. 네트워크를 거치면 흔들림이 커져 차이를 알아내기 더 어렵지만, 30배가 넘는 차이는 요청을 여러 번 보내면 드러날 크기다(추측).</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>argon2id</td>
+<td>해시 한 번이 SHA-256보다 이 PC에서 약 5만 7천–6만 3천 배 느려, 추측한 비밀번호를 시험하는 속도가 그만큼 줄어든다. 같은 비밀번호도 저장값이 다르다</td>
+<td>로그인마다 수십 ms의 CPU와 수십 MiB의 메모리</td>
+<td>사용자가 정한 비밀번호를 저장하는 모든 경우</td>
+<td>직접 확인(실행), 문서</td>
+</tr>
+<tr>
+<td>소금 + 빠른 해시</td>
+<td>같은 값 문제를 푼다</td>
+<td>추측 공격에 여전히 약하다</td>
+<td>비밀번호에는 맞지 않는다. 서버가 만든 무작위 토큰을 저장할 때는 충분하다</td>
+<td>직접 확인(실행), 문서</td>
+</tr>
+<tr>
+<td>서버 세션</td>
+<td>로그아웃과 정지가 바로 효과를 낸다. 구조가 단순하다</td>
+<td>요청마다 저장소 조회 1번(이 실험에서 조회 없는 방식보다 약 1.3–1.6 ms 더 걸림). 저장소가 멈추면 인증도 멈춘다</td>
+<td>서버가 한 곳이고 로그인 상태를 즉시 끊어야 하는 서비스</td>
+<td>직접 확인(실행)</td>
+</tr>
+<tr>
+<td>JWT만</td>
+<td>요청마다 저장소 조회가 없다. 서명 키를 가진 여러 서버가 따로 확인할 수 있다</td>
+<td>만료 전에는 끊을 수 없다. 역할이 바뀌어도 토큰 속 역할은 만료까지 그대로다</td>
+<td>수명이 아주 짧은 토큰, 서비스 사이의 호출</td>
+<td>직접 확인(실행). 역할 부분은 직접 확인(소스): 토큰의 <code>role</code>을 그대로 쓴다</td>
+</tr>
+<tr>
+<td>JWT + 짧은 수명 + 새로 고침 토큰</td>
+<td>조회 없는 요청을 유지하면서, 무효화가 늦는 시간을 접근 토큰 수명 이하로 줄인다</td>
+<td>새로 고침 토큰을 저장하고 돌려 쓰는 코드가 생긴다. 정지 직후 수명만큼은 여전히 통한다</td>
+<td>모바일 앱처럼 오래 로그인해 있는 클라이언트</td>
+<td>직접 확인(실행)</td>
+</tr>
+<tr>
+<td>JWT + 차단 목록</td>
+<td>로그아웃한 토큰을 바로 막는다</td>
+<td>요청마다 조회 1번이 다시 생긴다(세션과 같은 비용). 정지된 회원의 다른 토큰은 못 막는다. 오래된 행을 지우는 작업이 필요하다</td>
+<td>로그아웃을 바로 반영해야 하는데 이미 JWT를 쓰고 있을 때</td>
+<td>직접 확인(실행)</td>
+</tr>
+<tr>
+<td>남의 자원에 404</td>
+<td>번호를 바꿔 보는 공격에 존재를 알려 주지 않는다</td>
+<td>정상 사용자에게 원인이 흐려진다</td>
+<td>번호가 차례로 매겨지고 존재 자체가 정보인 자원</td>
+<td>직접 확인(실행), 문서</td>
+</tr>
+<tr>
+<td>남의 자원에 403</td>
+<td>이유가 정확하다</td>
+<td>존재가 드러난다</td>
+<td>존재가 이미 알려진 자원</td>
+<td>직접 확인(실행)</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 API는 어떻게 했나</h2>
+<p>인증 정보 없이 읽기 요청만 보냈다. 실행한 명령과 결과는 아래와 같다(2026-12-01, PowerShell에서는 <code>curl</code> 대신 <code>curl.exe</code>).</p>
+<pre><code>curl.exe -s -D - https://api.github.com/user
+curl.exe -s -w &quot;%{http_code}\n&quot; https://api.github.com/repos/octocat/this-repo-does-not-exist-6f1a
+curl.exe -s -w &quot;%{http_code}\n&quot; -H &quot;Authorization: Bearer invalid-example-token&quot; https://api.github.com/user
+curl.exe -s -D - https://api.stripe.com/v1/charges
+</code></pre>
+<p><code>-D -</code>는 응답 헤더를, <code>-w "%{http_code}\n"</code>은 상태 코드를 화면에 찍는다. 세 번째 요청은 일부러 틀린 예시 토큰(<code>invalid-example-token</code>)을 보낸 것이다. 실제 토큰은 쓰지 않았다.</p>
+<table>
+<thead>
+<tr>
+<th>요청</th>
+<th>상태 코드</th>
+<th>응답에서 본 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub <code>/user</code>, 토큰 없음</td>
+<td>401</td>
+<td>본문 <code>"message": "Requires authentication"</code>. <code>WWW-Authenticate</code> 헤더는 없었다</td>
+</tr>
+<tr>
+<td>GitHub 없는 저장소</td>
+<td>404</td>
+<td><code>"message": "Not Found"</code></td>
+</tr>
+<tr>
+<td>GitHub <code>/user</code>, 틀린 토큰</td>
+<td>401</td>
+<td><code>"message": "Bad credentials"</code></td>
+</tr>
+<tr>
+<td>Stripe <code>/v1/charges</code>, 키 없음</td>
+<td>401</td>
+<td><code>Www-Authenticate: Basic realm="Stripe"</code>. 본문은 <code>Authorization: Bearer</code> 헤더로 키를 보내라고 안내한다</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>서비스</th>
+<th>선택한 방식</th>
+<th>내 결론과 같은가, 다르다면 왜인가</th>
+<th>출처</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub</td>
+<td>① 토큰을 <code>Authorization</code> 헤더로 받는다. <code>Bearer</code>와 <code>token</code> 둘 다 받는다 ② 세분화된 개인 토큰(fine-grained)은 사용자나 조직 하나의 자원으로 한정되고, 저장소를 골라 줄일 수 있고, 권한을 하나씩 준다. 기존 개인 토큰(classic)은 접근할 수 있는 모든 저장소에 권한이 미친다 ③ 권한이 없는 비공개 자원에 403 대신 404를 준다. 비공개 저장소가 있다는 것을 확인해 주지 않으려는 것이라고 문서에 적혀 있다</td>
+<td>③은 이 예제의 대여 기록 404와 같은 판단이다. 실제로 없는 저장소에 404를 받았지만, 비공개 저장소로 같은 응답이 나오는지는 비공개 저장소가 없어 확인하지 못했다. 토큰 없는 <code>/user</code> 요청의 401에 <code>WWW-Authenticate</code> 헤더가 없었다. RFC 9110은 401에 이 헤더를 요구하므로 이 예제와 다르다. 추측: 브라우저가 아니라 프로그램이 쓰는 API라서 헤더 대신 본문의 안내와 문서 주소로 충분하다고 본 것 같다</td>
+<td><a href="https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api">GitHub REST 인증</a>, <a href="https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens">개인 토큰 관리</a>, <a href="https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api">문제 해결: 존재하는 자원의 404</a></td>
+</tr>
+<tr>
+<td>Stripe</td>
+<td>① API 키를 HTTP Basic 인증의 사용자 이름으로 받는다. 비밀번호는 비워 둔다. <code>Authorization: Bearer</code>로도 받는다 ② 비밀 키는 모든 API에 제한 없는 권한을 가진다. 제한된 키(restricted key)는 권한을 직접 정할 수 있고, 키가 새었을 때의 피해를 줄이려는 것이라고 적는다. 새 용도에는 비밀 키를 권하지 않는다 ③ 공개 키(publishable)만 서버 밖에 드러내도 안전하다고 적는다</td>
+<td>이 예제는 사람이 로그인하는 서비스라 세션이나 JWT를 쓰지만, Stripe는 오래 사는 키를 쓴다. 추측: Stripe의 API는 사람이 아니라 가맹점의 서버 프로그램이 부르므로, 로그인과 만료 대신 키를 발급하고 권한을 줄이는 쪽을 골랐다. 문서에 이유는 적혀 있지 않다. 키 없이 보낸 요청에 <code>WWW-Authenticate: Basic</code>을 보내는 것은 RFC 9110 15.5.2절과 맞다. 제한된 키는 이 예제의 역할(회원, 관리자)을 키 단위로 나눈 것과 같은 생각이다</td>
+<td><a href="https://docs.stripe.com/api/authentication">Stripe API 인증</a>, <a href="https://docs.stripe.com/keys">Stripe API 키</a></td>
+</tr>
+</tbody>
+</table>
+<h2>실제 사례</h2>
+<ul>
+<li>빠른 해시와 소금 없는 저장: 2012년 LinkedIn 유출에서 비밀번호는 소금 없는 SHA-1 해시로 저장돼 있었고 대부분이 곧 풀렸다. Have I Been Pwned는 이 유출로 1억 6460만 개 주소가 드러났다고 적는다. 2016년 TechCrunch 기사는 LinkedIn이 "몇 년 전부터 모든 비밀번호를 해시하고 소금을 친다"고 밝혔다고 전한다. 실험 1에서 본 "같은 비밀번호는 같은 값"과 "빠른 해시" 문제가 함께 드러난 사례다. (근거: 사례. <a href="https://haveibeenpwned.com/breach/LinkedIn">Have I Been Pwned: LinkedIn</a>, <a href="https://techcrunch.com/2016/05/18/117-million-linkedin-emails-and-passwords-from-a-2012-hack-just-got-posted-online">TechCrunch 2016-05-18</a>)</li>
+<li>객체 단위 권한 확인이 빠진 경우: 미국 증권거래위원회(SEC)는 2021년 6월 First American Financial이 문서 이미지 공유 애플리케이션의 취약점으로 2003년부터의 이미지 8억 장 넘게(사회보장번호와 금융 정보 포함) 드러냈다고 발표했다. 보안 담당 부서는 몇 달 전에 이 취약점을 찾았지만 고치지 않았다. SEC 보도자료는 취약점의 구체적인 동작을 적지 않는다. 주소의 번호를 바꾸면 남의 문서가 열렸다는 설명은 보도와 법률 회사 요약에서 봤지만 SEC 명령 원문은 확인하지 못했다. (근거: 사례. <a href="https://www.sec.gov/news/press-release/2021-102">SEC 보도자료 2021-102</a>)</li>
+<li>OWASP API Security Top 10 2023은 이런 문제(객체 단위 권한 확인 실패)를 첫째 위험(API1)으로 둔다. 객체 단위 권한 확인은 보통 코드 안에서, 사용자가 접근해도 되는 객체에만 접근하는지 확인하는 장치라고 설명한다. (근거: 문서. <a href="https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/">API1:2023</a>)</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>1부 확인 목록에는 이 단계만의 항목이 없다. 대신 이 단계에서 해 볼 일을 아래에 둔다. 이 단계의 시험(<code>test_api.py</code>, <code>test_auth_service.py</code>)이 예시 풀이다. 직접 해 본 결과는 학습하는 사람이 적는다.</p>
+<ul>
+<li>[ ] 새 주소 하나(예: "회원이 자기 대여 기록에 메모를 단다")에 대해 본인, 다른 회원, 관리자, 로그인 안 한 사람 네 경우의 응답 코드를 정하고, 네 경우를 모두 시험으로 확인할 수 있다.</li>
+<li>[ ] 세션 방식과 JWT 방식에서 계정을 정지했을 때 기존 토큰이 언제까지 통하는지 설명하고, 그 시간을 줄이는 방법 두 가지와 각각의 비용을 말할 수 있다.</li>
+<li>[ ] 비밀번호가 응답과 로그에 남지 않는다는 것을 시험으로 보일 수 있다(성공, 실패, 요청 모양 오류, 서버 오류 네 경우).</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>비밀번호 바꾸기, 비밀번호 찾기(재설정 메일), 회원 가입은 만들지 않았다. 예제 회원 세 명의 비밀번호는 환경 변수(<code>BOOKS_SEED_PASSWORD</code>)로 넣는다. 재설정 메일은 14단계(작업 큐)와 함께 다룰 수 있다.</li>
+<li>로그인 시도 수 제한(같은 계정이나 같은 주소에서 틀린 비밀번호를 계속 보내는 경우)은 없다. 9단계(요청 수 제한)에서 다룬다.</li>
+<li>argon2 설정값을 나중에 올리는 방법(로그인에 성공했을 때 새 설정으로 다시 해시해 저장하기)은 구현하지 않았다. argon2-cffi 25.1.0에는 이 판단을 돕는 메서드(<code>PasswordHasher.check_needs_rehash</code>)가 있다(있는 것만 확인했고 쓰지는 않았다).</li>
+<li>차단 목록에서 만료된 행을 지우는 작업은 만들지 않았다.</li>
+<li>JWT의 발급자(<code>iss</code>)와 대상(<code>aud</code>)은 확인하지 않는다. 서명 키를 이 서버 하나만 갖는다는 전제다. HS256은 키 하나로 서명과 확인을 모두 하므로, 키를 가진 쪽은 누구든 토큰을 만들 수 있다. 서버 프로세스를 여러 개 띄우면서 <code>BOOKS_JWT_SECRET</code>과 <code>BOOKS_CSRF_SECRET</code>을 정하지 않으면 프로세스마다 키가 달라 토큰이 서로 통하지 않는다.</li>
+<li>시험 전용 DB 보호는 주소 문자열에서 호스트, 포트, DB 이름을 비교하는 것뿐이다(5단계에서 가져옴). 같은 DB를 다른 표기(예: <code>localhost</code>와 <code>127.0.0.1</code>)로 가리키면 막지 못한다.</li>
+<li>정지된 회원의 JWT를 바로 막는 방법(회원 단위 차단, 토큰 발급 시각 비교)은 구현하지 않았다.</li>
+<li>JWT 서명은 키 하나를 공유하는 HS256만 썼다. 공개 키로 확인하는 방식(RS256, EdDSA)과 키를 바꾸는 방법(키 번호 <code>kid</code>)은 다루지 않았다.</li>
+<li>서버를 다시 켜면 <code>BOOKS_JWT_SECRET</code>과 <code>BOOKS_CSRF_SECRET</code>을 정하지 않은 경우 키가 새로 만들어진다. 그때 기존 JWT와 쿠키 로그인의 CSRF 토큰은 모두 무효가 된다. 세션 토큰은 DB에 있으므로 헤더로 보내면 계속 통한다.</li>
+<li>실제 브라우저에서 쿠키 속성과 CSRF 방어를 확인하지 않았다(위 "쿠키와 CSRF" 참고).</li>
+<li>응답 시간으로 남의 대여 기록이 있는지 알아낼 수 있는지는 재지 않았다.</li>
+<li>실험 5의 "쉬었다가 다시 계산하면 argon2가 느려지는 현상"의 원인을 확인하지 못했다.</li>
+<li>5단계에 있던 SERIALIZABLE 방식과 재시도(<code>retrying.py</code>), N+1 비교(<code>reports.py</code>), SQLite 저장소는 6단계로 가져오지 않았다. 잠금 방식은 5단계 기본값(비관적 잠금)을 그대로 쓴다.</li>
+<li>FastAPI의 시험 도구(<code>TestClient</code>)가 httpx 관련 경고를 낸다. 2단계부터 있던 경고이고, 시험은 <code>-W ignore</code>로 숨겨서 돌린다.</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>Q8: 서버 세션은 요청마다 저장소를 조회하고(이 실험에서 조회 1번. 같은 PC의 DB로 조회 없는 방식보다 약 1.3–1.6 ms 더 걸렸다), 그 대가로 로그아웃과 계정 정지가 바로 효과를 낸다. 서명과 만료만 보는 JWT는 조회가 없지만, 이미 준 토큰은 만료될 때까지 끊을 수 없다. 차단 목록을 붙이면 로그아웃은 바로 막히지만 조회가 다시 생기고, 정지된 회원의 다른 토큰은 여전히 못 막는다. 그래서 "JWT냐 세션이냐"보다 "토큰을 즉시 끊어야 하는가, 요청마다 조회를 감당할 수 있는가"로 고른다. 이 예제는 세션 방식을 기본으로 쓴다. JWT를 쓴다면 접근 토큰 수명을 짧게 하고 새로 고침 토큰을 서버에 두어, 무효화가 늦는 시간을 접근 토큰 수명 이하로 줄인다.</p>
+<p>Q18(비밀번호 부분): 비밀번호는 argon2id처럼 일부러 느린 해시로 저장한다. 이 PC에서 argon2id 기본 설정은 SHA-256 한 번보다 약 5만 7천–6만 3천 배 느렸고, 같은 비밀번호도 저장할 때마다 값이 달랐다. 로그에는 요청 본문을 남기지 않는다. 시험한 네 경우(로그인 성공, 틀린 비밀번호, 요청 모양 오류 두 가지, 해시 확인 중 서버 오류)에 비밀번호가 응답 본문과 앱 로그에 나오지 않음을 시험으로 확인했다. 이 결론은 시험한 입력과 예외에 한정된다. 예를 들어 서버 오류 처리기는 예외 메시지와 호출 기록을 로그에 남기므로, 비밀번호를 예외 메시지에 넣는 코드가 생기면 로그에 남는다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html">OWASP Password Storage Cheat Sheet</a></li>
+<li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html">OWASP Cross-Site Request Forgery Prevention Cheat Sheet</a></li>
+<li><a href="https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/">OWASP API Security Top 10 2023, API1 객체 단위 권한 확인 실패</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9110.html">RFC 9110 HTTP Semantics, 15.5.2절(401), 15.5.4절(403), 15.5.5절(404)</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6750.html">RFC 6750 Bearer Token Usage, 3절</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6749.html">RFC 6749 OAuth 2.0, 5.1절</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc8725.html">RFC 8725 JWT Best Current Practices, 2.1절과 3.1절</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7518.html">RFC 7518 JSON Web Algorithms, 3.2절</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9106.html">RFC 9106 Argon2, 4절</a></li>
+<li><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie">MDN Set-Cookie</a></li>
+<li>위 "실제 API는 어떻게 했나"와 "실제 사례"의 링크</li>
+</ul>
+</main>
+</body>
+</html>

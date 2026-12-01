@@ -1,0 +1,157 @@
+"""오류 응답 모듈(RFC 9457). 계층으로는 표현 계층이다. 4단계부터 이어 쓴다.
+
+6단계 추가: 인증 실패(401), 권한 없음(403), 계정 정지(403)의 type 과 title.
+401 응답에는 WWW-Authenticate 헤더를 붙인다(RFC 9110 15.5.2절: 401 에는 이 헤더가 있어야 한다).
+
+(아래는 4단계 머리말)
+
+3단계 방식 B(problem_app.py)의 RFC 9457 오류 처리를 거의 그대로 옮겼다.
+4단계의 비교 대상은 "요청 처리, 업무 규칙, SQL을 어떻게 나누는가"이고 오류 형식이 아니다.
+그래서 오류 형식 코드는 세 구조가 이 모듈 하나를 함께 쓰고, 줄 수 측정에서도 뺀다.
+
+각 구조는 자기 업무 오류를 problem() 으로 바꾸는 처리기 하나만 직접 등록한다.
+업무 오류의 type 과 title, 상태 코드는 PROBLEM_TYPES 한 곳에 모아 세 구조가 같은 응답을 내게 한다.
+"""
+
+import logging
+import uuid
+from http import HTTPStatus
+from urllib.parse import quote
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Match
+
+log = logging.getLogger("s04_problems")  # 이름은 4단계 그대로 둔다(시험이 이 이름으로 로그를 잡는다)
+
+TYPE_BASE = "https://example.com/problems/"  # example.com 은 예시용 주소라 실제로 열리지 않는다
+MEDIA_TYPE = "application/problem+json"
+
+# 업무 오류 이름 → (상태 코드, type 끝부분, title). type 이 None 이면 about:blank.
+PROBLEM_TYPES = {
+    "NotFound": (404, None, None),
+    "DuplicateIsbn": (409, "duplicate-isbn", "이미 등록된 ISBN입니다"),
+    "NoCopiesLeft": (409, "no-copies-left", "빌릴 수 있는 권수가 남지 않았습니다"),
+    "RentalLimitExceeded": (409, "rental-limit-exceeded", "대여 한도를 넘었습니다"),
+    "CopiesBelowRented": (409, "copies-below-rented", "대여 중인 권수보다 적게 줄일 수 없습니다"),
+    "BookHasActiveRentals": (409, "book-has-active-rentals", "대여 중인 책은 지울 수 없습니다"),
+    "Unauthenticated": (401, "unauthenticated", "로그인이 필요합니다"),
+    "Forbidden": (403, "forbidden", "권한이 없습니다"),
+    "AccountSuspended": (403, "account-suspended", "정지된 계정입니다"),
+}
+
+# 401 에 붙이는 헤더. Bearer 방식은 RFC 6750 3절이 정한 이름이다. realm 은 보호 영역의 이름(자유롭게 정함)
+WWW_AUTHENTICATE = 'Bearer realm="books"'
+
+MESSAGES = {
+    "missing": "꼭 보내야 하는 값입니다",
+    "extra_forbidden": "이 API가 모르는 필드입니다. 필드 이름의 철자를 확인하세요",
+    "int_parsing": "정수여야 합니다",
+    "int_type": "정수여야 합니다",
+    "int_from_float": "소수점이 없는 정수여야 합니다",
+    "string_type": "문자열이어야 합니다",
+    "greater_than_equal": "{ge} 이상이어야 합니다",
+    "less_than_equal": "{le} 이하여야 합니다",
+    "string_too_short": "{min_length}글자 이상이어야 합니다",
+    "string_too_long": "{max_length}글자 이하여야 합니다",
+    "string_pattern_mismatch": "형식이 맞지 않습니다(규칙: {pattern})",
+    "literal_error": "다음 값만 쓸 수 있습니다: {expected}",
+    "model_attributes_type": "JSON 객체({{ ... }})여야 합니다",
+}
+
+
+def problem(status: int, detail: str, type_slug: str | None = None, title: str | None = None,
+            headers: dict | None = None, instance: str | None = None, **extensions) -> JSONResponse:
+    if type_slug is None:
+        body = {"type": "about:blank", "title": HTTPStatus(status).phrase}
+    else:
+        body = {"type": TYPE_BASE + type_slug, "title": title}
+    body.update(status=status, detail=detail, instance=instance or f"urn:uuid:{uuid.uuid4()}", **extensions)
+    return JSONResponse(body, status_code=status, media_type=MEDIA_TYPE, headers=headers)
+
+
+def business_problem(name: str, message: str, info: dict) -> JSONResponse:
+    """업무 오류 이름과 문장, 추가 정보를 RFC 9457 응답으로 바꾼다. 세 구조가 모두 이 함수를 쓴다."""
+    status, type_slug, title = PROBLEM_TYPES[name]
+    headers = {"WWW-Authenticate": WWW_AUTHENTICATE} if status == 401 else None
+    return problem(status, message, type_slug=type_slug, title=title, headers=headers, **info)
+
+
+def _pointer(loc: tuple) -> str:
+    tokens = (str(part).replace("~", "~0").replace("/", "~1") for part in loc[1:])
+    return "#" + "".join("/" + quote(token, safe="~!$&'()*+,;=:@") for token in tokens)
+
+
+def _flat_routes(routes):
+    for route in routes:
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            yield from _flat_routes(inner.routes)
+        else:
+            yield route
+
+
+def _routing_405_allow(app: FastAPI, scope) -> str | None:
+    methods: set[str] = set()
+    for route in _flat_routes(app.router.routes):
+        match, _ = route.matches(scope)
+        if match == Match.FULL:
+            return None
+        if match == Match.PARTIAL and getattr(route, "methods", None):
+            methods |= route.methods
+    return ", ".join(sorted(methods))
+
+
+def install(app: FastAPI) -> None:
+    """요청 검증 오류, HTTP 오류, 예상하지 못한 오류의 처리기를 앱에 등록한다(3단계와 같은 규칙)."""
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        errors = exc.errors()
+        body_errors = [e for e in errors if e["loc"] and e["loc"][0] == "body"]
+        if body_errors and isinstance(exc.body, (bytes, bytearray)):
+            return problem(415, "요청 본문은 JSON이어야 합니다. Content-Type: application/json 헤더를 붙여 보내세요",
+                           type_slug="unsupported-media-type", title="지원하지 않는 본문 형식입니다")
+        for e in body_errors:
+            if e["type"] == "json_invalid":
+                position = e["loc"][1] if len(e["loc"]) > 1 else None
+                return problem(400, f"요청 본문이 올바른 JSON이 아닙니다. {position}번 위치(맨 앞 글자를 0으로 셈)에서 해석이 멈췄습니다",
+                               type_slug="malformed-json", title="JSON 문법 오류입니다", position=position)
+        if errors and all(e["loc"][0] == "path" for e in errors):
+            names = ", ".join(str(e["loc"][1]) for e in errors)
+            return problem(404, f"주소의 {names} 값에 해당하는 자원이 없습니다. 1 이상의 정수 번호를 써야 합니다")
+        items = []
+        for e in errors:
+            template = MESSAGES.get(e["type"])
+            try:
+                message = template.format(**e.get("ctx", {})) if template else e["msg"]
+            except (KeyError, IndexError, ValueError):
+                message = e["msg"]
+            item = {"detail": message, "code": e["type"]}
+            if e["loc"][0] == "body":
+                item["pointer"] = _pointer(e["loc"])
+            else:
+                item["parameter"] = f"{e['loc'][0]}.{e['loc'][-1]}"
+            items.append(item)
+        return problem(422, f"요청 값 {len(items)}개가 규칙에 맞지 않습니다. errors 를 보고 고치세요",
+                       type_slug="validation-error", title="요청 값이 올바르지 않습니다", errors=items)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        headers = dict(exc.headers or {})
+        if exc.status_code == 405 and (allow := _routing_405_allow(app, request.scope)):
+            headers["Allow"] = allow
+            return problem(405, f"{request.method} 메서드는 이 주소에서 쓸 수 없습니다. Allow 헤더의 메서드를 쓰세요",
+                           headers=headers)
+        if exc.status_code == 404:
+            return problem(404, f"{request.url.path} 주소가 없습니다", headers=headers or None)
+        return problem(exc.status_code, str(exc.detail), headers=headers or None)
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, exc: Exception):
+        instance = f"urn:uuid:{uuid.uuid4()}"
+        log.exception("처리하지 못한 예외 %s: %s %s", instance, request.method, request.url.path)
+        return problem(500, "서버에서 예상하지 못한 오류가 났습니다. 계속되면 instance 값을 관리자에게 알려 주세요",
+                       instance=instance)

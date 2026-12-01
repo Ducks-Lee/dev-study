@@ -9,3 +9,8 @@ psycopg-binary==3.3.9
 psycopg-pool==3.3.3
 alembic==1.20.1
 sqlalchemy==2.1.8
+argon2-cffi==25.1.0
+argon2-cffi-bindings==25.1.0
+PyJWT==2.13.0
+cffi==2.0.0
+pycparser==3.0

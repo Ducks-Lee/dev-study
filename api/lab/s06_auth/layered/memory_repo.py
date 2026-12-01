@@ -1,0 +1,166 @@
+"""구조 B의 인프라 계층: 저장소 약속(ports.Repository)을 파이썬 딕셔너리로 구현한 가짜 저장소.
+
+PostgreSQL 없이 도는 시험에서 PgRepository 대신 끼워 넣는다. DB도 SQL도 없다.
+트랜잭션은 시작할 때 데이터를 복사해 두었다가, 예외가 나면 복사본으로 되돌리는 방식으로 흉내 낸다.
+query_count 는 PgRepository 와 맞춰 "저장소 메서드 호출 수"를 센다(조회 수 실험에서 두 저장소를 비교할 수 있게).
+"""
+
+import copy
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+
+from .domain import Book, Member, Rental
+from .pg_repo import INITIAL_BOOKS, INITIAL_MEMBERS
+
+
+class MemoryRepository:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.query_count = 0
+        self.reset()
+
+    @contextmanager
+    def transaction(self):
+        with self.lock:
+            saved = copy.deepcopy(self._state())
+            try:
+                yield
+            except BaseException:
+                (self.books, self.members, self.hashes, self.rentals, self.sessions,
+                 self.denied, self.next_id) = saved
+                raise
+
+    def _state(self):
+        return (self.books, self.members, self.hashes, self.rentals, self.sessions, self.denied, self.next_id)
+
+    def _count(self) -> None:
+        self.query_count += 1
+
+    def reset(self, password_hashes: dict[str, str] | None = None) -> None:
+        hashes = password_hashes or {}
+        self.books = {i: Book(i, *b) for i, b in enumerate(INITIAL_BOOKS, start=1)}
+        self.members = {i: Member(i, name, grade, email, role, False)
+                        for i, (name, grade, email, role) in enumerate(INITIAL_MEMBERS, start=1)}
+        self.hashes = {m.id: hashes[m.email] for m in self.members.values() if m.email in hashes}
+        self.rentals: dict[int, Rental] = {}
+        self.sessions: dict[str, tuple[int, str, datetime]] = {}
+        self.denied: dict[str, datetime] = {}
+        self.next_id = {"book": len(self.books) + 1, "rental": 1}
+
+    def _new_id(self, kind: str) -> int:
+        new_id = self.next_id[kind]
+        self.next_id[kind] += 1
+        return new_id
+
+    # --- 책 ---
+    def list_books(self) -> list[Book]:
+        self._count()
+        return [self.books[i] for i in sorted(self.books)]
+
+    def get_book(self, book_id: int) -> Book | None:
+        self._count()
+        return self.books.get(book_id)
+
+    def find_book_by_isbn(self, isbn: str) -> Book | None:
+        self._count()
+        return next((b for b in self.books.values() if b.isbn == isbn), None)
+
+    def add_book(self, title: str, author: str, isbn: str, copies: int) -> Book:
+        self._count()
+        book = Book(self._new_id("book"), title, author, isbn, copies)
+        self.books[book.id] = book
+        return book
+
+    def save_book(self, book: Book) -> None:
+        self._count()
+        self.books[book.id] = book
+
+    def delete_book(self, book_id: int) -> None:
+        self._count()
+        self.rentals = {i: r for i, r in self.rentals.items() if r.book_id != book_id}
+        del self.books[book_id]
+
+    # --- 회원과 대여 ---
+    def get_member(self, member_id: int) -> Member | None:
+        self._count()
+        return self.members.get(member_id)
+
+    def count_active_by_book(self, book_id: int) -> int:
+        self._count()
+        return sum(1 for r in self.rentals.values() if r.book_id == book_id and not r.returned)
+
+    def count_active_by_member(self, member_id: int) -> int:
+        self._count()
+        return sum(1 for r in self.rentals.values() if r.member_id == member_id and not r.returned)
+
+    def add_rental(self, book_id: int, member_id: int) -> Rental:
+        self._count()
+        rental = Rental(self._new_id("rental"), book_id, member_id, False)
+        self.rentals[rental.id] = rental
+        return rental
+
+    def get_rental(self, rental_id: int) -> Rental | None:
+        self._count()
+        return self.rentals.get(rental_id)
+
+    def mark_returned(self, rental_id: int) -> None:
+        self._count()
+        old = self.rentals[rental_id]
+        self.rentals[rental_id] = Rental(old.id, old.book_id, old.member_id, True)
+
+    def list_rentals_with_titles(self, member_id: int) -> list[tuple[Rental, str]]:
+        self._count()
+        return [(r, self.books[r.book_id].title) for i, r in sorted(self.rentals.items()) if r.member_id == member_id]
+
+    # --- 계정 ---
+    def find_credentials(self, email: str) -> tuple[Member, str] | None:
+        self._count()
+        for m in self.members.values():
+            if m.email.lower() == email.lower() and m.id in self.hashes:
+                return m, self.hashes[m.id]
+        return None
+
+    def set_suspended(self, member_id: int, suspended: bool) -> None:
+        self._count()
+        m = self.members[member_id]
+        self.members[member_id] = Member(m.id, m.name, m.grade, m.email, m.role, suspended)
+
+    # --- 세션, 새로 고침 토큰, 차단 목록 ---
+    def add_session(self, token_hash: str, member_id: int, expires_at: datetime, kind: str) -> None:
+        self._count()
+        self.sessions[token_hash] = (member_id, kind, expires_at)
+
+    def find_session(self, token_hash: str, kind: str, now: datetime) -> Member | None:
+        self._count()
+        found = self.sessions.get(token_hash)
+        if found is None or found[1] != kind or found[2] <= now:
+            return None
+        return self.members[found[0]]
+
+    def take_session(self, token_hash: str, kind: str, now: datetime) -> Member | None:
+        member = self.find_session(token_hash, kind, now)
+        if member is not None:
+            del self.sessions[token_hash]
+        return member
+
+    def delete_session(self, token_hash: str, member_id: int | None = None) -> None:
+        self._count()
+        found = self.sessions.get(token_hash)
+        if found is not None and (member_id is None or found[0] == member_id):
+            del self.sessions[token_hash]
+
+    def delete_sessions_of(self, member_id: int) -> int:
+        self._count()
+        gone = [h for h, (mid, _, _) in self.sessions.items() if mid == member_id]
+        for h in gone:
+            del self.sessions[h]
+        return len(gone)
+
+    def deny_token(self, jti: str, expires_at: datetime) -> None:
+        self._count()
+        self.denied.setdefault(jti, expires_at)
+
+    def is_token_denied(self, jti: str) -> bool:
+        self._count()
+        return jti in self.denied
