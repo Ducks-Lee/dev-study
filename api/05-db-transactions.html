@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>5. DB 연동과 트랜잭션 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>5. DB 연동과 트랜잭션</h1>
+<p>1부(기본 설계)의 다섯 번째 단계다. 저장소를 SQLite에서 PostgreSQL로 옮기고, 동시에 들어온 대여 요청이 규칙을 깨지 않게 막는 방법 네 가지를 같은 조건에서 비교한다. 목록에 책 제목을 붙일 때 쿼리가 몇 번 나가는지(N+1)도 잰다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q6. 동시에 들어온 두 요청이 같은 데이터를 바꿀 때, 결과가 틀리지 않는가?</li>
+<li>Q7. 목록 하나를 보여 줄 때 DB에 쿼리를 몇 번 보내는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 같은 책을 두 사람이 동시에 빌리면 안 된다. 정확히 말하면 두 규칙을 동시 요청에서도 지켜야 한다.</li>
+<li>책 규칙: 한 책의 반납되지 않은 대여 수는 그 책의 보유 권수를 넘으면 안 된다. 예제의 책 2번은 1권이라 한 명만 빌릴 수 있고, 책 1번은 2권이라 두 명까지 빌릴 수 있다.</li>
+<li>회원 규칙: 한 회원의 반납되지 않은 대여는 최대 3건이다. 반납한 대여 기록은 세지 않는다.</li>
+<li>함께 처리한 것: DB를 SQLite에서 PostgreSQL로 옮긴다. 학습 안내 문서에 미리 정해 둔 방법대로 한다.</li>
+<li>데이터는 옮기지 않고 예제 데이터를 새로 넣는다(<code>seed.py</code>).</li>
+<li>표 구조는 마이그레이션 도구(Alembic)로 관리한다.</li>
+<li>DB 접속 코드는 인프라 계층에서만 바꾼다.</li>
+<li>앞 단계에서 넘어온 빈틈 세 가지를 이 단계에서 확인했다.</li>
+<li>남은 권수가 음수가 되는 문제(2단계): 4단계에서 규칙으로 막았다. 이 단계에서는 DB 제약조건으로 한 번 더 막는다.</li>
+<li>대여 중인 책을 지우는 문제(2단계): 4단계 규칙에 더해 DB 외래 키가 마지막으로 막는다. 외래 키 자체는 반납 여부를 모르고 대여 기록이 하나라도 있으면 막는다. 그래서 저장소는 반납된 기록을 먼저 지우고 책을 지운다. 그 뒤에도 남은 기록은 반납되지 않은 대여다.</li>
+<li>저장소 객체가 둘이면 파이썬 잠금이 서로를 막지 못하는 문제(4단계): DB의 행 잠금은 연결이 달라도 서로를 막는다(시험 <code>test_two_repository_objects_still_serialized</code>, <code>test_for_update_second_transaction_waits</code>).</li>
+<li>지금 코드에서 불편한 점: 4단계의 대여 흐름은 "책과 회원을 읽는다 → 대여 수를 센다 → 규칙으로 판단한다 → 대여를 저장한다"이다. 세기와 저장 사이에 다른 요청이 끼어들면, 두 요청이 모두 "아직 빌릴 수 있다"고 판단하고 둘 다 저장한다. 4단계에서는 파이썬 잠금으로 막았지만, 서버 프로세스가 둘이 되면 그 잠금은 소용이 없다.</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>트랜잭션과 격리 수준</h3>
+<p>트랜잭션은 여러 읽기와 쓰기를 한 묶음으로 처리하는 단위다. 묶음 전체가 반영되거나(커밋), 전체가 취소된다(롤백). 다만 "동시에 돈 다른 트랜잭션의 결과가 얼마나 보이는가"는 격리 수준에 따라 다르다.</p>
+<table>
+<thead>
+<tr>
+<th>격리 수준</th>
+<th>PostgreSQL에서의 동작</th>
+<th>이 단계에서 본 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>READ COMMITTED (기본값)</td>
+<td>① 일반 <code>SELECT</code>는 그 문장이 시작하기 전에 커밋된 데이터와, 자기 트랜잭션이 앞에서 바꾼 데이터를 본다<br>② 같은 행을 고치려는 <code>UPDATE</code>나 <code>SELECT FOR UPDATE</code>는 앞 트랜잭션이 끝나기를 기다린 뒤, 바뀐 행으로 조건을 다시 확인한다</td>
+<td>대여 수를 세는 <code>SELECT</code>와 저장하는 <code>INSERT</code> 사이에 다른 트랜잭션이 커밋할 수 있다</td>
+</tr>
+<tr>
+<td>SERIALIZABLE</td>
+<td>동시에 돈 트랜잭션들의 결과가 하나씩 차례로 실행한 것과 같아야 한다. 아니면 한쪽을 실패시킨다</td>
+<td>실패한 쪽은 처음부터 다시 해야 한다</td>
+</tr>
+</tbody>
+</table>
+<p>PostgreSQL 공식 문서는 기본 격리 수준이 READ COMMITTED라고 적고, SERIALIZABLE을 쓰는 애플리케이션은 직렬화 실패에 대비해 트랜잭션을 다시 할 준비를 해야 한다고 적는다(13.2절). 이 예제의 방식 A, B, D는 격리 수준을 코드에서 정하지 않고 DB 기본값(READ COMMITTED)을 쓴다. 실험에 쓴 DB에서 <code>SHOW default_transaction_isolation</code>의 결과가 <code>read committed</code>인 것을 확인했다. (근거: 문서, 직접 확인(실행))</p>
+<p>격리 수준과 이상 현상의 자세한 내용은 <a href="../db/03-transaction-and-concurrency.html">DB 3단계 트랜잭션</a>에 있다. 이 문서는 API 쪽에서 어디에 무엇을 두는지에 집중한다.</p>
+</section>
+<section class="card">
+<h3>이 단계의 두 경쟁</h3>
+<p>이 문서에서 ①과 ②는 경쟁의 번호다. 실험을 여러 번 돌린 것은 "1회차, 2회차, 3회차 실행"으로 부른다.</p>
+<table>
+<thead>
+<tr>
+<th>경쟁</th>
+<th>상황</th>
+<th>왜 깨지나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 같은 책</td>
+<td>1권뿐인 책 2번에 대여 요청 100개가 동시에 온다</td>
+<td>여러 요청이 "이 책의 대여 수 0"을 동시에 읽고 모두 대여 기록을 새로 넣는다</td>
+</tr>
+<tr>
+<td>② 회원 한도</td>
+<td>이미 2건을 빌린 회원이 서로 다른 책 두 권을 동시에 빌린다</td>
+<td>두 요청이 "이 회원의 대여 수 2"를 동시에 읽고 모두 대여 기록을 새로 넣는다</td>
+</tr>
+</tbody>
+</table>
+<p>두 경쟁 모두 같은 행을 고치지 않는다. 각자 읽은 값으로 판단하고 서로 다른 새 행(대여 기록)을 넣을 뿐이라서, 같은 행을 고칠 때 생기는 충돌이 일어나지 않는다. 이런 현상을 쓰기 왜곡이라고 한다. 두 경쟁의 차이는 막으려면 무엇을 잠가야 하는지에 있다. ①은 요청들이 같은 책을 읽으므로 책 행을 잠그면 막힌다. ②는 두 요청이 서로 다른 책을 읽으므로 책 행 잠금으로는 막히지 않고, 둘이 함께 읽는 회원 행을 잠가야 한다.</p>
+</section>
+<section class="card">
+<h3>트랜잭션은 어느 계층에서 여는가</h3>
+<p>4단계 구조에서 트랜잭션은 응용 계층(<code>services.py</code>)이 연다. "대여하기" 작업 하나가 트랜잭션 하나다. 표현 계층(HTTP)은 트랜잭션을 모르고, 도메인 계층(규칙)은 숫자를 받아 판단만 한다. 인프라 계층(저장소)은 트랜잭션을 실제로 시작하고 끝내는 방법(BEGIN, COMMIT)을 안다.</p>
+<table>
+<thead>
+<tr>
+<th>계층</th>
+<th>트랜잭션과 관련해 맡은 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>응용</td>
+<td>어디서부터 어디까지를 한 묶음으로 할지 정한다(<code>with repo.transaction():</code>). SERIALIZABLE 방식의 재시도도 여기서 한다</td>
+</tr>
+<tr>
+<td>인프라</td>
+<td>묶음을 실제 DB 트랜잭션으로 만든다. 연결 묶음에서 연결을 빌리고, 격리 수준을 정하고, 행을 잠근다</td>
+</tr>
+</tbody>
+</table>
+<p><code>transaction()</code> 안에서 다시 <code>transaction()</code>을 부르면 새 트랜잭션을 열지 않고 바깥 트랜잭션의 연결을 그대로 쓴다. 저장점(savepoint)도 만들지 않는다. 그래서 안쪽에서 난 오류는 바깥 트랜잭션 전체를 취소시킨다. 재시도는 가장 바깥 트랜잭션을 여는 곳, 즉 서비스 메서드 단위로 해야 의미가 있다. (근거: 직접 확인(소스))</p>
+</section>
+<h2>비교한 방식</h2>
+<p>모든 방식은 같은 응용 계층 흐름(<code>services.py</code>, 4단계와 같은 파일)을 쓴다. 다른 것은 인프라 계층의 설정과 표 구조뿐이다. 단 SERIALIZABLE 방식만 재시도를 하는 응용 계층 클래스(<code>retrying.py</code>)를 하나 더 쓴다.</p>
+<section class="card">
+<h3>방식 A: 잠금 없음</h3>
+<ul>
+<li>설정: DB 기본 격리 수준(READ COMMITTED), 표 구조 0001(처음 구조)</li>
+<li>"잠금 없음"의 뜻: 대여 수를 읽기 전에 <code>FOR UPDATE</code>로 행을 잠그지 않는다. DB가 <code>INSERT</code>할 때 스스로 거는 잠금은 그대로 있다.</li>
+<li>4단계의 흐름 그대로다. 비교의 기준점이다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 B: 비관적 잠금(<code>SELECT ... FOR UPDATE</code>)</h3>
+<ul>
+<li>설정: DB 기본 격리 수준, 표 구조 0001</li>
+<li>파일: <code>lab/s05_db_transactions/layered/pg_repo.py</code></li>
+<li>책 한 권과 회원 한 명을 읽을 때(<code>get_book</code>, <code>get_member</code>) 행을 잠근다. 같은 행을 <code>FOR UPDATE</code>로 읽거나 고치려는 다른 트랜잭션은 앞의 트랜잭션이 끝날 때까지 기다린다. 잠금 없이 읽는 일반 <code>SELECT</code>는 기다리지 않는다.</li>
+</ul>
+<pre><code class="language-python">def get_book(self, book_id):
+    row = self._q(&quot;SELECT ... FROM books WHERE id = %s&quot; + self._lock_clause(), (book_id,)).fetchone()
+# lock_mode 가 for_update 이면 _lock_clause() 가 &quot; FOR UPDATE&quot; 를 돌려준다
+</code></pre>
+<ul>
+<li>대여 수는 잠금을 얻은 뒤에 따로 <code>SELECT count(*)</code>로 센다. 앞 트랜잭션이 끝나야 잠금을 얻으므로, 이때는 앞 트랜잭션이 커밋한 대여까지 센다.</li>
+<li>보장 범위: 대여 수를 세기 전에 같은 행을 잠그는 쓰기 흐름(서비스의 대여, 반납, 수정, 삭제)끼리만 줄을 세운다. 저장소의 <code>add_rental()</code>을 서비스 없이 바로 부르는 코드는 잠금을 건너뛴다.</li>
+<li>경쟁 ②는 서로 다른 책의 대여라서 책 행 잠금으로는 막지 못한다. 두 요청이 모두 읽는 회원 행을 잠가서 막는다.</li>
+<li>대여할 때 잠그는 순서는 늘 책 → 회원이다. 이 순서는 대여 흐름에만 해당한다. 아래 "아직 모르는 것"에 적었듯 N+1 조회 경로는 다른 순서로 잠근다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 C: SERIALIZABLE + 재시도</h3>
+<ul>
+<li>설정: SERIALIZABLE, 표 구조 0001</li>
+<li>파일: <code>lab/s05_db_transactions/layered/retrying.py</code>(응용 계층), <code>layered/main.py</code>(조립)</li>
+<li>트랜잭션을 SERIALIZABLE로 시작한다. 충돌하면 PostgreSQL이 한쪽을 직렬화 실패(SQLSTATE 40001)로 끝낸다. 실패한 작업은 응용 계층이 처음부터 다시 한다.</li>
+<li>다시 하는 대상: 직렬화 실패(40001)와 교착 상태(40P01) 두 가지다. 처음 시도를 포함해 최대 20번 시도한다. 즉 다시 하는 것은 최대 19번이다. 20번째 시도도 실패하면 503과 <code>Retry-After: 1</code>로 답한다. 업무 오류(409)는 다시 하지 않는다.</li>
+<li>이 방식이 막으려면 규칙에 관여하는 읽기와 쓰기가 모두 같은 SERIALIZABLE 트랜잭션 안에 있어야 한다.</li>
+</ul>
+<pre><code class="language-python">def _run(self, work):
+    for attempt in range(1, self.max_attempts + 1):   # max_attempts = 20: 처음 1번 + 다시 19번
+        try:
+            return work()                 # 트랜잭션 하나(작업 하나) 전체
+        except self.retryable:            # 조립하는 곳이 40001, 40P01 예외 목록을 넣어 준다
+            ...                           # 조금 기다렸다가 처음부터 다시. 마지막 시도면 RetryExhausted(503)
+</code></pre>
+<ul>
+<li>문장 하나만 다시 보내지 않고 작업 전체를 다시 하는 이유: 앞에서 읽은 값(대여 수)이 이미 틀렸을 수 있기 때문이다.</li>
+<li>다시 해도 되는 예외의 목록은 DB 드라이버마다 다르다. 그래서 목록은 인프라(<code>pg_repo.py</code>의 <code>RETRYABLE_ERRORS</code>)에 두고 조립하는 곳(<code>main.py</code>)이 넣어 준다. <code>retrying.py</code>는 psycopg를 모른다.</li>
+<li>시험한 것: 교착 상태 예외를 다시 하는 경로, 시도 횟수에 처음 시도가 들어가는지, 다 써서 503이 나는 경로를 가짜 저장소로 시험했다(<code>test_edge_cases.RetryPathTest</code>). 실제 DB에서 교착 상태를 일으키거나 503이 나는 상황은 만들지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 D: DB 제약조건(검사 제약조건 + 트리거)</h3>
+<ul>
+<li>설정: DB 기본 격리 수준, 대여 수를 읽기 전에 <code>FOR UPDATE</code> 없음, 표 구조 0002</li>
+<li>파일: <code>lab/s05_db_transactions/migrations/versions/0002_counters_and_checks.py</code></li>
+<li>책과 회원에 "반납되지 않은 대여 수" 열을 두고, 대여 기록이 바뀔 때 트리거가 그 수를 고친다. 검사 제약조건이 그 수의 범위를 지킨다.</li>
+</ul>
+<pre><code class="language-sql">ALTER TABLE books   ADD CONSTRAINT books_rented_within_copies  CHECK (rented BETWEEN 0 AND copies);
+ALTER TABLE members ADD CONSTRAINT members_active_within_limit CHECK (active BETWEEN 0 AND 3);
+-- rentals 에 행이 들어오면 트리거가 books.rented 와 members.active 를 1씩 늘린다
+</code></pre>
+<ul>
+<li>막는 원리: 같은 책의 대여가 동시에 오면, 트리거의 <code>UPDATE books</code>가 같은 책 행을 고친다. <code>UPDATE</code>는 그 행을 잠그므로 뒤에 온 쪽은 기다린다. 기다린 쪽은 앞 트랜잭션이 늘린 값으로 다시 계산하고, 검사 제약조건에 걸려 실패한다. "잠금 없음"이라고 부르지만 실제로는 트리거의 <code>UPDATE</code>가 거는 행 잠금으로 막는 방식이다. PostgreSQL 문서는 READ COMMITTED에서 두 번째로 같은 행을 고치려는 문장이 앞의 결과가 반영된 행을 대상으로 조건을 다시 확인한다고 설명한다(13.2.1절). (근거: 문서)</li>
+<li>검사 제약조건에 걸리면 저장소가 도메인 오류(남은 권수 없음, 대여 한도 초과)로 바꾼다. 그래서 API 응답은 다른 방식과 같은 409다.</li>
+<li>왜 대여 수를 세는 열과 트리거가 필요한가: PostgreSQL의 검사 제약조건은 지금 검사하는 행만 볼 수 있다. 공식 문서는 다른 행을 참조하는 검사 제약조건을 지원하지 않는다고 적는다(5.5.1절). 그래서 "이 책의 대여 기록 수"를 직접 검사하지 못하고, 그 수를 책 행 안의 열로 옮겨 둔 것이다. (근거: 문서)</li>
+<li>트리거가 지키는 범위: 대여 기록을 SQL로 바꾸는 경로다. 처음 만든 트리거에는 빈틈이 두 개 있었고, 교차검토에서 지적받은 뒤 DB에서 직접 재현하고 고쳤다. (근거: 직접 확인(실행))</li>
+<li>반납되지 않은 대여의 회원이나 책을 <code>UPDATE</code>로 바꾸는 경우: 처음 트리거는 반납 여부가 바뀔 때만 돌았다. 회원 2의 대여를 이미 3건을 빌린 회원 1에게 옮기자, 실제 대여는 4건인데 저장된 수는 3으로 남았고 제약조건도 통과했다. 지금은 모든 <code>UPDATE</code>에서 "옛 행의 수를 빼고 새 행의 수를 더하도록" 고쳤고, 같은 옮기기는 검사 제약조건에 걸린다(시험 <code>test_moving_rental_to_full_member_is_blocked</code>).</li>
+<li>대여 표만 <code>TRUNCATE</code>하는 경우: PostgreSQL 문서는 <code>TRUNCATE</code>가 <code>ON DELETE</code> 트리거를 부르지 않는다고 적는다. 실제로 저장된 수가 1로 남았다. 지금은 <code>TRUNCATE</code> 뒤에 수를 0으로 되돌리는 문장 트리거를 더했다(시험 <code>test_truncate_rentals_resets_counts</code>). (근거: 문서, 직접 확인(실행))</li>
+<li>여전히 막지 못하는 경로: 대여 수 열(<code>books.rented</code>, <code>members.active</code>)을 직접 <code>UPDATE</code>하는 경우와, 트리거를 끄고 쓰는 경우다. (근거: 직접 확인(소스))</li>
+</ul>
+</section>
+<section class="card">
+<h3>함께 옮긴 것: SQLite에서 PostgreSQL로</h3>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th>정한 것</th>
+<th>이유</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>드라이버</td>
+<td>psycopg 3.3.9, 연결 묶음은 psycopg_pool 3.3.3</td>
+<td>PostgreSQL용 Python 드라이버 중 널리 쓰이고, 연결 묶음을 함께 제공한다</td>
+</tr>
+<tr>
+<td>SQLAlchemy</td>
+<td>쿼리에는 쓰지 않는다. Alembic이 내부에서 쓰는 것만 설치한다</td>
+<td>앞 단계들처럼 SQL을 그대로 보이게 해서, 잠금과 쿼리 수를 눈으로 확인하려고</td>
+</tr>
+<tr>
+<td>표 구조</td>
+<td>Alembic 마이그레이션 두 개. 0001은 4단계와 같은 표, 0002는 대여 수 열과 제약조건과 트리거</td>
+<td>0001과 0002를 오가며 방식 D를 켜고 끈다. 올리기와 내리기도 시험한다</td>
+</tr>
+<tr>
+<td>예제 데이터</td>
+<td><code>seed.py</code>가 표를 비우고 4단계와 같은 예제 데이터를 넣는다(저장소의 <code>reset()</code>을 부른다)</td>
+<td>데이터는 옮기지 않기로 정했다</td>
+</tr>
+<tr>
+<td>연결</td>
+<td>트랜잭션 하나에 연결 하나. 요청을 처리하는 스레드가 빌린 연결을 <code>threading.local</code>에 둔다</td>
+<td>FastAPI는 동기 함수 경로를 여러 스레드에서 처리한다</td>
+</tr>
+<tr>
+<td>연결 묶음</td>
+<td>저장소 객체 하나가 최대 10개 연결을 쓴다. 1개로 시작해 필요할 때 늘린다. 첫 요청 때 만들고 서버를 끌 때 닫는다</td>
+<td>연결이 모두 쓰이는 중이면 최대 30초 기다리고, 그래도 없으면 503과 <code>Retry-After: 1</code>로 답한다(아래 설명)</td>
+</tr>
+<tr>
+<td>동시 등록과 고유 제약조건</td>
+<td>같은 ISBN 등록이 동시에 오면 둘 다 "아직 없다"고 읽을 수 있다. 이때 DB의 고유 제약조건이 막고, 저장소가 그 오류를 업무 오류(409)로 바꾼다</td>
+<td>처음 코드는 이 오류를 바꾸지 않아 500이 될 수 있었다. 교차검토에서 지적받아 고쳤고 시험을 더했다</td>
+</tr>
+<tr>
+<td>오류 이름 확인</td>
+<td>DB 오류를 업무 오류로 바꿀 때 제약조건 이름을 확인한다. 예: 책 삭제의 외래 키 오류는 <code>rentals_book_id_fkey</code>일 때만 "대여 중이라 지울 수 없음"으로 바꾼다</td>
+<td>나중에 다른 외래 키가 생겨도 엉뚱한 이유를 돌려주지 않게 하려고</td>
+</tr>
+</tbody>
+</table>
+<p>연결이 모두 쓰일 때 500 대신 503을 고른 이유: 연결 부족은 요청이 잘못된 것이 아니라 서버 쪽 사정이고, 잠시 뒤 같은 요청을 다시 보내면 될 수 있다. 재시도를 끝내 실패했을 때와 같은 이유다. 이 경로는 연결 1개짜리 묶음으로 시험했다(<code>test_pool_timeout_is_503_with_retry_after</code>). (근거: 직접 확인(실행))</p>
+<p>새로 만든 회원별 대여 목록(<code>GET /members/{id}/rentals</code>)은 PostgreSQL 저장소에만 있다. 메모리와 SQLite 저장소는 4단계 파일을 그대로 두었기 때문이다. 처음에는 다른 저장소로 서버를 띄우면 이 주소가 500을 돌려줬다. 지금은 501(지원하지 않음)을 문제 상세 형식으로 돌려준다(<code>test_memory_and_sqlite_answer_501</code>). (근거: 직접 확인(실행))</p>
+<p>4단계 코드와 비교해 바뀐 파일은 아래와 같다. 실험 스크립트가 파일을 바이트 단위로 비교하고(<code>filecmp</code>), 줄 수는 줄 단위로 센다(<code>difflib</code>).</p>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>계층</th>
+<th>4단계와 비교</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>domain.py</code>, <code>ports.py</code></td>
+<td>도메인</td>
+<td>바이트 단위로 같음</td>
+</tr>
+<tr>
+<td><code>services.py</code></td>
+<td>응용</td>
+<td>바이트 단위로 같음</td>
+</tr>
+<tr>
+<td><code>api.py</code></td>
+<td>표현</td>
+<td>바이트 단위로 같음</td>
+</tr>
+<tr>
+<td><code>memory_repo.py</code>, <code>sqlite_repo.py</code></td>
+<td>인프라</td>
+<td>바이트 단위로 같음</td>
+</tr>
+<tr>
+<td><code>main.py</code></td>
+<td>표현(조립)</td>
+<td>바뀜: 110줄 추가, 9줄 삭제(지금 133줄)</td>
+</tr>
+<tr>
+<td><code>pg_repo.py</code></td>
+<td>인프라</td>
+<td>새 파일, 221줄</td>
+</tr>
+<tr>
+<td><code>retrying.py</code></td>
+<td>응용</td>
+<td>새 파일, 64줄. SERIALIZABLE 방식에서만 쓴다</td>
+</tr>
+<tr>
+<td><code>reports.py</code></td>
+<td>응용</td>
+<td>새 파일, 38줄. N+1 실험용 새 기능이다</td>
+</tr>
+</tbody>
+</table>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. SQLite를 PostgreSQL로 바꿀 때 4단계의 어떤 파일을 고쳐야 할까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-①. 잠금 없음 방식에서 1권뿐인 책에 요청 100개를 동시에 보내면 몇 건이 성공할까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-②. 잠금 없음 방식에서 회원 한도 경쟁 20번 중 몇 번 깨질까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-③. 네 방식 중 가장 빠른 방식과 가장 느린 방식</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-④. 읽기와 저장 사이에 20ms를 기다리게 하면 잠금 없음 방식의 결과는 어떻게 바뀔까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 대여 1000건에 책 제목을 붙일 때 두 구현의 쿼리 수와 시간</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. 잠금 없음 실험 뒤 남은 데이터에 제약조건 마이그레이션(0002)을 올리면 어떻게 될까</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Windows 11, Python 3.14.6, PostgreSQL 17.12(Docker, 같은 컴퓨터), psycopg 3.3.9, psycopg_pool 3.3.3, Alembic 1.20.1, SQLAlchemy 2.1.8, FastAPI 0.162.2, uvicorn 0.54.0</li>
+<li>실행한 명령. PostgreSQL은 <code>api/lab</code> 폴더에서 <code>docker compose up -d</code>로 띄웠고, 나머지는 <code>api/lab/s05_db_transactions</code> 폴더에서 실행했다. 시험과 실험은 DB를 비우므로 마지막에 <code>seed.py</code>를 실행했다.</li>
+</ul>
+<pre><code>python -m alembic upgrade head
+python -W ignore -m unittest -v
+python experiment.py --out results.txt
+python experiment.py --out results_run2.txt
+python experiment.py --out results_run3.txt
+python pool_check.py --out pool_results.txt
+python seed.py
+</code></pre>
+<ul>
+<li>원본 출력: <code>lab/s05_db_transactions/results.txt</code>(1회차), <code>results_run2.txt</code>(2회차), <code>results_run3.txt</code>(3회차), <code>pool_results.txt</code>(연결 묶음 확인). 세 회차는 같은 코드로 이어서 실행했다.</li>
+<li>범위:</li>
+<li>서버 한 개, 서버의 연결 묶음 최대 10개, DB와 서버가 같은 컴퓨터다. 네트워크를 거치는 실제 운영 환경과 시간이 다르다.</li>
+<li>요청을 함께 출발시켰다고 DB 안에서 경쟁이 겹쳤다는 보장은 없다. 출발 신호는 HTTP 연결을 열기 전에 준다. 그래서 잠금 없음에서 허용 수를 넘긴 회차는 경쟁이 실제로 겹쳤다는 증거지만, 방식 B, C, D에서 넘긴 건수가 0이라는 사실만으로 각 회차에 잠금 대기나 충돌이 있었는지는 알 수 없다. 겹침을 확인하는 일은 시점을 직접 맞춘 시험 두 개가 맡는다(실험 5).</li>
+<li>경쟁 ①은 회차마다 5번, 경쟁 ②는 회차마다 20번 되풀이했다. 이 조건에서 깨지지 않았다는 것이지, 어떤 조건에서도 깨지지 않는다는 증명은 아니다. 방식 B, C, D가 막는 이유는 문서와 원리로 설명한다.</li>
+<li>방식 B의 잠금은 책 한 권이나 회원 한 명을 읽는 곳(<code>get_book</code>, <code>get_member</code>)에 모두 걸린다. 그래서 <code>GET /books/{id}</code> 같은 단순 조회도 잠근다. 목록 조회와 대여 수 세기는 잠그지 않는다. 이 비용은 따로 재지 않았다.</li>
+<li>실험 2는 방식마다 표 구조 하나로 쟀다. 서버 기본 설정(방식 B + 표 구조 0002)은 실험에서 재지 않고, 시험(<code>test_concurrency.py</code>)으로만 이 조건에서 확인했다.</li>
+</ul>
+<section class="card">
+<h3>1. 4단계 코드와 비교</h3>
+<p>위의 표와 같다. 기존 파일 8개 중 7개(도메인 2개, 응용 1개, 표현 1개, 인프라 2개, <code>__init__.py</code>)는 바이트 단위로 같았다. 바뀐 기존 파일은 조립 파일(<code>main.py</code>) 하나다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>2. 동시 대여 (HTTP)</h3>
+<p>방식마다 서버를 따로 띄우고, 실제 HTTP 요청을 스레드에서 함께 출발시켰다. "넘긴 건수"는 허용 수를 넘긴 대여 건수(① 책 2번의 대여 수 빼기 1, ② 회원 1번의 대여 수 빼기 3)이고, 응답이 아니라 DB에서 직접 셌다. 응답 코드는 201, 409, 503, 500을 모두 셌고, 세 회차 모두 503과 500은 0건이었다.</p>
+<p>기다림 0ms(실험용 기다림 없음):</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>① 넘긴 건수(측정 5번 각각)</th>
+<th>② 한도를 넘긴 반복(20번 중)</th>
+<th>① 걸린 시간 중앙값</th>
+<th>재시도(①, ②)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 잠금 없음</td>
+<td>1회차 [4, 0, 2, 1, 0]<br>2회차 [0, 0, 0, 9, 9]<br>3회차 [6, 5, 9, 6, 0]</td>
+<td>15, 16, 13</td>
+<td>250 / 503 / 616ms</td>
+<td></td>
+</tr>
+<tr>
+<td>B. 비관적 잠금</td>
+<td>세 회차 모두 [0, 0, 0, 0, 0]</td>
+<td>세 회차 모두 0</td>
+<td>316 / 661 / 786ms</td>
+<td></td>
+</tr>
+<tr>
+<td>C. SERIALIZABLE + 재시도</td>
+<td>세 회차 모두 [0, 0, 0, 0, 0]</td>
+<td>세 회차 모두 0</td>
+<td>380 / 492 / 571ms</td>
+<td>1회차 4번, 15번<br>2회차 44번, 15번<br>3회차 26번, 14번<br>포기는 모두 0번</td>
+</tr>
+<tr>
+<td>D. DB 제약조건</td>
+<td>세 회차 모두 [0, 0, 0, 0, 0]</td>
+<td>세 회차 모두 0</td>
+<td>259 / 546 / 416ms</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>기다림 20ms(숫자를 읽은 뒤 저장 전에 20ms를 기다리게 해, 다른 요청이 끼어들 틈을 넓힘):</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>① 넘긴 건수(측정 5번 각각)</th>
+<th>② 한도를 넘긴 반복(20번 중)</th>
+<th>① 걸린 시간 중앙값</th>
+<th>재시도(①, ②)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 잠금 없음</td>
+<td>1회차 [1, 8, 4, 9, 0]<br>2회차 [9, 9, 9, 9, 9]<br>3회차 [7, 9, 9, 9, 9]</td>
+<td>20, 20, 18</td>
+<td>344 / 474 / 392ms</td>
+<td></td>
+</tr>
+<tr>
+<td>B. 비관적 잠금</td>
+<td>세 회차 모두 [0, 0, 0, 0, 0]</td>
+<td>세 회차 모두 0</td>
+<td>476 / 567 / 514ms</td>
+<td></td>
+</tr>
+<tr>
+<td>C. SERIALIZABLE + 재시도</td>
+<td>세 회차 모두 [0, 0, 0, 0, 0]</td>
+<td>세 회차 모두 0</td>
+<td>425 / 621 / 607ms</td>
+<td>1회차 35번, 20번<br>2회차 35번, 21번<br>3회차 29번, 20번<br>포기는 모두 0번</td>
+</tr>
+<tr>
+<td>D. DB 제약조건</td>
+<td>세 회차 모두 [0, 0, 0, 0, 0]</td>
+<td>세 회차 모두 0</td>
+<td>398 / 527 / 591ms</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>방식 B, C, D의 응답은 세 회차 모두 경쟁 ①에서 측정마다 201이 1개, 409가 99개였고, 경쟁 ②에서 반복마다 201이 1개, 409가 1개였다.</li>
+<li>걸린 시간은 요청 100개를 함께 출발시켜 모든 응답을 받을 때까지의 시간이다. 요청마다 새 HTTP 연결을 연다. 응답 하나하나의 시간은 재지 않았다. 칸에는 1회차, 2회차, 3회차 중앙값을 차례로 적었다.</li>
+</ul>
+<p>(근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>3. 연결 묶음 크기와 잠금 없음의 결과</h3>
+<p>기다림 20ms일 때 방식 A의 ① 넘긴 건수가 9인 측정(성공 10건)이 많았다. 연결 묶음 크기(최대 10개) 때문인지 확인하려고, HTTP 없이 응용 계층을 바로 불러 연결 묶음 크기만 바꿔 3번씩 쟀다(<code>pool_check.py</code>). 성공한 대여 수는 아래와 같다.</p>
+<table>
+<thead>
+<tr>
+<th>연결 묶음 최대 크기</th>
+<th>성공한 대여 수(3번)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10</td>
+<td>3, 10, 10</td>
+</tr>
+<tr>
+<td>20</td>
+<td>4, 15, 20</td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 직접 확인(실행). 원본은 <code>pool_results.txt</code>)</p>
+</section>
+<section class="card">
+<h3>4. N+1</h3>
+<p>회원 한 명의 대여 N건에 책 제목을 붙였다. 표 구조 0001에서, HTTP 없이 응용 계층을 바로 불렀다. 쿼리 수는 저장소의 모든 SQL이 지나는 함수에서 셌다. 트랜잭션의 BEGIN과 COMMIT은 드라이버가 따로 보내서 이 수에 들어가지 않는다. 예열 1번 뒤 9번 쟀다.</p>
+<table>
+<thead>
+<tr>
+<th>N</th>
+<th>구현</th>
+<th>쿼리 수</th>
+<th>시간 중앙값(1회차 / 2회차 / 3회차)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10</td>
+<td>대여 목록을 읽고 대여마다 책을 따로 조회</td>
+<td>11</td>
+<td>7 / 8 / 6ms</td>
+</tr>
+<tr>
+<td>10</td>
+<td>조인 한 번</td>
+<td>1</td>
+<td>2 / 2 / 2ms</td>
+</tr>
+<tr>
+<td>100</td>
+<td>대여 목록을 읽고 대여마다 책을 따로 조회</td>
+<td>101</td>
+<td>66 / 69 / 41ms</td>
+</tr>
+<tr>
+<td>100</td>
+<td>조인 한 번</td>
+<td>1</td>
+<td>2 / 2 / 2ms</td>
+</tr>
+<tr>
+<td>1000</td>
+<td>대여 목록을 읽고 대여마다 책을 따로 조회</td>
+<td>1001</td>
+<td>802 / 670 / 1010ms</td>
+</tr>
+<tr>
+<td>1000</td>
+<td>조인 한 번</td>
+<td>1</td>
+<td>10 / 7 / 10ms</td>
+</tr>
+</tbody>
+</table>
+<p>2회차의 1000건 조인은 최댓값이 220ms로 튀었다. 중앙값은 7ms였다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>5. 경쟁이 실제로 겹쳤는지 확인한 시험</h3>
+<p>실험 2는 요청을 함께 출발시킬 뿐 겹침을 확인하지 않는다. 그래서 시점을 직접 맞춘 시험을 두 개 두었다(<code>test_concurrency.py</code>).</p>
+<table>
+<thead>
+<tr>
+<th>시험</th>
+<th>하는 일</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>test_no_lock_race_with_aligned_timing</code></td>
+<td>방식 A에서 두 트랜잭션이 모두 회원의 대여 수를 센 뒤에 저장하도록 장벽(barrier)으로 맞춘다. 실험용 기다림은 넣지 않는다</td>
+<td>두 트랜잭션 모두 대여 수 2를 읽었고, 회원의 대여가 4건이 됐다</td>
+</tr>
+<tr>
+<td><code>test_for_update_second_transaction_waits</code></td>
+<td>방식 B에서 첫 트랜잭션이 회원 행을 <code>FOR UPDATE</code>로 쥔 동안 두 번째 대여를 보낸다. DB의 <code>pg_stat_activity</code>에서 잠금을 기다리는 연결을 찾는다</td>
+<td>잠금을 기다리는 연결이 보였고, 첫 트랜잭션이 3건째를 저장하고 끝나자 두 번째는 대여 한도 초과(409에 해당하는 업무 오류)를 받았다</td>
+</tr>
+</tbody>
+</table>
+<p>회원 한도 경쟁 시험은 최종 대여 수가 3인지, 성공이 1건인지와 함께 나머지 1건이 대여 한도 초과였는지도 확인한다. 같은 책 경쟁 시험도 나머지 99건이 모두 "남은 권수 없음"이었는지 확인한다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>6. 규칙을 어긴 데이터가 남은 상태에서 제약조건 추가</h3>
+<p>작업 중 잠금 없음 실험을 한 뒤 바로 0002 마이그레이션(검사 제약조건 추가)을 올렸더니 실패했다. 회원 한 명의 대여가 4건 넘게 남아 있었기 때문이다. 오류는 <code>check constraint "members_active_within_limit" of relation "members" is violated by some row</code>였다. 이 실행의 원본 출력은 남기지 않았다(지금 실험 스크립트는 방식을 바꾸기 전에 데이터를 비운다). 같은 현상은 시험(<code>test_0002_fails_when_data_already_breaks_rule</code>)으로 다시 만들었다. 이 시험은 회원 1번의 대여를 4건으로 만든 뒤 0002를 올리고, 실패한 뒤 표 구조가 0001에 머물고 대여 수 열이 없는지 확인한다. (근거: 직접 확인(실행))</p>
+</section>
+<h2>결과 해석</h2>
+<section class="card">
+<h3>1. 4단계의 계층 나누기는 DB 교체에서 제 몫을 했다</h3>
+<p>SQLite를 PostgreSQL로 바꾸면서 기존 파일 중 고친 것은 조립 파일 하나였다. 4단계의 공통 API 시험 19개는 시험 묶음 클래스(<code>ContractTests</code>)의 소스가 4단계와 같은 상태로, PostgreSQL 두 구성과 메모리 구성에서 모두 통과했다(19개 × 3 = 57개). 소스가 같은지는 두 파일에서 그 클래스 부분을 꺼내 비교해 확인했다. (근거: 직접 확인(실행))</p>
+<p>다만 이것은 "4단계에서 저장소 약속을 미리 만들어 두었기 때문"이다. 4단계 문서가 짚었듯 계층에는 비용(파일과 줄 수)이 있고, 이번 단계는 그 비용을 미리 치른 대가를 받은 경우다. 그리고 이번에 새로 필요한 기능(재시도, 조회 화면)은 기존 파일을 고치지 않는 대신 새 파일을 만들어 붙였다. 그 대가로 조회 화면은 PostgreSQL 저장소에서만 되고, 다른 저장소에서는 501로 답한다. 기존 약속(<code>ports.py</code>)에 메서드를 더하는 방법도 있었고, 그랬다면 메모리 저장소와 SQLite 저장소도 함께 고쳐야 했다. (근거: 직접 확인(실행), 추측: 대안의 비용은 직접 해 보지 않았다)</p>
+</section>
+<section class="card">
+<h3>2. 이 대여 흐름은 기본 격리 수준에서 한도를 넘길 수 있다</h3>
+<p>방식 A도 트랜잭션 안에서 읽고 저장했다. 그래도 기다림 없이 세 회차 동안 경쟁 ①에서 측정마다 0–9건을 넘겼고, 경쟁 ②에서 20번 중 13–16번 한도를 넘겼다. READ COMMITTED에서 대여 수를 세는 <code>SELECT</code>는 그 문장 시작 전까지 커밋된 값을 볼 뿐이고, 저장할 때까지 그 값이 그대로라는 보장이 없기 때문이다. 시점을 맞춘 시험에서는 실험용 기다림 없이도 매번 깨졌다. (근거: 직접 확인(실행), 문서)</p>
+<p>결과는 측정마다 0에서 9까지 흔들렸다. 2회차의 ①은 다섯 번 중 세 번이 0이었다. 동시성 버그는 시험을 몇 번 돌려 통과했다고 없다고 말할 수 없다. 이 단계가 시점을 맞춘 시험을 따로 두는 이유다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>3. 세 방식이 막는 원리는 서로 다르다</h3>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>막는 원리</th>
+<th>경쟁 ②(서로 다른 책, 같은 회원)를 막는 방법</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>B. 비관적 잠금</td>
+<td>같은 행을 <code>FOR UPDATE</code>로 읽으려는 트랜잭션을 줄 세운다. 같은 잠금을 잡는 쓰기 흐름끼리만 막는다</td>
+<td>두 요청이 모두 읽는 회원 행을 잠근다. 잠글 행을 잘못 고르면 막지 못한다</td>
+</tr>
+<tr>
+<td>C. SERIALIZABLE</td>
+<td>DB가 결과가 어긋나는 조합을 찾아 한쪽을 실패시킨다</td>
+<td>서로 다른 행을 써도 DB가 읽기와 쓰기의 관계로 충돌을 찾는다. 기다림 20ms에서 경쟁 ② 20번에 재시도가 20번, 21번, 20번이었다</td>
+</tr>
+<tr>
+<td>D. DB 제약조건</td>
+<td>숫자를 한 행에 모으고, 트리거의 <code>UPDATE</code>가 거는 행 잠금으로 줄을 세운 뒤 범위를 검사한다</td>
+<td>회원의 대여 수를 회원 행에 모아서, 쓰기 왜곡을 같은 행 수정 충돌로 바꾼다</td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 직접 확인(실행), 문서. 원리 설명은 PostgreSQL 문서 13.2절과 13.3절을 따른다)</p>
+</section>
+<section class="card">
+<h3>4. 시간 차이는 이 실험으로는 판단할 수 없다</h3>
+<p>같은 구성인데 회차마다 중앙값이 크게 달랐다. 예를 들어 방식 A의 기다림 0ms는 250, 503, 616ms였고, 방식 B의 기다림 0ms는 316, 661, 786ms였다. 기다림 0ms에서 방식 B는 2회차와 3회차에 가장 느렸지만 1회차에는 방식 C가 가장 느렸다. 기다림 20ms에서는 1회차에 방식 B, 2회차와 3회차에 방식 C가 가장 느렸다. 순위가 회차마다 바뀌므로 "어느 방식이 빠르다"는 결론은 내리지 않는다. (근거: 직접 확인(실행))</p>
+<p>이번 측정은 방식 B, C, D에서 요청 100개 중 1개가 201, 99개가 409로 끝나는 상황이다. 응답 하나하나의 시간은 재지 않았다. 성공하는 요청이 많고 경쟁이 긴 상황에서는 차이가 달라질 수 있다. 예를 들어 방식 C는 재시도 횟수만큼 일을 더 하고, 방식 B는 잠금을 기다린다. 이 차이는 16단계(부하 시험)에서 다시 잰다. (근거: 추측)</p>
+</section>
+<section class="card">
+<h3>5. 연결 묶음은 동시에 열 수 있는 트랜잭션 수를 정한다</h3>
+<p>방식 A에 기다림을 넣으면 성공 수가 연결 묶음의 최대 크기(10 또는 20)를 넘지 않았고, 여러 번 그 크기와 같았다. 연결이 없으면 트랜잭션을 시작하지 못하고 기다리므로, 동시에 "세는 단계"에 들어갈 수 있는 요청이 연결 수만큼으로 제한된다는 설명은 psycopg_pool 문서(연결이 없으면 대기열에서 기다린다)와 맞는다. 다만 측정은 크기마다 3번, HTTP 없이 한 것이다. 연결 묶음을 키우면 경쟁 버그가 더 크게 드러난다는 일반화는 이 측정만으로 할 수 없다. (근거: 직접 확인(실행), 문서, 추측: 일반화)</p>
+</section>
+<section class="card">
+<h3>6. N+1에서 항목 수에 비례해 늘어난 것은 쿼리 수다</h3>
+<p>쿼리 수는 세 회차 모두 정확히 1 + N과 1이었다. 대여 목록을 한 번 읽고 대여마다 책을 따로 읽어서 1 + N번이 된다. 시간은 회차마다 흔들렸다. 대여마다 책을 따로 조회하는 구현은 N이 10, 100, 1000으로 늘 때 1회차에 7ms → 66ms → 802ms였다. 1000건에서 두 구현의 시간 중앙값 비율은 80–101배였다(반올림한 중앙값끼리 나눈 값, HTTP 없이 잼). 정확히 항목 수에 비례한다고 확인된 것은 쿼리 수이고, 시간 배율은 측정 조건에 따라 달라진다. (근거: 직접 확인(실행))</p>
+<p>이 측정은 DB가 같은 컴퓨터에 있어서 쿼리 한 번의 왕복이 짧다. 서버와 DB가 다른 컴퓨터에 있으면 쿼리 한 번마다 네트워크 왕복이 더해지므로 차이는 더 커질 것이다. (근거: 추측)</p>
+<p>N+1은 코드에서 잘 보이지 않는다. 이 예제의 구현(<code>reports.with_titles_n_plus_1</code>)은 겉보기에 자연스러운 한 줄짜리 반복문이다. 쿼리 수를 세는 곳이 있어서 드러났다. ORM에서는 지연 로딩(속성에 처음 접근할 때 쿼리를 보내는 방식)이 N+1을 일으킨다고 SQLAlchemy 문서가 설명한다. 이 예제는 ORM을 쓰지 않았다. (근거: 직접 확인(실행), 문서)</p>
+</section>
+<section class="card">
+<h3>7. 규칙을 DB에 한 번 더 적으면 생기는 비용</h3>
+<p>방식 D의 제약조건에는 "최대 3건"이 숫자로 들어 있다. 도메인의 같은 규칙과 두 곳에 적힌 셈이다. 4단계에서 해 본 "등급별 한도"로 규칙을 바꾸면 마이그레이션도 새로 써야 한다. 회원 행에 이미 등급 열이 있으므로, 검사 제약조건 안에서 등급에 따라 한도를 고르는 식(<code>CASE</code>)으로 새 열 없이 표현할 수는 있다. (근거: 직접 확인(소스), 추측: 등급별 한도 마이그레이션은 써 보지 않았다)</p>
+<p>또 지금의 0002는 제약조건을 추가할 때 기존 행을 모두 검사하므로, 이미 규칙을 어긴 데이터가 있으면 실패한다(실험 6). PostgreSQL에는 제약조건을 <code>NOT VALID</code>로 추가해 기존 행 검사를 건너뛰고 새로 들어오는 행만 검사한 뒤, 나중에 따로 검증하는 방법이 있다(<code>ALTER TABLE</code> 문서). 이 예제에서는 쓰지 않았다. 그래도 대여 수를 채우는 작업과 그동안의 잠금 비용은 따로 다뤄야 한다. 운영 중 변경 순서는 23단계에서 다룬다. (근거: 직접 확인(실행), 문서)</p>
+</section>
+<section class="card">
+<h3>8. 마지막 방어는 오류 정보가 적다</h3>
+<p>방식 D와 외래 키는 규칙 검사(도메인)를 지나친 경우에도 틀린 데이터를 막는다. 다만 DB 오류에는 업무 정보가 적다. 예를 들어 저장소가 검사 제약조건 오류를 도메인 오류로 바꿀 때, 책의 보유 권수(<code>copies</code>)나 회원의 현재 대여 수 같은 값은 채우지 못했다. 같은 ISBN 동시 등록도 늦은 쪽에는 이미 그 ISBN을 쓰는 책 번호를 알려 주지 못한다. 실패한 문장 뒤에는 트랜잭션이 취소 상태라 다시 조회할 수 없기 때문이다. 규칙 검사에서 나온 오류는 이 값을 담는다. 규칙 검사를 먼저 하고 DB는 마지막 방어로 두는 이유다. (근거: 직접 확인(소스))</p>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 잠금 없음</td>
+<td>가장 단순하다</td>
+<td>동시 요청에서 규칙이 깨진다(기다림 없이도 세 회차에서 경쟁 ② 20번 중 13–16번)</td>
+<td>동시에 같은 데이터를 바꿀 일이 없는 경우뿐</td>
+<td>직접 확인(실행)</td>
+</tr>
+<tr>
+<td>B. 비관적 잠금</td>
+<td>① 원리가 단순하다<br>② 재시도 코드가 필요 없다</td>
+<td>① 무엇을 잠글지 사람이 골라야 한다. 잘못 고르면 쓰기 왜곡을 놓친다<br>② 같은 잠금을 잡지 않는 쓰기 경로는 막지 못한다<br>③ 이 구현은 단순 조회도 잠근다<br>④ 잠금 순서가 엇갈리면 교착 상태가 생길 수 있다</td>
+<td>충돌이 잦고, 잠글 행이 분명한 경우</td>
+<td>직접 확인(실행), 문서, 추측(교착 상태는 이번에 재현하지 않았다)</td>
+</tr>
+<tr>
+<td>C. SERIALIZABLE + 재시도</td>
+<td>무엇을 잠글지 고르지 않아도 DB가 충돌을 찾는다</td>
+<td>① 응용 계층에 재시도 코드가 필요하다<br>② 충돌이 잦으면 재시도가 늘어난다(경쟁 ①에서 요청 100개짜리 측정 한 번에 기다림 0ms는 0.8–8.8번, 20ms는 5.8–7번)<br>③ 20번 시도해도 실패하면 503을 돌려준다</td>
+<td>규칙이 복잡해 잠글 행을 고르기 어렵고, 충돌이 드문 경우</td>
+<td>직접 확인(실행), 문서</td>
+</tr>
+<tr>
+<td>D. DB 제약조건</td>
+<td>① 대여 기록을 SQL로 바꾸는 경로(추가, 수정, 삭제, 표 비우기)는 DB가 마지막에 막는다<br>② 애플리케이션 코드는 그대로다</td>
+<td>① 대여 수를 세는 열과 트리거라는 숨은 동작이 생긴다. 이번에도 빈틈 두 개가 있었다<br>② 규칙이 도메인과 DB 두 곳에 적힌다<br>③ 오류에 업무 정보가 적다<br>④ 기존 행을 검사하며 추가하면, 이미 틀린 데이터가 있을 때 실패한다</td>
+<td>규칙이 단순한 숫자 범위이고 절대 깨지면 안 되는 경우. 다른 방식과 함께 마지막 방어로</td>
+<td>직접 확인(실행, 소스), 문서</td>
+</tr>
+</tbody>
+</table>
+<p>이 예제 서버의 기본 설정은 방식 B다(<code>main.py</code>의 기본값). 실행 안내대로 <code>alembic upgrade head</code>로 표 구조를 올리면 방식 D의 제약조건도 함께 걸린다. 잠금으로 막고, 그래도 지나치는 경우를 제약조건이 막는다. 이 조합은 실험 2에서 재지 않았고, 동시성 시험 두 가지(요청 100개, 회원 한도 10번)를 이 조건에서 통과한 것만 확인했다.</p>
+<h2>실제 자료는 어떻게 말하나</h2>
+<table>
+<thead>
+<tr>
+<th>자료</th>
+<th>확인한 내용</th>
+<th>이 단계의 결론과의 관계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://www.postgresql.org/docs/17/transaction-iso.html">PostgreSQL 17 문서 13.2 Transaction Isolation</a></td>
+<td>① 기본 격리 수준은 READ COMMITTED다<br>② SERIALIZABLE을 쓰는 애플리케이션은 직렬화 실패에 대비해 트랜잭션을 다시 할 준비를 해야 한다<br>③ READ COMMITTED에서 같은 행을 두 번째로 고치는 문장은 앞의 결과가 반영된 행으로 조건을 다시 확인한다<br>④ SERIALIZABLE에서는 읽기만 하는 트랜잭션이라도, 읽은 값은 그 트랜잭션이 커밋에 성공하기 전까지 믿으면 안 된다(지연 가능한 읽기 전용 트랜잭션은 예외)</td>
+<td>방식 A가 깨지는 이유, 방식 C의 재시도, 방식 D가 막는 원리, 조회에도 직렬화 실패가 날 수 있다는 점의 근거다</td>
+</tr>
+<tr>
+<td><a href="https://www.postgresql.org/docs/17/explicit-locking.html">PostgreSQL 17 문서 13.3 Explicit Locking</a></td>
+<td><code>FOR UPDATE</code>로 읽은 행은 트랜잭션이 끝날 때까지 다른 트랜잭션이 잠그거나 고치거나 지우지 못한다</td>
+<td>방식 B의 근거다</td>
+</tr>
+<tr>
+<td><a href="https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html">PostgreSQL 17 문서 13.5 Serialization Failure Handling</a></td>
+<td>직렬화 실패는 SQLSTATE 40001이다. 교착 상태(40P01)도 재시도하는 것이 좋을 수 있다고 적는다</td>
+<td><code>pg_repo.py</code>가 이 두 예외를 재시도 대상 목록으로 정하고, <code>main.py</code>가 그 목록을 넣어 준다</td>
+</tr>
+<tr>
+<td><a href="https://www.postgresql.org/docs/17/ddl-constraints.html">PostgreSQL 17 문서 5.5 Constraints</a></td>
+<td>검사 제약조건은 검사하는 행 밖의 데이터를 참조하는 것을 지원하지 않는다</td>
+<td>방식 D가 대여 수를 책과 회원 행에 옮겨 둔 이유다</td>
+</tr>
+<tr>
+<td><a href="https://www.postgresql.org/docs/17/sql-truncate.html">PostgreSQL 17 문서 TRUNCATE</a></td>
+<td><code>TRUNCATE</code>는 <code>ON DELETE</code> 트리거를 부르지 않고, <code>ON TRUNCATE</code> 트리거는 부른다</td>
+<td>방식 D에 문장 트리거를 더한 이유다</td>
+</tr>
+<tr>
+<td><a href="https://www.postgresql.org/docs/17/sql-altertable.html">PostgreSQL 17 문서 ALTER TABLE</a></td>
+<td>외래 키와 검사 제약조건은 <code>NOT VALID</code>로 추가하면 기존 행 검사를 건너뛰고, 이후의 추가와 수정에는 적용된다</td>
+<td>실험 6의 실패를 피하는 다른 방법이다(이 예제에서는 쓰지 않음)</td>
+</tr>
+<tr>
+<td><a href="https://www.psycopg.org/psycopg3/docs/advanced/pool.html">psycopg_pool 문서</a></td>
+<td>연결은 최소와 최대 개수 사이에서 관리되고, 준비된 연결이 없으면 호출한 쪽은 대기열에서 기다린다. 끝내 얻지 못하면 <code>PoolTimeout</code>이 난다</td>
+<td>연결 묶음 크기와 503 처리의 근거다</td>
+</tr>
+<tr>
+<td><a href="https://docs.sqlalchemy.org/en/21/orm/queryguide/relationships.html">SQLAlchemy 문서: Relationship Loading Techniques</a></td>
+<td>지연 로딩은 N개 객체의 속성에 접근할 때 N+1개의 SELECT를 보내는 문제를 일으킨다</td>
+<td>ORM에서 N+1이 숨기 쉬운 이유다</td>
+</tr>
+<tr>
+<td><a href="https://docs.stripe.com/api/idempotent_requests">Stripe 문서: Idempotent requests</a></td>
+<td>같은 멱등 키의 요청이 동시에 실행 중인 다른 요청과 충돌하면 결과를 저장하지 않으며, 이런 요청은 다시 보내도 된다고 적는다</td>
+<td>동시 요청 충돌을 "다시 보내도 되는 실패"로 다루는 예다. 추측: 서버 안에서 재시도를 끝내지 못하면 클라이언트 재시도에 맡기는 역할 분담으로 보인다. 멱등 키는 10단계에서 다룬다</td>
+</tr>
+</tbody>
+</table>
+<p>문서는 2026-12-01에 <code>curl</code>로 받아 해당 문장을 찾아 확인했다.</p>
+<h2>실제 사례</h2>
+<ul>
+<li>이 단계에서는 찾지 않았다. 동시성 버그로 생긴 장애 사례는 16단계(부하 시험과 장애 실험)에서 함께 찾는다.</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>1부 확인 목록 중 이 단계와 관련된 항목은 아래와 같다. 이 단계의 시험(<code>test_concurrency.py</code>)과 실험 2가 해당 항목의 예시 풀이다. 직접 해 본 결과는 학습하는 사람이 적는다.</p>
+<ul>
+<li>[ ] 동시성 규칙 두 가지를 각각 시험으로 확인할 수 있다. ① 같은 책 한 권에 대여 요청 100개를 동시에 보내도 한 명만 빌린다. ② 이미 두 권을 빌린 회원이 서로 다른 책 두 권을 동시에 빌려도 세 권을 넘지 않는다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>낙관적 잠금(버전 번호를 두고 저장할 때 바뀌었는지 확인하는 방식)은 구현하지 않았다. HTTP에서는 <code>ETag</code>와 <code>If-Match</code>로 같은 생각을 표현하므로 9단계(HTTP 캐시)에서 함께 다룬다.</li>
+<li>방식 B의 교착 상태는 재현하지 않았다. 대여 흐름은 늘 책 → 회원 순서로 잠근다. 그런데 N+1 조회(<code>with_titles_n_plus_1</code>)는 <code>get_book</code>을 부르므로 방식 B에서 책 행들을 대여 번호 순서로 잠근다. 두 회원의 대여가 각각 책 1 → 4, 책 4 → 1 순서라면 두 조회가 서로를 기다리는 교착 상태가 날 수 있다. 방식 B에는 교착 상태 재시도가 없으므로 이때는 500이 된다. (근거: 직접 확인(소스), 문서. 실제로 일으키지는 않았다)</li>
+<li>서버 프로세스를 여러 개(uvicorn <code>--workers</code>) 띄운 상태에서 실험하지 않았다. 서로 다른 연결끼리도 막힌다는 것은 저장소 객체 두 개와 잠금 대기 시험으로 확인했다.</li>
+<li>성공하는 요청이 많은 상황에서 네 방식의 처리량 차이는 재지 않았다. 16단계에서 잰다.</li>
+<li>SERIALIZABLE 방식에서 재시도는 쓰는 작업 다섯 가지(책 등록, 수정, 삭제, 대여, 반납)에만 걸었다. PostgreSQL 문서(13.2절)에 따르면 SERIALIZABLE에서는 읽기만 하는 트랜잭션도 커밋 전까지 결과를 믿을 수 없으므로 조회도 실패할 수 있다. 이 예제의 조회에서 그런 실패가 얼마나 자주 나는지는 재지 않았다.</li>
+<li>실제 DB에서 교착 상태로 재시도하는 경우와 재시도를 다 써서 503이 나는 경우는 만들지 않았다. 두 경로는 가짜 저장소로만 시험했다.</li>
+<li>연결 묶음은 첫 요청 때 만들고 서버를 끌 때 닫는다. 서버가 시작할 때 DB에 접속할 수 있는지 미리 확인하지는 않는다. DB가 꺼져 있으면 첫 요청이 연결을 기다리다 503을 받는다(접속할 수 없는 주소와 기다림 1초로 실행해 확인).</li>
+<li>FastAPI의 시험 도구(<code>TestClient</code>)가 httpx 관련 경고를 낸다. 2단계부터 있던 경고이고, 시험은 <code>-W ignore</code>로 숨겨서 돌린다.</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>Q6: 이 예제의 대여 흐름("센다 → 판단한다 → 저장한다")은 트랜잭션 안에서 돌아도, PostgreSQL 기본 격리 수준(READ COMMITTED)에서는 한도를 넘길 수 있다. 센 값이 저장할 때까지 그대로라는 보장이 없기 때문이다. 잠금 없음 방식은 실험용 기다림 없이도 세 회차 동안 회원 한도 경쟁 20번 중 13–16번 한도를 넘겼고, 시점을 맞춘 시험에서는 매번 넘겼다. 비관적 잠금, SERIALIZABLE + 재시도, DB 제약조건은 이 조건의 실험에서 한 번도 넘기지 않았지만 막는 원리, 막는 범위, 치르는 비용이 다르다. 이 예제는 비관적 잠금으로 막고, DB 제약조건을 마지막 방어로 함께 둔다.</p>
+<p>Q7: 대여 목록을 한 번 읽고 각 대여의 책을 따로 읽으면 쿼리를 1 + N번 보낸다. 대여 1000건에서 1001번을 보냈고, HTTP 없이 잰 시간 중앙값은 조인 한 번보다 80–101배 컸다(같은 컴퓨터의 DB, 세 회차 기준). 항목 수에 정확히 비례한 것은 쿼리 수다. 목록을 만들 때는 쿼리 수를 세어 보고, 조인이나 한 번에 불러오기로 쿼리 수를 항목 수와 무관하게 만든다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://www.postgresql.org/docs/17/mvcc.html">PostgreSQL 17 문서 13장 Concurrency Control</a>: 격리 수준(13.2절), 명시적 잠금(13.3절), 직렬화 실패 처리(13.5절)</li>
+<li><a href="https://www.postgresql.org/docs/17/ddl-constraints.html">PostgreSQL 17 문서 5.5 Constraints</a>, <a href="https://www.postgresql.org/docs/17/sql-truncate.html">TRUNCATE</a>, <a href="https://www.postgresql.org/docs/17/sql-altertable.html">ALTER TABLE</a></li>
+<li><a href="https://www.psycopg.org/psycopg3/docs/">psycopg 3 문서</a>, <a href="https://www.psycopg.org/psycopg3/docs/advanced/pool.html">psycopg_pool 문서</a></li>
+<li><a href="https://alembic.sqlalchemy.org/">Alembic 문서</a></li>
+<li><a href="https://docs.sqlalchemy.org/en/21/orm/queryguide/relationships.html">SQLAlchemy 문서: Relationship Loading Techniques</a></li>
+<li><a href="../db/03-transaction-and-concurrency.html">DB 3단계 트랜잭션</a>: 격리 수준과 이상 현상을 DB 쪽에서 실험한 문서</li>
+<li><a href="04-layers.html">4단계 코드 계층 나누기</a>: 이 단계가 바탕으로 삼은 구조</li>
+</ul>
+</main>
+</body>
+</html>

@@ -1,0 +1,33 @@
+# API 학습용 PostgreSQL (5단계부터 사용)
+#
+# DB 폴더(db/lab)의 실험 환경과 섞이지 않게 프로젝트 이름, 포트, 볼륨을 따로 쓴다.
+# - 프로젝트 이름: api-lab  (DB 폴더는 lab)
+# - 호스트 포트: 5433       (DB 폴더는 5432)
+#
+# 명령은 api/lab 폴더에서 실행한다.
+#   시작:   docker compose up -d
+#   접속:   docker compose exec postgres psql -U api -d library
+#   종료:   docker compose down      (데이터 유지)
+#   초기화: docker compose down -v   (데이터까지 삭제)
+
+name: api-lab
+
+services:
+  postgres:
+    image: postgres:17.12   # DB 폴더와 같은 버전으로 고정
+    environment:
+      POSTGRES_USER: api
+      POSTGRES_PASSWORD: api
+      POSTGRES_DB: library
+    ports:
+      - "5433:5432"
+    volumes:
+      - apipgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U api -d library"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  apipgdata:

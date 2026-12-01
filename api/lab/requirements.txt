@@ -4,3 +4,8 @@ uvicorn==0.54.0
 h11==0.16.0
 pydantic==2.13.4
 httpx==0.28.1
+psycopg[binary]==3.3.9
+psycopg-binary==3.3.9
+psycopg-pool==3.3.3
+alembic==1.20.1
+sqlalchemy==2.1.8
