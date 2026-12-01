@@ -73,7 +73,10 @@ class UrlGuard(unittest.TestCase):
         long_name = "b" * 64
         with self.assertRaises(SystemExit):
             guard_urls(f"postgresql://a@h/{long_name}", f"postgresql://a@h/{long_name[:63]}")
-        with self.assertRaises(SystemExit):  # 자동으로 _test 를 붙인 결과가 63바이트를 넘어도 멈춘다
+        # 자동으로 _test 를 붙인 결과가 63바이트를 넘어도 멈춘다. 셸에 BOOKS_TEST_DATABASE_URL 이 있으면 자동으로 붙이지 않으므로
+        # 그 변수를 잠시 지우고 본다(그 변수를 준 채 시험을 돌리면 이 시험이 실패했다)
+        env = {k: v for k, v in os.environ.items() if k != "BOOKS_TEST_DATABASE_URL"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), self.assertRaises(SystemExit):
             pg_support._test_url("postgresql://a@h/" + "c" * 60)
 
     def test_routing_environment_variables_stop(self):
