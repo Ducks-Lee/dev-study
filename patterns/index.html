@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>디자인 패턴 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+
+<h1>디자인 패턴 학습</h1>
+<p>실무 코드를 설계할 때 패턴을 쓸지 말지 판단하고, 그 이유를 설명할 수 있게 되는 것이 목표다.</p>
+<blockquote>
+<p>패턴 이름과 구조도를 외우는 것이 목표가 아니다. "이 상황에서 이 패턴을 쓰면 무엇을 얻고 무엇을 포기하는가"를 말할 수 있어야 한다.</p>
+</blockquote>
+<h2>학습 방법</h2>
+<p>패턴 하나를 아래 다섯 단계로 공부한다.</p>
+<ol>
+<li>패턴 없이 일부러 단순하게 짠 코드를 만든다.</li>
+<li>요구사항을 하나 추가해 보고, 어디가 불편해지는지 적는다.</li>
+<li>패턴을 적용해 다시 짠다.</li>
+<li>얻은 것과 포기한 것을 적는다. 클래스와 파일이 늘어나는 것도 비용이다.</li>
+<li>이 패턴을 쓰면 오히려 손해인 상황을 적는다.</li>
+</ol>
+<p>모든 패턴을 마치면 나만의 패턴 선택 가이드를 쓴다.</p>
+<h2>정리하는 형식</h2>
+<p>새 주제를 시작할 때 <a href="_template.md">정리 틀</a>을 복사해서 <code>번호-주제.md</code>로 만든다.</p>
+<p>결론마다 근거의 종류를 붙인다. 직접 코드를 짜서 확인한 것인지, 책이나 공식 문서에 있는 것인지, 가정한 상황인지 구분한다.</p>
+<h2>Python으로 공부할 때 주의할 점</h2>
+<p>패턴 자료는 대부분 Java 기준이다. Python에서는 모양이 달라지는 패턴이 많다.</p>
+<ul>
+<li>Python은 함수를 값처럼 넘길 수 있다. 그래서 전략 패턴이나 커맨드 패턴은 클래스 없이 함수 하나로 끝나기도 한다.</li>
+<li>Python에는 <code>interface</code> 문법이 없다. 대신 추상 클래스(<code>abc.ABC</code>)나 <code>typing.Protocol</code>로 약속을 적는다.</li>
+<li>모듈은 한 번만 불러온다. 그래서 싱글턴 패턴 대신 모듈 변수를 쓰는 경우가 많다.</li>
+</ul>
+<p>그래서 패턴마다 "클래스로 짠 모양"과 "Python답게 짠 모양"을 둘 다 써 보고 비교한다.</p>
+<h2>진행 상황</h2>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>주제</th>
+<th>해결하는 고민</th>
+<th>상태</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><a href="00-preparation.html">준비: 인터페이스와 조합</a></td>
+<td>패턴을 이해하는 데 필요한 기초</td>
+<td>학습 자료 준비됨</td>
+</tr>
+<tr>
+<td>1</td>
+<td>전략 (Strategy)</td>
+<td>방식이 여러 개라서 <code>if</code> 문이 늘어난다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>2</td>
+<td>템플릿 메서드 (Template Method)</td>
+<td>큰 흐름은 같고 일부 단계만 다르다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>3</td>
+<td>옵저버 (Observer)</td>
+<td>변화를 여러 곳에 알려야 한다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>4</td>
+<td>팩토리 메서드 (Factory Method)</td>
+<td>큰 흐름은 같은데, 그 안에서 만들 객체의 종류는 하위 클래스마다 다르다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>5</td>
+<td>데코레이터 (Decorator)</td>
+<td>기존 기능에 기능을 겹겹이 덧붙이고 싶다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>6</td>
+<td>어댑터 (Adapter)</td>
+<td>모양이 맞지 않는 외부 코드를 끼워 써야 한다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>7</td>
+<td>커맨드 (Command)</td>
+<td>요청을 저장하거나 취소(되돌리기)하고 싶다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>8</td>
+<td>상태 (State)</td>
+<td>상태에 따라 같은 동작이 다르게 움직인다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>9</td>
+<td>싱글턴 (Singleton)</td>
+<td>객체가 하나만 있어야 한다. 왜 자주 피하는지까지 본다</td>
+<td>시작 전</td>
+</tr>
+<tr>
+<td>마지막</td>
+<td>나만의 패턴 선택 가이드</td>
+<td></td>
+<td>시작 전</td>
+</tr>
+</tbody>
+</table>
+<p>이 아홉 개는 자주 쓰이고 이해하기 쉬운 순서로 골랐다. 남은 패턴은 이 아홉 개를 마친 뒤 필요할 때 추가한다.</p>
+<h2>폴더 구조</h2>
+<table>
+<thead>
+<tr>
+<th>위치</th>
+<th>내용</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>번호-주제.md</code></td>
+<td>주제별 정리 문서 (원본)</td>
+</tr>
+<tr>
+<td><code>번호-주제.html</code></td>
+<td>읽기용 HTML (변환 결과)</td>
+</tr>
+<tr>
+<td><code>_template.md</code></td>
+<td>주제 정리 틀</td>
+</tr>
+<tr>
+<td><code>code/p번호_주제/</code></td>
+<td>주제별 예제 코드와 테스트</td>
+</tr>
+<tr>
+<td><code>tools/build_html.py</code></td>
+<td>md를 HTML로 바꾸는 도구</td>
+</tr>
+</tbody>
+</table>
+<h2>예제 코드 실행 방법</h2>
+<p>예제 코드는 Python 3.14.6에서 확인했다. 따로 설치할 패키지는 없다. 테스트는 Python에 기본으로 들어 있는 <code>unittest</code>로 쓴다.</p>
+<p>명령은 해당 주제의 코드 폴더(예: <code>code/p00_preparation</code>)에서 실행한다. 다른 폴더에서 실행하면 테스트를 찾지 못해 0개가 실행된다.</p>
+<table>
+<thead>
+<tr>
+<th>하려는 일</th>
+<th>명령</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>예제 하나 실행</td>
+<td><code>python step1_if_chain.py</code></td>
+</tr>
+<tr>
+<td>테스트 전체 실행</td>
+<td><code>python -m unittest -v</code></td>
+</tr>
+</tbody>
+</table>
+<p>Windows 터미널에서 한글이 깨지면 먼저 <code>$env:PYTHONIOENCODING="utf-8"</code>을 실행한다.</p>
+<h2>문서를 고치고 HTML로 보는 방법</h2>
+<p>원본은 md 파일이다. 읽을 때는 같은 이름의 HTML 파일을 브라우저로 연다.</p>
+<p>md를 고친 뒤에는 <code>patterns</code> 폴더에서 아래 명령으로 HTML을 다시 만든다.</p>
+<pre><code>python tools/build_html.py
+</code></pre>
+<ul>
+<li>처음 한 번은 <code>python -m pip install --user markdown</code>으로 변환 패키지를 설치한다. 가상환경 안이라면 <code>--user</code> 없이 설치한다. 최신 <code>markdown</code> 패키지는 Python 3.11 이상이 필요하다.</li>
+<li><code>README.md</code>는 <code>index.html</code>이 된다.</li>
+<li>이름이 <code>_</code>로 시작하는 파일(틀)은 변환하지 않는다.</li>
+</ul>
+</main>
+</body>
+</html>
