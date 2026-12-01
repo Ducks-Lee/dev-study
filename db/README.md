@@ -40,7 +40,7 @@ DBMS를 상황에 맞게 고르고, 그 이유를 설명할 수 있게 되는 �
 | 4 | [저장 구조](04-storage-engine.md) | 정리 완료 |
 | 5 | [로그와 복구](05-logging-and-recovery.md) | 정리 완료 |
 | 6 | [데이터 모델과 특화된 접근 방식](06-data-models.md) | 정리 완료 |
-| 7 | 행 저장과 열 저장 | 시작 전 |
+| 7 | [행 저장과 열 저장](07-oltp-vs-olap.md) | 정리 완료 |
 | 8 | 복제와 고가용성 | 시작 전 |
 | 9 | 분산 | 시작 전 |
 | 10 | 운영 | 시작 전 |
@@ -57,12 +57,13 @@ DBMS를 상황에 맞게 고르고, 그 이유를 설명할 수 있게 되는 �
 | 종료 (데이터는 남김) | `docker compose down` |
 | 초기화 (데이터까지 삭제) | `docker compose down -v` |
 
-지금 환경으로는 1–4단계와 6단계, 10단계 일부를 실험할 수 있다. 나머지는 해당 단계에 도달하면 환경을 늘린다.
+지금 환경으로는 1–7단계와 10단계 일부를 실험할 수 있다. 나머지는 해당 단계에 도달하면 환경을 늘린다.
 
+- 4단계: SQLite와 RocksDB는 서버 없이 Python 패키지(`rocksdict`)로 돌렸다.
 - 5단계: WAL 보관용·백업용 볼륨과 복구용 서버(`pg-restore`, 포트 5433, 평소에는 뜨지 않음)를 추가했다. 보관 설정(`archive_mode`)은 실험 스크립트가 켰다가 끝나면 끈다.
 - 6단계: MongoDB, Redis, Neo4j 서버를 `models` 묶음(profile)으로 추가했다. 평소에는 뜨지 않는다. 시작은 `docker compose --profile models up -d mongo redis neo4j`, 종료는 `docker compose --profile models stop mongo redis neo4j`. 실험 스크립트에는 `python -m pip install --user pymongo redis neo4j`가 필요하다. 이 스크립트는 Redis의 모든 키와 Neo4j의 모든 노드를 지우므로 실습 전용 서버에서만 돌린다.
+- 7단계: 열 저장 DB(DuckDB)를 PostgreSQL과 같은 Docker 가상 머신에서 돌리려고 `olap` 컨테이너를 `olap` 묶음(profile)으로 추가했다. 두 DB는 `olapdata` 볼륨의 같은 CSV를 읽는다. PostgreSQL(`docker compose up -d`)이 먼저 떠 있어야 한다. 시작은 `docker compose --profile olap up -d --build olap`, 실행은 `docker compose exec olap python /lab/py/07_olap.py prepare load` 뒤에 다른 실험, 종료는 `docker compose --profile olap stop olap`. Git Bash에서 실행하면 컨테이너 경로가 바뀌므로 `MSYS_NO_PATHCONV=1`을 먼저 설정한다.
 - 8단계: 대기 서버(복제본)를 추가한다.
-- 4단계와 7단계의 비교: LSM-tree 엔진(예: RocksDB)이나 열 저장 엔진(예: DuckDB)을 따로 둔다.
 - 9단계: 컴퓨터 한 대 안의 컨테이너로는 실제 지역 간 지연과 장애를 재현하지 못한다. 이 부분은 공식 자료와 사례로 정리한다.
 
 ## 문서를 고치고 HTML로 보는 방법

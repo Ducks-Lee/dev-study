@@ -19,6 +19,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - pgarchive:/var/lib/postgresql/archive   # 5단계: 보관한 WAL 파일
       - pgbackup:/var/lib/postgresql/backup     # 5단계: 기본 백업과 pg_dump 파일
+      - olapdata:/olapdata:ro                   # 7단계: DuckDB와 같은 CSV 파일을 읽어 들이는 곳
 
   # 5단계: 특정 시점 복구 실험용 서버. 평소에는 뜨지 않는다.
   # 05_recovery.py 의 pitr 실험이 데이터를 준비한 뒤 "docker compose --profile restore up -d pg-restore" 로 띄운다.
@@ -66,6 +67,18 @@ services:
     volumes:
       - neo4jdata:/data
 
+  # 7단계: 열 저장 DB(DuckDB) 실험용 컨테이너. 평소에는 뜨지 않는다.
+  # PostgreSQL과 같은 Docker 가상 머신 안에서 돌려 실행 환경(CPU, 디스크)을 맞춘다.
+  # 시작: docker compose --profile olap up -d --build olap
+  # 실행: docker compose exec olap python /lab/py/07_olap.py <실험 이름>
+  # 종료: docker compose --profile olap stop olap
+  olap:
+    build: ./olap
+    profiles: ["olap"]
+    volumes:
+      - olapdata:/olapdata          # CSV, Parquet, DuckDB 파일 (git에 들어가지 않음)
+      - ./py:/lab/py:ro
+
 volumes:
   pgdata:
   pgarchive:
@@ -73,3 +86,4 @@ volumes:
   pgrestore:
   mongodata:
   neo4jdata:
+  olapdata:

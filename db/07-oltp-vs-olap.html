@@ -1,0 +1,783 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>7. 행 저장과 열 저장 — DB 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">DB 학습</a></nav>
+<h1>7. 행 저장과 열 저장</h1>
+<p>같은 데이터를 "행 단위로 모아 저장하는 DB"와 "열 단위로 모아 저장하는 DB"에 넣고, 어떤 일에서 누가 빠른지와 그 이유를 학습한다. 거래 처리용 DB와 분석용 DB를 왜 나눠 쓰는지가 여기서 나온다.</p>
+<blockquote>
+<p>실험 환경: PostgreSQL 17.12(행 저장), DuckDB 2.0.1(열 저장). DuckDB는 Python 3.12.8 컨테이너 안에서 돌렸다. 두 DB 모두 같은 Docker 가상 머신(CPU 16개가 보임, 메모리 15.8 GB) 안에서 실행된다.</p>
+<p>데이터: 주문 1,000만 행, 열 9개(CSV 1,018.0 MiB). 두 DB가 같은 CSV 파일을 읽어 들였다.</p>
+<p>실험 스크립트: <code>lab/py/07_olap.py</code>, 실험용 이미지: <code>lab/olap/Dockerfile</code></p>
+<p>주의: 실습 전용 DB를 전제로 한다. 스크립트는 PostgreSQL의 <code>s7_</code> 테이블과 <code>olapdata</code> 볼륨의 <code>s7</code> 파일을 지우고 다시 만든다. 데이터 파일은 Docker 볼륨에만 생기고 git에는 들어가지 않는다.</p>
+</blockquote>
+<h2>이 주제가 답하는 질문</h2>
+<ul>
+<li>Q13. 몇 건을 정확히 찾는 조회가 많은가, 수백만 건을 모으는 분석이 많은가?</li>
+</ul>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>1,000만 행을 모으는 집계 5개는 열 저장(DuckDB)이 같은 스레드 수에서 약 7–125배 빨랐고, 저장 크기는 약 4분의 1이었다(직접 측정, PostgreSQL에는 해당 열 인덱스가 없는 조건). 반대로 한 행 찾기와 한 행씩 쓰기는 행 저장(PostgreSQL)이 빨랐고, DuckDB 파일은 쓰는 프로세스가 하나뿐일 때만 열린다(직접 측정). 그래서 거래 처리는 행 저장 DB에, 분석은 열 저장 DB에 두는 구성을 기본으로 검토한다(공식 자료와 이번 측정을 합친 판단).</p>
+</blockquote>
+<h2>구조 설명</h2>
+<section class="card">
+<h3>1. 행 저장: 한 행을 한곳에</h3>
+<p>PostgreSQL은 한 행의 모든 열을 페이지 안에 붙여서 저장한다(4단계).</p>
+<ul>
+<li>한 행을 읽거나 쓸 때는 한곳만 보면 된다. 주문 하나를 찾아서 고치는 일에 맞다.</li>
+<li>대신 열 하나만 필요해도 그 열이 든 행 전체, 즉 페이지 전체를 읽어야 한다.</li>
+</ul>
+<p>예: 1,000만 주문의 금액 합계를 내려면, 금액 열은 전체의 일부인데도 테이블 1,119 MiB를 모두 읽는다.</p>
+</section>
+<section class="card">
+<h3>2. 열 저장: 같은 열끼리 한곳에</h3>
+<p>DuckDB는 테이블을 행 묶음(row group)으로 나누고, 묶음 안에서 열마다 따로 모아 저장한다. 이번 데이터는 행 묶음 88개로 나뉘었다.</p>
+<ul>
+<li>금액 합계에는 금액 열만 읽으면 된다. 나머지 8개 열은 건드리지 않는다.</li>
+<li>대신 한 행을 꺼내려면 9개 열에서 값을 하나씩 모아 와야 한다. 한 행을 통째로 넣을 때도 열마다 따로 써야 한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>3. 열 저장은 압축이 잘 된다</h3>
+<p>같은 열에는 같은 종류의 값이 모여 있어서 압축하기 좋다. DuckDB는 열마다 압축 방식을 고른다(실험 4).</p>
+<ul>
+<li><strong>비트 패킹</strong>: 작은 정수는 필요한 비트만큼만 쓴다. 예: 1–10만 나오는 수량은 이론상 4비트면 된다(실제 크기는 실험 4).</li>
+<li><strong>사전 압축</strong>: 같은 문자열이 반복되면 문자열을 한 번만 저장하고, 각 행에는 번호만 둔다. 예: 상태 4가지, 지역 5가지.</li>
+<li><strong>FSST</strong>: 문자열 안에서 자주 나오는 조각을 짧은 기호로 바꾼다.</li>
+</ul>
+<p>압축하면 읽을 양 자체가 줄어든다. 대신 압축을 푸는 계산이 더 든다. 이번 실험에서는 읽는 양이 줄어든 효과가 더 컸다.</p>
+</section>
+<section class="card">
+<h3>4. 행 묶음마다 최솟값과 최댓값을 적어 둔다</h3>
+<p>DuckDB는 행 묶음마다 열의 최솟값과 최댓값을 기록한다. 조건에 맞는 값이 있을 수 없는 묶음은 아예 읽지 않는다.</p>
+<p>예: 6월 주문만 집계할 때, 주문 시각이 시간 순서로 쌓여 있어서 88개 묶음 중 9개만 읽었다(실험 2의 Q3).</p>
+<p>묶음마다 값의 범위가 좁을수록 효과가 크다. 시간 순서로 쌓이는 열이 대표적이다. 값이 무작위로 흩어져 있으면 묶음마다 범위가 넓어서 거의 건너뛰지 못한다. 6단계의 BRIN 인덱스와 같은 원리다.</p>
+</section>
+<section class="card">
+<h3>5. 한 번에 값 여러 개씩 처리한다</h3>
+<p>공식 문서에 따르면 DuckDB는 값을 수천 개씩(기본 2,048개) 묶어서 한 번에 계산한다(벡터화 실행). PostgreSQL의 실행기는 한 번에 한 행씩 다음 단계로 넘긴다.</p>
+<p>묶어서 처리하면 함수 호출 같은 비용의 일부를 여러 값이 나눠 낸다. CPU가 같은 계산을 여러 값에 동시에 하는 기능도 쓰기 쉽다.</p>
+<p>이번 실험에서 이 효과만 따로 떼어 재지는 않았다. 위 설명은 공식 문서 근거다.</p>
+</section>
+<section class="card">
+<h3>6. 거래 처리용과 분석용</h3>
+<table>
+<thead>
+<tr>
+<th>구분</th>
+<th>거래 처리용(OLTP)</th>
+<th>분석용(OLAP)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>한 번에 다루는 양</td>
+<td>몇 행</td>
+<td>수백만–수십억 행</td>
+</tr>
+<tr>
+<td>주로 하는 일</td>
+<td>찾기, 넣기, 고치기</td>
+<td>합계, 평균, 그룹별 집계</td>
+</tr>
+<tr>
+<td>동시 사용자</td>
+<td>많음 (서비스 사용자)</td>
+<td>적음 (분석가, 보고서)</td>
+</tr>
+<tr>
+<td>맞는 저장 방식</td>
+<td>행 저장</td>
+<td>열 저장</td>
+</tr>
+</tbody>
+</table>
+<p>둘을 함께 처리하는 방식(HTAP)도 있다. 예를 들어 SQL Server는 행 저장 테이블에 열 저장 인덱스를 붙일 수 있고, TiDB는 같은 데이터의 열 저장 복제본(TiFlash)을 따로 둔다. 이 내용은 공식 자료 근거이고 직접 재지 않았다.</p>
+<p>흔한 구성은 거래 처리 DB의 변경을 분석용 DB로 계속 옮겨 담는 것이다. 옮기는 방법(변경 데이터 캡처, 일괄 복사)은 8단계와 10단계에서 이어진다.</p>
+</section>
+<h2>실험</h2>
+<p>측정 방법:</p>
+<ul>
+<li>시간은 olap 컨테이너 안의 Python에서 잰 클라이언트 쪽 시간이다.<ul>
+<li>PostgreSQL은 Docker 내부 네트워크로 한 번 왕복하는 시간이 들어 있다.</li>
+<li>DuckDB는 같은 프로세스 안에서 돈다.</li>
+<li>짧은 쿼리에는 두 DB의 왕복 기준선(<code>SELECT 1</code>)을 함께 적었다.</li>
+</ul>
+</li>
+<li>반복 측정은 한 번 버리고(warmup) 5번 잰 가운데 값이다. 칸에 "/"로 나눈 값이 있으면 실험을 여러 번 돌린 각 회차의 값이다. 회차 수는 실험마다 적었다.</li>
+<li>실험마다 한 번 먼저 실행하고 나서 쟀다. 그래서 데이터가 메모리(운영체제 캐시 포함)에 올라와 있었을 것으로 보지만, 캐시 상태를 직접 확인하지는 않았다(가정).</li>
+<li>두 DB의 결과가 같은지 먼저 확인했다. 집계와 열 수 실험은 결과 전체를, 한 행 찾기는 첫 키 하나의 결과를 비교했다. 비교한 것은 모두 같았다.</li>
+<li>스레드 수를 맞췄다.<ul>
+<li>1개끼리: PostgreSQL은 병렬 작업자 0개, DuckDB는 <code>threads = 1</code></li>
+<li>8개끼리: PostgreSQL은 작업자 7개와 리더 1개, DuckDB는 <code>threads = 8</code></li>
+<li>PostgreSQL 실행 계획에서 작업자 7개가 실제로 떴는지 시간을 재기 전과 잰 뒤에 확인했다(<code>Workers Launched: 7</code>).</li>
+<li>스레드 수는 "최대 몇 개까지 쓸 수 있게 했는가"를 맞춘 것이다. 쿼리의 모든 단계가 그만큼 나뉘어 돈다는 뜻은 아니다. 예를 들어 PostgreSQL의 Q4는 정렬을 작업자들이 나눠 하고, 중복을 없애고 세는 마지막 단계는 리더 하나가 한다(실행 계획에서 확인).</li>
+<li>스레드를 맞춘 것은 실험 2, 3, 5, 8이다. 적재(실험 1)는 맞추지 않았다. DuckDB는 CSV를 여러 스레드로 읽고, PostgreSQL <code>COPY</code>는 프로세스 하나로 읽는다.</li>
+</ul>
+</li>
+<li>메모리 설정은 각 DB의 기본값이다. PostgreSQL은 <code>work_mem = 4MB</code>, <code>shared_buffers = 128MB</code>이고, DuckDB는 <code>memory_limit = 12.3 GiB</code>였다. <code>work_mem</code>의 영향은 실험 2의 Q4에서 따로 쟀다. <code>shared_buffers</code>의 영향은 재지 않았다.</li>
+</ul>
+<p>데이터 확인 (적재 전 CSV 기준):</p>
+<ul>
+<li>행 1,000만 개, id 1–10,000,000</li>
+<li>주문 시각은 2026-01-01 00:00:00부터 2026-12-31 23:59:56까지 id 순서대로 늘어난다.</li>
+<li>사용자 999,949명, 상품 50,000개, 금액 0–100,000</li>
+<li>상태 비율: done 80.0%, shipping 15.0%, paid 4.0%, cancelled 1.0%</li>
+</ul>
+<section class="card">
+<h3>실험 1. 적재 시간과 저장 크기</h3>
+<p>같은 CSV를 두 DB에 3번씩 적재했다.</p>
+<table>
+<thead>
+<tr>
+<th>단계</th>
+<th>3회 (초)</th>
+<th>가운데 값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PostgreSQL <code>COPY</code></td>
+<td>27.4 / 24.9 / 17.6</td>
+<td>24.9 s</td>
+</tr>
+<tr>
+<td>PostgreSQL 기본 키 만들기</td>
+<td>12.1 / 22.3 / 13.4</td>
+<td>13.4 s</td>
+</tr>
+<tr>
+<td>PostgreSQL <code>VACUUM ANALYZE</code></td>
+<td>1.0 / 1.0 / 0.9</td>
+<td>1.0 s</td>
+</tr>
+<tr>
+<td>DuckDB 적재 + <code>CHECKPOINT</code></td>
+<td>7.8 / 4.9 / 18.4</td>
+<td>7.8 s</td>
+</tr>
+<tr>
+<td>DuckDB 기본 키 만들기</td>
+<td>3.6 / 1.4 / 0.7</td>
+<td>1.4 s</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>저장 형태</th>
+<th>크기</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CSV 원본</td>
+<td>1,018.0 MiB</td>
+</tr>
+<tr>
+<td>PostgreSQL 테이블</td>
+<td>1,119.1 MiB</td>
+</tr>
+<tr>
+<td>PostgreSQL 기본 키 인덱스</td>
+<td>214.2 MiB</td>
+</tr>
+<tr>
+<td>PostgreSQL 합계</td>
+<td>1,333.7 MiB</td>
+</tr>
+<tr>
+<td>DuckDB 파일 (기본 키 포함)</td>
+<td>343.5 MiB (같은 스크립트로 다시 적재했을 때 341.5 MiB)</td>
+</tr>
+<tr>
+<td>Parquet 파일 (실험 8)</td>
+<td>531.4 MiB</td>
+</tr>
+</tbody>
+</table>
+<p>알게 된 것:</p>
+<ul>
+<li>DuckDB 파일은 PostgreSQL 합계의 약 3.9분의 1이었다. CSV 원본보다도 작다.</li>
+<li>PostgreSQL 테이블은 CSV보다 컸다. 행마다 붙는 머리 정보 때문이다(실험 4에서 계산).</li>
+<li>적재 시간은 가운데 값으로 DuckDB가 약 3배 빨랐다. 다만 위에서 말했듯 두 DB가 쓴 스레드 수가 다르다. 다만 회차마다 크게 흔들렸다. DuckDB 3회차(18.4 s)는 PostgreSQL 3회차(17.6 s)보다 느렸다. 흔들린 원인은 확인하지 못했다.</li>
+<li>두 DB가 적재를 마친 시점의 상태는 같지 않다. DuckDB는 <code>CHECKPOINT</code>로 데이터 파일까지 썼다. PostgreSQL은 커밋 때 WAL만 디스크에 쓰고, 데이터 페이지는 나중에 쓴다(5단계).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 집계 쿼리</h3>
+<table>
+<thead>
+<tr>
+<th>쿼리</th>
+<th>내용</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>전체 금액 합계</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>지역·상태별 건수와 금액 합계 (그룹 20개)</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>6월 주문의 지역별 금액 합계</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>주문한 사용자 수 (중복 제거)</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>많이 팔린 상품 10개 (상품 5만 개를 그룹으로)</td>
+</tr>
+</tbody>
+</table>
+<p>같은 실험을 두 번 돌렸다. 칸마다 1차 / 2차의 가운데 값(5번 잰 값의 가운데)을 적었다.</p>
+<p><strong>스레드 1개끼리</strong></p>
+<table>
+<thead>
+<tr>
+<th>쿼리</th>
+<th>PostgreSQL</th>
+<th>DuckDB</th>
+<th>DuckDB가 빠른 정도</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>468 / 475 ms</td>
+<td>6.8 / 6.3 ms</td>
+<td>약 69 / 75배</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>1,378 / 1,435 ms</td>
+<td>139.1 / 135.5 ms</td>
+<td>약 10 / 11배</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>530 / 532 ms</td>
+<td>4.4 / 4.3 ms</td>
+<td>약 121 / 125배</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>2,391 / 2,430 ms</td>
+<td>360.8 / 329.6 ms</td>
+<td>약 6.6 / 7.4배</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>1,377 / 1,403 ms</td>
+<td>120.5 / 119.0 ms</td>
+<td>약 11 / 12배</td>
+</tr>
+</tbody>
+</table>
+<p><strong>스레드 8개끼리</strong></p>
+<table>
+<thead>
+<tr>
+<th>쿼리</th>
+<th>PostgreSQL</th>
+<th>DuckDB</th>
+<th>DuckDB가 빠른 정도</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Q1</td>
+<td>114 / 113 ms</td>
+<td>1.9 / 2.1 ms</td>
+<td>약 61 / 55배</td>
+</tr>
+<tr>
+<td>Q2</td>
+<td>337 / 342 ms</td>
+<td>25.9 / 25.5 ms</td>
+<td>약 13 / 13배</td>
+</tr>
+<tr>
+<td>Q3</td>
+<td>138 / 136 ms</td>
+<td>2.5 / 2.5 ms</td>
+<td>약 56 / 55배</td>
+</tr>
+<tr>
+<td>Q4</td>
+<td>1,533 / 1,535 ms</td>
+<td>70.9 / 80.6 ms</td>
+<td>약 22 / 19배</td>
+</tr>
+<tr>
+<td>Q5</td>
+<td>579 / 648 ms</td>
+<td>58.7 / 68.2 ms</td>
+<td>약 10 / 9.5배</td>
+</tr>
+</tbody>
+</table>
+<p>한 번의 5회 측정 안에서 가장 크게 흔들린 것은 DuckDB 스레드 8개 Q4였다(2차: 66–116 ms).</p>
+<p>DuckDB가 실제로 읽은 행 묶음 수를 <code>EXPLAIN ANALYZE</code>(실제 실행)로 확인했다. Q3만 88개 중 9개를 읽었고, 나머지 쿼리는 88개를 모두 읽었다. 1,000만 행을 기본 행 묶음 크기(122,880행)로 나누면 82개인데 88개였다. 여러 스레드로 적재했기 때문으로 보이지만 확인하지 않았다.</p>
+<p>알게 된 것:</p>
+<ul>
+<li><strong>차이가 가장 큰 곳은 단순한 합계(Q1)와 범위 조건(Q3)이었다.</strong><ul>
+<li>Q1: PostgreSQL은 테이블 전체를 읽고, DuckDB는 압축된 금액 열(약 22 MiB)만 읽었다.</li>
+<li>Q3: DuckDB는 최솟값·최댓값 정보로 88개 행 묶음 중 9개만 읽었다(실행 계획에서 확인). PostgreSQL에는 <code>created_at</code> 인덱스가 없어서 전체를 읽었다. PostgreSQL에 BRIN 인덱스를 만들면 차이가 줄 것으로 보지만 재지 않았다("직접 해 볼 것" 1번).</li>
+</ul>
+</li>
+<li><strong>차이가 작은 곳은 그룹을 만들거나 중복을 없애는 쿼리(Q2, Q4, Q5)였다.</strong> 이런 쿼리는 읽은 뒤의 계산(해시표, 정렬)에 시간이 많이 든다. 이 계산은 저장 방식과 관계없이 해야 한다.</li>
+<li>스레드를 8개로 늘리면 Q1에서 PostgreSQL은 약 4.1–4.2배, DuckDB는 약 3.0–3.6배 빨라졌다. 두 DB 모두 8배까지는 늘지 않았다.</li>
+</ul>
+<p><strong>Q4의 메모리 조건을 맞춰 보기</strong></p>
+<p>PostgreSQL Q4는 기본 <code>work_mem</code>(4 MB)으로는 정렬을 메모리에서 끝내지 못하고 디스크를 썼다(실행 계획: <code>external merge Disk: 117528kB</code>). DuckDB는 메모리를 12.3 GiB까지 쓸 수 있어서 조건이 공정하지 않다. 그래서 <code>work_mem</code>을 1 GB로 올려, 같은 실행 안에서 DuckDB와 함께 다시 쟀다(<code>q4mem</code> 실험). 아래 값은 이 실험의 가운데 값이고, 괄호 안은 같은 조건을 따로 한 번 더 잰 값이다.</p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>정렬 방식</th>
+<th>가운데 값 (5회)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DuckDB 스레드 1개</td>
+<td>-</td>
+<td>320.0 ms</td>
+</tr>
+<tr>
+<td>PostgreSQL 스레드 1개, <code>work_mem</code> 4 MB</td>
+<td>디스크 정렬 (약 115 MiB)</td>
+<td>2,450 ms (2,418 ms)</td>
+</tr>
+<tr>
+<td>PostgreSQL 스레드 1개, <code>work_mem</code> 1 GB</td>
+<td>메모리 정렬 (약 384 MiB)</td>
+<td>1,637 ms (1,623 ms)</td>
+</tr>
+<tr>
+<td>DuckDB 스레드 8개</td>
+<td>-</td>
+<td>54.5 ms</td>
+</tr>
+<tr>
+<td>PostgreSQL 스레드 8개, <code>work_mem</code> 4 MB</td>
+<td>디스크 정렬</td>
+<td>1,337 ms (1,312 ms)</td>
+</tr>
+<tr>
+<td>PostgreSQL 스레드 8개, <code>work_mem</code> 1 GB</td>
+<td>메모리 정렬</td>
+<td>1,430 ms (1,287 ms)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>메모리를 늘리자 스레드 1개에서 약 33% 빨라졌다. 그래도 같은 실행의 DuckDB(320.0 ms)보다 약 5.1배 느렸다.</li>
+<li>스레드 8개에서는 메모리를 늘려도 빨라지지 않았다. 두 번의 측정에서 더 느리거나(1,430 ms) 거의 같았다(1,287 ms). 이유는 확인하지 못했다.</li>
+<li>같은 설정(스레드 8개, <code>work_mem</code> 4 MB)인데도 위 본 측정(1,533 / 1,535 ms)과 이 보충 측정(1,337 / 1,312 ms)은 두 번 모두 약 200 ms 차이가 났다. 원인은 확인하지 못했다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3. 읽는 열의 수를 늘리면</h3>
+<p><code>SELECT sum(열1), sum(열2), ... FROM s7_orders</code>에서 열 수만 바꿨다. 스레드는 1개끼리다. 이 실험은 한 번만 돌렸다(5번 잰 가운데 값).</p>
+<table>
+<thead>
+<tr>
+<th>읽는 열</th>
+<th>PostgreSQL</th>
+<th>DuckDB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1개 (amount)</td>
+<td>462 ms</td>
+<td>6.1 ms</td>
+</tr>
+<tr>
+<td>2개 (+ quantity)</td>
+<td>505 ms</td>
+<td>9.3 ms</td>
+</tr>
+<tr>
+<td>3개 (+ user_id)</td>
+<td>540 ms</td>
+<td>16.2 ms</td>
+</tr>
+<tr>
+<td>5개 (+ product_id, id)</td>
+<td>605 ms</td>
+<td>22.9 ms</td>
+</tr>
+<tr>
+<td>7개 (+ status 길이, note 길이)</td>
+<td>1,286 ms</td>
+<td>232.1 ms</td>
+</tr>
+</tbody>
+</table>
+<p>알게 된 것:</p>
+<ul>
+<li>정수 열을 1개에서 5개로 늘리자 PostgreSQL은 약 1.3배, DuckDB는 약 3.8배 늘었다.</li>
+<li>PostgreSQL은 열 하나만 읽어도 행 전체를 읽기 때문에, 열이 늘어도 크게 변하지 않는다. 늘어난 시간은 행에서 값을 꺼내 계산하는 비용으로 보인다.</li>
+<li>DuckDB는 읽는 열의 수에 거의 비례해서 늘었다. 열 저장의 장점은 "필요한 열만 읽을 때"에만 생긴다.</li>
+<li>문자열 열 두 개를 더하자 두 DB 모두 크게 늘었다. DuckDB는 23 ms에서 232 ms로 약 10배였다. 압축된 문자열을 풀어서 길이를 재는 비용으로 보인다. 다만 status와 note를 한 번에 더해서 어느 열의 비용인지는 나누지 못했다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 열별 압축</h3>
+<p>DuckDB가 열마다 고른 압축 방식(<code>pragma_storage_info</code>)과 차지한 블록 수, PostgreSQL의 값 크기(<code>pg_column_size</code> 평균)를 비교했다.</p>
+<table>
+<thead>
+<tr>
+<th>열</th>
+<th>값의 모양</th>
+<th>DuckDB 압축</th>
+<th>DuckDB 크기 (추정)</th>
+<th>PostgreSQL 값 크기 합</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>id</td>
+<td>1부터 1씩 늘어남</td>
+<td>비트 패킹</td>
+<td>9.5 MiB</td>
+<td>76.3 MiB (8 B씩)</td>
+</tr>
+<tr>
+<td>user_id</td>
+<td>1–100만 무작위</td>
+<td>비트 패킹</td>
+<td>32.0 MiB</td>
+<td>38.1 MiB (4 B씩)</td>
+</tr>
+<tr>
+<td>product_id</td>
+<td>1–5만 무작위</td>
+<td>비트 패킹</td>
+<td>22.0 MiB</td>
+<td>38.1 MiB</td>
+</tr>
+<tr>
+<td>status</td>
+<td>4가지 문자열</td>
+<td>사전 + FSST</td>
+<td>8.0 MiB</td>
+<td>54.4 MiB</td>
+</tr>
+<tr>
+<td>region</td>
+<td>5가지 문자열</td>
+<td>사전 + FSST</td>
+<td>10.0 MiB</td>
+<td>64.8 MiB</td>
+</tr>
+<tr>
+<td>amount</td>
+<td>0–10만 무작위</td>
+<td>비트 패킹</td>
+<td>22.0 MiB</td>
+<td>38.1 MiB</td>
+</tr>
+<tr>
+<td>quantity</td>
+<td>1–10 무작위</td>
+<td>비트 패킹</td>
+<td>10.2 MiB</td>
+<td>38.1 MiB</td>
+</tr>
+<tr>
+<td>created_at</td>
+<td>시간 순서로 늘어남</td>
+<td>비트 패킹</td>
+<td>9.5 MiB</td>
+<td>76.3 MiB (8 B씩)</td>
+</tr>
+<tr>
+<td>note</td>
+<td><code>memo-</code> + id의 MD5 값 32자</td>
+<td>사전 + FSST</td>
+<td>187.5 MiB</td>
+<td>362.4 MiB (38 B씩)</td>
+</tr>
+</tbody>
+</table>
+<p>표 읽는 법:</p>
+<ul>
+<li>DuckDB 크기는 그 열이 쓴 블록 수 × 블록 크기(256 KiB)다. 한 블록을 여러 열이 나눠 쓰면 겹쳐 세므로 실제보다 클 수 있는 추정치다.</li>
+<li>이 실험은 한 번만 돌렸다. 압축 방식과 크기는 같은 파일이면 매번 같다.</li>
+<li>PostgreSQL 값 크기 합은 값 평균 크기 × 1,000만이다. 행 머리 정보와 페이지 관리 공간은 빠져 있다.</li>
+</ul>
+<p>알게 된 것:</p>
+<ul>
+<li><strong>정렬된 열(id, created_at)은 크게 줄었다.</strong> 8바이트 값 1,000만 개가 약 9.5 MiB로 줄었다(값 하나에 약 1바이트). 종류가 4가지뿐인 status(8.0 MiB)와 함께 가장 작은 쪽이다.</li>
+<li><strong>무작위 정수도 줄었지만, 비트 수로 계산한 값보다는 컸다.</strong> 계산하면 1–100만은 20비트(약 23.8 MiB), 1–5만은 16비트(약 19.1 MiB), 1–10은 4비트(약 4.8 MiB)다. 추정치는 user_id 32.0 MiB, product_id 22.0 MiB, quantity 10.2 MiB였다. 블록을 겹쳐 센 추정 방식 때문인지, 실제 저장 방식 때문인지는 확인하지 못했다.</li>
+<li><strong>종류가 적은 문자열(status, region)은 크게 줄었다.</strong></li>
+<li><strong>반복이 없는 문자열(note)은 덜 줄었다.</strong> 같은 값이 없어서 사전 압축이 소용없다. 그래도 PostgreSQL 값 크기 합의 약 절반이었다.</li>
+<li>PostgreSQL 값 크기를 모두 더하면 약 787 MiB인데, 테이블은 1,119 MiB다. 차이(약 332 MiB)에는 행마다 붙는 머리 정보(공식 문서 기준 23바이트, 정렬하면 24바이트), 행 위치 정보(4바이트), 정렬용 빈칸, 페이지의 빈 공간이 들어 있다. 계산하면 머리 정보만 약 229 MiB다. 나머지가 각각 얼마인지는 나누지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 한 행 찾기</h3>
+<p>무작위 키 1,000개로 한 번씩 조회했다. 스레드 설정은 8개다.</p>
+<table>
+<thead>
+<tr>
+<th>조회</th>
+<th>PostgreSQL 가운데</th>
+<th>PostgreSQL 느린 쪽 1%</th>
+<th>DuckDB 가운데</th>
+<th>DuckDB 느린 쪽 1%</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>기준선 <code>SELECT 1</code></td>
+<td>0.059 / 0.062 ms</td>
+<td>-</td>
+<td>0.218 / 0.236 ms</td>
+<td>-</td>
+</tr>
+<tr>
+<td><code>id = ?</code> (두 DB 모두 기본 키)</td>
+<td>0.094 / 0.284 ms</td>
+<td>0.332 / 1.854 ms</td>
+<td>0.695 / 0.860 ms</td>
+<td>2.873 / 7.794 ms</td>
+</tr>
+<tr>
+<td><code>user_id = ?</code> (PostgreSQL만 인덱스)</td>
+<td>0.120 / 0.115 ms</td>
+<td>0.327 / 0.263 ms</td>
+<td>3.545 / 3.237 ms</td>
+<td>6.346 / 5.564 ms</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>값이 두 개인 칸은 같은 실험을 두 번 돌린 결과다(1차 / 2차). PostgreSQL <code>id</code> 조회는 두 번의 값이 3배 차이가 났다. 원인은 확인하지 못했다.</li>
+<li>조회한 id 50개가 모두 테이블에 있는 것을 먼저 확인했다. 첫 키로 두 DB의 결과가 같은 것도 확인했다.</li>
+</ul>
+<p>알게 된 것:</p>
+<ul>
+<li>한 행 찾기는 PostgreSQL이 빨랐다.</li>
+<li>DuckDB는 아무 일도 안 하는 <code>SELECT 1</code>에도 0.2 ms 넘게 걸렸다. 이 값에는 Python에서 DuckDB를 부르는 비용이 섞여 있어서, DB 자체의 비용만이라고 단정하지는 않는다.</li>
+<li>연결 하나로 한 번에 한 쿼리씩 보낸 측정이다. 동시 요청이 많을 때는 재지 않았다.</li>
+<li>조건이 완전히 같지는 않다. 공식 문서에 따르면 psycopg는 같은 문장을 여러 번 보내면 서버에 미리 준비해 두고 재사용한다. DuckDB 쪽은 이 준비를 하지 않았다. 이 점은 PostgreSQL에 유리하고, 네트워크 왕복은 PostgreSQL에 불리하다.</li>
+<li>DuckDB도 기본 키 조회에는 인덱스를 썼다.<ul>
+<li><code>EXPLAIN</code>(실행 전 계획)에는 순차 스캔으로 나왔다.</li>
+<li><code>EXPLAIN ANALYZE</code>(실제 실행)에는 <code>Index Scan</code>으로 나왔고, 읽은 행 묶음은 0개였다.</li>
+<li>실행 전 계획만 보고 판단하면 틀린다.</li>
+</ul>
+</li>
+<li>인덱스가 없는 <code>user_id</code>로 찾으면 DuckDB는 열 하나 전체(1,000만 개)를 훑었다. 그래도 열 저장과 스레드 8개 덕분에 약 3.5 ms였다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 6. 짧은 쓰기</h3>
+<p>PostgreSQL은 자동 커밋 모드라 문장마다 커밋했다(<code>synchronous_commit = on</code>). DuckDB도 문장마다 자동 커밋이다. 끝난 뒤 두 DB 모두 행 수와 금액 합계가 시작 때와 같은 것을 확인했다(2차, 3차 실행).</p>
+<table>
+<thead>
+<tr>
+<th>작업</th>
+<th>PostgreSQL</th>
+<th>DuckDB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>한 행 UPDATE × 1,000번</td>
+<td>843 / 736 / 1,138 ms (한 건 약 0.7–1.1 ms)</td>
+<td>2,126 / 2,209 / 2,786 ms (한 건 약 2.1–2.8 ms)</td>
+</tr>
+<tr>
+<td>한 행 INSERT × 1,000번</td>
+<td>829 / 972 / 931 ms</td>
+<td>2,925 / 2,319 / 2,711 ms</td>
+</tr>
+<tr>
+<td>1,000행을 한 트랜잭션으로 (드라이버 <code>executemany</code>)</td>
+<td>18 / 23 / 24 ms</td>
+<td>740 / 629 / 707 ms</td>
+</tr>
+<tr>
+<td>1,000행을 <code>INSERT</code> 문장 하나로</td>
+<td>21 / 27 ms</td>
+<td>55 / 58 ms</td>
+</tr>
+</tbody>
+</table>
+<p>칸의 값은 1차 / 2차 / 3차 실행이다. 마지막 줄은 2차 실행 때 추가했다. 각 값은 1,000건을 한 번 실행한 전체 시간이다.</p>
+<p>알게 된 것:</p>
+<ul>
+<li>한 행씩 쓰면 DuckDB가 약 2.4–3.5배 느렸다.</li>
+<li><code>executemany</code>로 1,000행을 넣으면 DuckDB가 약 27–41배 느렸다. 그런데 같은 1,000행을 SQL 문장 하나로 넣으면 55 ms였다.<ul>
+<li>같은 1,000행이라도 드라이버로 한 행씩 넘기는 방식이 DuckDB에서 특히 비쌌다. 정확히 어느 단계의 비용인지는 나누지 못했다.</li>
+<li>DuckDB에 많은 행을 넣을 때는 파일이나 묶음으로 한 번에 넣어야 한다(실험 1처럼).</li>
+</ul>
+</li>
+<li>DuckDB가 커밋할 때 디스크 동기화를 어떻게 하는지는 확인하지 않았다. 그래서 두 DB의 커밋이 같은 수준의 보장을 하는지는 말할 수 없다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 7. 동시에 여러 프로세스가 쓸 수 있는가</h3>
+<p>DuckDB는 서버 없이 프로그램 안에 들어가는 DB다. 데이터는 파일 하나에 있다.</p>
+<table>
+<thead>
+<tr>
+<th>상황</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>한 프로세스가 쓰기용으로 연 상태에서, 다른 프로세스가 쓰기용으로 열기</td>
+<td>실패: <code>Could not set lock on file ... Conflicting lock is held</code></td>
+</tr>
+<tr>
+<td>같은 상태에서, 다른 프로세스가 읽기 전용으로 열기</td>
+<td>실패 (같은 오류)</td>
+</tr>
+<tr>
+<td>쓰는 프로세스가 없을 때, 두 프로세스가 동시에 읽기 전용으로 열기</td>
+<td>둘 다 성공</td>
+</tr>
+</tbody>
+</table>
+<p>공식 문서에 따르면 같은 프로세스 안에서는 연결 여러 개가 함께 쓸 수 있다(직접 재지 않음). 하지만 여러 프로세스(예: 웹 서버 여러 대)가 같은 DuckDB 파일을 직접 열어 동시에 쓰는 구성은 안 된다. 3단계에서 본 PostgreSQL의 동시 쓰기(잠금, MVCC)와 가장 크게 다른 점이다.</p>
+</section>
+<section class="card">
+<h3>실험 8. 파일 형식: CSV와 Parquet</h3>
+<p>DuckDB 테이블을 Parquet 파일로 내보낸 뒤, 테이블·Parquet·CSV에서 같은 집계(Q2)를 했다. 스레드는 8개다.</p>
+<table>
+<thead>
+<tr>
+<th>데이터 위치</th>
+<th>Q2 가운데 값</th>
+<th>크기</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DuckDB 테이블</td>
+<td>31 / 26 ms</td>
+<td>343.5 MiB (적재 직후) / 368.3 MiB (쓰기 실험 뒤), DB 파일 전체, 기본 키 포함</td>
+</tr>
+<tr>
+<td>Parquet 파일</td>
+<td>31 / 29 ms</td>
+<td>531.4 MiB, 기본 키 인덱스 없음</td>
+</tr>
+<tr>
+<td>CSV 파일</td>
+<td>401 / 399 ms</td>
+<td>1,018.0 MiB</td>
+</tr>
+</tbody>
+</table>
+<p>시간은 두 번 돌린 실험의 가운데 값(1차 / 2차)이다.</p>
+<ul>
+<li>Parquet 내보내기는 1.3 / 1.5초 걸렸다. 압축 방식은 DuckDB의 기본값이다.</li>
+<li>Parquet에서 금액 열 하나만 합계 내면 11 / 15 ms였다.</li>
+<li>DuckDB 파일은 쓰기 실험(실험 6)으로 행을 넣고 지운 뒤 343.5 MiB에서 368.3 MiB로 커졌다. 지운 공간을 바로 줄이지 않는 것으로 보이지만 확인하지 않았다.</li>
+<li>Parquet도 열 단위로 저장하는 파일 형식이다. 그래서 DB에 적재하지 않고 파일 그대로 집계해도 테이블과 비슷하게 빨랐다.</li>
+<li>CSV는 매번 문자열을 읽고 쪼개서 숫자로 바꿔야 해서 약 13배 느렸다.</li>
+<li>이 Q2 시간은 실험 2의 같은 쿼리와 조금 다르다. 차이의 원인은 확인하지 못했다.</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>행 저장 (PostgreSQL)</td>
+<td>① 한 행 찾기와 쓰기가 빠름<br>② 여러 프로세스가 동시에 쓰기</td>
+<td>① 집계 때 필요 없는 열까지 읽음<br>② 저장 공간이 큼</td>
+<td>서비스의 주문, 회원, 결제처럼 몇 행씩 자주 읽고 쓰는 데이터</td>
+<td>직접 측정 (실험 1, 5, 6, 7)</td>
+</tr>
+<tr>
+<td>열 저장 (DuckDB)</td>
+<td>① 집계가 수 배–백 배 빠름<br>② 저장 공간이 약 4분의 1</td>
+<td>① 한 행 조회와 한 행 쓰기가 느림<br>② 파일 하나에 쓰는 프로세스는 하나</td>
+<td>많은 행을 모아 보는 분석, 보고서, 데이터 탐색</td>
+<td>직접 측정 (실험 1–7)</td>
+</tr>
+<tr>
+<td>Parquet 파일 + 열 저장 엔진</td>
+<td>DB에 넣지 않고 파일 그대로 빠르게 집계</td>
+<td>행 단위 수정이 어려움</td>
+<td>쌓아 두고 읽기만 하는 분석용 데이터</td>
+<td>직접 측정 (실험 8)</td>
+</tr>
+<tr>
+<td>거래 처리 DB와 분석 DB를 나누기</td>
+<td>각자 잘하는 일을 맡김</td>
+<td>두 DB 사이에 데이터를 옮기는 작업과 지연이 생김</td>
+<td>서비스가 크고 분석도 많을 때</td>
+<td>공식 자료와 이번 측정을 합친 판단</td>
+</tr>
+</tbody>
+</table>
+<h2>DBMS별 차이</h2>
+<ul>
+<li><strong>PostgreSQL</strong>: 기본은 행 저장이다. 열 저장 기능을 더하는 확장도 있다(예: Citus의 columnar 접근 방식). 직접 써 보지는 않았다.</li>
+<li><strong>DuckDB</strong>: 서버 없이 프로그램 안에 들어가는 열 저장 DB다. 한 컴퓨터 안의 분석에 맞다.</li>
+<li><strong>서버형·클라우드 분석 DB</strong>: ClickHouse(서버형), BigQuery·Snowflake·Redshift(클라우드) 같은 열 저장 DB는 여러 사용자가 동시에 큰 데이터를 분석하도록 만들어졌다. 직접 재지 않았다.</li>
+<li><strong>함께 처리하는 방식(HTAP)</strong>: SQL Server의 열 저장 인덱스, TiDB의 TiFlash 같은 방식이 있다. 공식 자료 근거이고 직접 재지 않았다.</li>
+</ul>
+<h2>실제 사례</h2>
+<ul>
+<li>아직 찾지 않았다. 찾을 때 쓸 검색어: "OLTP database analytics query outage", "moved analytics to columnar warehouse", "DuckDB in production lessons".</li>
+</ul>
+<h2>직접 해 볼 것</h2>
+<ol>
+<li><strong>PostgreSQL에 BRIN 인덱스 만들기</strong>: <code>CREATE INDEX ON s7_orders USING brin (created_at);</code> 뒤에 실험 2의 Q3를 다시 잰다. DuckDB와의 차이가 얼마나 줄어드는지 본다. <code>load</code>를 다시 돌리면 테이블을 새로 만들어 이 인덱스가 사라진다.</li>
+<li><strong>스레드 수 바꿔 보기</strong>: DuckDB에서 <code>SET threads = 1;</code>을 실행하고 Q4를 잰다. 값을 2, 4, 8, 16으로 하나씩 바꿔 가며 반복하고, 어디서부터 더 빨라지지 않는지 본다.</li>
+<li><strong>정렬 순서와 압축</strong>: DuckDB에서 <code>CREATE TABLE s7_sorted AS SELECT * FROM s7_orders ORDER BY region, status;</code>와 <code>CREATE TABLE s7_copy AS SELECT * FROM s7_orders;</code>를 만들고, 두 테이블의 열별 크기(실험 4 방식)와 Q2 시간을 비교한다. <code>CREATE TABLE AS</code>는 기본 키를 복사하지 않으므로 원래 테이블이 아니라 복사본과 비교한다.</li>
+</ol>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>적재 시간이 회차마다 크게 흔들린 이유(실험 1)</li>
+<li>PostgreSQL <code>id</code> 조회가 두 번의 실행에서 3배 차이 난 이유(실험 5)</li>
+<li>PostgreSQL Q4가 스레드 8개에서 메모리를 늘려도 더 빨라지지 않은 이유, 같은 설정의 두 측정이 약 200 ms 차이 난 이유(실험 2)</li>
+<li>DuckDB 파일이 행을 넣고 지운 뒤 커진 이유(실험 8)</li>
+<li>문자열 열 두 개 중 어느 쪽이 DuckDB를 느리게 했는지(실험 3)</li>
+<li>DuckDB가 커밋할 때 디스크에 어떻게 기록하는지(실험 6)</li>
+<li>벡터화 실행의 효과만 따로 떼어 낸 측정</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://duckdb.org/why_duckdb">DuckDB 문서: 실행 방식과 저장 구조 (Why DuckDB)</a></li>
+<li><a href="https://duckdb.org/docs/stable/connect/concurrency">DuckDB 문서: 동시성</a></li>
+<li><a href="https://duckdb.org/docs/stable/data/parquet/overview">DuckDB 문서: Parquet</a></li>
+<li><a href="https://www.postgresql.org/docs/17/parallel-query.html">PostgreSQL 문서: 병렬 쿼리</a></li>
+<li><a href="https://www.postgresql.org/docs/17/storage-page-layout.html">PostgreSQL 문서: 페이지 구조</a></li>
+<li>『데이터 중심 애플리케이션 설계』 3장 — 열 지향 저장소와 분석용 DB를 설명한다.</li>
+</ul>
+</main>
+</body>
+</html>
