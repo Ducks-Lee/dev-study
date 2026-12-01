@@ -1,0 +1,50 @@
+diff --git a/v1/mixed_app.py b/v2/mixed_app.py
+index e172da7..d7f536b 100644
+--- a/v1/mixed_app.py
++++ b/v2/mixed_app.py
+@@ -32,7 +32,8 @@ CREATE TABLE books (
+ CREATE TABLE members (
+     id    INTEGER PRIMARY KEY,
+     name  TEXT NOT NULL,
+-    grade TEXT NOT NULL CHECK (grade IN ('regular', 'premium'))
++    grade TEXT NOT NULL CHECK (grade IN ('regular', 'premium')),
++    suspended INTEGER NOT NULL DEFAULT 0 CHECK (suspended IN (0, 1))
+ );
+ CREATE TABLE rentals (
+     id        INTEGER PRIMARY KEY,
+@@ -47,7 +48,7 @@ INITIAL_BOOKS = [
+     ("클린 아키텍처", "로버트 C. 마틴", "9788966262472", 1),
+     ("오브젝트", "조영호", "9791158391409", 3),
+ ]
+-INITIAL_MEMBERS = [("김민준", "regular"), ("이서연", "premium")]
++INITIAL_MEMBERS = [("김민준", "regular", 0), ("이서연", "premium", 0), ("박지호", "regular", 1)]
+ 
+ db = sqlite3.connect(os.environ.get("BOOKS_DB", ":memory:"), check_same_thread=False)
+ db.row_factory = sqlite3.Row
+@@ -59,7 +60,7 @@ def reset_db() -> None:
+     with lock, db:
+         db.executescript("DROP TABLE IF EXISTS rentals; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS books;" + SCHEMA)
+         db.executemany("INSERT INTO books (title, author, isbn, copies) VALUES (?, ?, ?, ?)", INITIAL_BOOKS)
+-        db.executemany("INSERT INTO members (name, grade) VALUES (?, ?)", INITIAL_MEMBERS)
++        db.executemany("INSERT INTO members (name, grade, suspended) VALUES (?, ?, ?)", INITIAL_MEMBERS)
+ 
+ 
+ reset_db()
+@@ -202,7 +203,7 @@ def get_member(member_id: MemberId) -> dict:
+         row = db.execute("SELECT * FROM members WHERE id = ?", (member_id,)).fetchone()
+         if row is None:
+             raise Problem("NotFound", f"회원 {member_id}번이 없습니다", resource="member", id=member_id)
+-        return dict(row)
++        return {**dict(row), "suspended": bool(row["suspended"])}
+ 
+ 
+ @app.post("/rentals", status_code=201)
+@@ -212,6 +213,8 @@ def create_rental(rental: RentalIn, response: Response) -> dict:
+         member = db.execute("SELECT * FROM members WHERE id = ?", (rental.member_id,)).fetchone()
+         if member is None:
+             raise Problem("NotFound", f"회원 {rental.member_id}번이 없습니다", resource="member", id=rental.member_id)
++        if member["suspended"]:
++            raise Problem("MemberSuspended", f"회원 {member['id']}번은 대여가 정지되어 빌릴 수 없습니다")
+         rented = db.execute("SELECT count(*) FROM rentals WHERE book_id = ? AND returned = 0", (book["id"],)).fetchone()[0]
+         if book["copies"] - rented <= 0:
+             raise Problem("NoCopiesLeft", f"책 {book['id']}번은 빌릴 수 있는 권수가 남지 않았습니다",

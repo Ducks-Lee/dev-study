@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4. 코드 계층 나누기 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>4. 코드 계층 나누기</h1>
+<p>1부(기본 설계)의 네 번째 단계다. 같은 API를 세 가지 구조로 만들고, 코드를 계층으로 나누면 무엇을 얻고 무엇을 치르는지 숫자로 비교한다. 결론은 "나누면 좋다"가 아니라 "어떤 변경이 잦은 코드에서 나누면 이득인가"다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q5. 업무 규칙(한 사람당 최대 3권)이 바뀌면 코드 몇 군데를 고쳐야 하는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 대여 규칙이 생긴다. 한 사람이 동시에 빌릴 수 있는 책은 최대 3권이다.</li>
+<li>이 규칙을 지키려면 "누가 빌렸는가"를 알아야 해서 회원을 최소한으로 넣었다. 회원 표(이름, 등급)를 두고, 대여 요청은 회원 이름 대신 <code>member_id</code>를 받는다. 로그인은 6단계에서 다룬다.</li>
+<li>3단계에서 저장소에 넣었던 두 규칙도 그대로 지킨다. 대여 중인 권수보다 적게 권수를 줄이지 못하게 하는 규칙과, 대여 중인 책을 지우지 못하게 하는 규칙이다. 2단계에서 찾은 빈틈을 막은 규칙들이다.</li>
+<li>지금 코드에서 불편한 점: 3단계의 <code>store.py</code>에는 업무 규칙과 SQL이 한 파일에 섞여 있다. 그래서 규칙 하나를 시험하려 해도 SQLite를 띄워야 하고, 규칙을 찾으려면 SQL 사이를 읽어야 한다.</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>계층 네 개</h3>
+<table>
+<thead>
+<tr>
+<th>계층</th>
+<th>하는 일</th>
+<th>이 예제의 구조 B에서 맡은 파일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>표현</td>
+<td>주소, 요청 모양 검사, 응답 모양 변환. HTTP를 아는 유일한 계층</td>
+<td><code>layered/api.py</code>, <code>layered/main.py</code></td>
+</tr>
+<tr>
+<td>응용</td>
+<td>작업 하나(대여하기 등)의 흐름을 조립한다. 트랜잭션을 열고, 값을 읽고, 규칙에 판단을 맡기고, 저장한다</td>
+<td><code>layered/services.py</code></td>
+</tr>
+<tr>
+<td>도메인</td>
+<td>업무에서 쓰는 값(책, 회원, 대여)과 규칙. 다른 계층을 하나도 모른다</td>
+<td><code>layered/domain.py</code>, <code>layered/ports.py</code></td>
+</tr>
+<tr>
+<td>인프라</td>
+<td>DB, 파일, 외부 서비스. 도메인이 정한 약속(인터페이스)을 구현한다</td>
+<td><code>layered/sqlite_repo.py</code>, <code>layered/memory_repo.py</code></td>
+</tr>
+</tbody>
+</table>
+<p>의존 방향(누가 누구를 가져다 쓰는가)은 이렇다. 화살표는 "가져다 쓴다"는 뜻이다.</p>
+<pre><code>표현(api, main) ──→ 응용(services) ──→ 도메인(domain, ports)
+                                            ↑
+                 인프라(sqlite_repo, memory_repo) ──┘  (ports 의 약속을 구현)
+</code></pre>
+<p>도메인은 다른 계층의 코드를 가져다 쓰지 않는다(<code>ports.py</code>가 같은 계층의 <code>domain.py</code>를, <code>domain.py</code>가 표준 라이브러리 <code>dataclasses</code>를 가져올 뿐이다). 인프라가 도메인의 약속에 맞추고, 도메인이 인프라에 맞추지 않는다. 이렇게 방향을 뒤집는 것을 의존성 역전이라고 부른다.</p>
+<p>예외가 두 군데 있다. ① 조립을 맡은 <code>main.py</code>는 어떤 저장소를 쓸지 정해야 하므로 <code>sqlite_repo.py</code>를 직접 가져온다. 그래서 DB를 바꾸면 <code>main.py</code>도 바뀐다. ② 시험용 초기화 경로(<code>POST /_debug/reset</code>)는 표현 계층에서 저장소의 <code>reset()</code>을 바로 부른다. 시험 편의를 위한 지름길이고, 실제 업무 경로는 이렇게 하지 않는다.</p>
+</section>
+<section class="card">
+<h3>의존성 주입</h3>
+<p>필요한 부품을 안에서 직접 만들지 않고 바깥에서 넣어 주는 방식이다. 이 예제에는 두 가지가 있다.</p>
+<ul>
+<li>생성자 주입: <code>LibraryService(repo)</code>처럼 서비스를 만들 때 저장소를 넣는다. 서비스는 넣어 준 저장소가 SQLite인지 메모리인지 모른다.</li>
+<li>FastAPI의 <code>Depends</code>: 경로 함수가 <code>svc: Annotated[LibraryService, Depends(get_service)]</code>로 서비스를 받는다. 시험에서는 <code>app.dependency_overrides[get_service] = ...</code>로 서버 코드를 고치지 않고 다른 서비스를 끼워 넣는다.</li>
+</ul>
+</section>
+<section class="card">
+<h3><code>typing.Protocol</code>로 적은 약속</h3>
+<p><code>layered/ports.py</code>의 <code>Repository</code>는 "저장소라면 이 메서드들이 있어야 한다"는 약속이다. 구현 클래스가 <code>Repository</code>를 상속하지 않아도, 메서드가 맞으면 약속을 지킨 것으로 본다. 다만 Python은 실행할 때 이것을 검사하지 않는다. 그래서 이 예제는 두 구현이 같은 시험(<code>test_repositories.py</code>)을 통과하는지로 약속을 확인한다. 인터페이스와 조합의 기초는 <a href="../patterns/00-preparation.html">디자인 패턴 준비 단계</a>에 있다.</p>
+</section>
+<h2>비교한 방식</h2>
+<p>세 구조는 공통 API 시험 19개(<code>test_api_contract.py</code>)가 확인하는 범위에서 같게 동작한다. 네 구성이 이 시험을 모두 통과한다. 네 구성은 구조 A, 구조 C, 구조 B에 SQLite 저장소를 끼운 것, 구조 B에 메모리 저장소를 끼운 것이다. 시험이 확인하지 않는 곳에서는 다른 점이 있다. 아래 "아직 모르는 것"과 결과 해석 7번에 적었다. 오류 응답을 RFC 9457 모양으로 만드는 코드는 세 구조가 같은 모듈(<code>problems.py</code>)을 함께 쓰고, 크기 비교에서 뺐다. 이 단계의 비교 대상이 오류 형식이 아니기 때문이다.</p>
+<section class="card">
+<h3>구조 A: 한 파일(<code>mixed_app.py</code>)</h3>
+<p>요청 처리, 규칙, SQL을 한 파일에 일부러 섞었다. 경로 함수 하나가 SQL로 읽고, 규칙을 검사하고, 오류 응답에 쓸 정보까지 정한다.</p>
+<pre><code class="language-python">@app.post(&quot;/rentals&quot;, status_code=201)
+def create_rental(rental: RentalIn, response: Response) -&gt; dict:
+    with lock, db:
+        book = book_row(rental.book_id)
+        member = db.execute(&quot;SELECT * FROM members WHERE id = ?&quot;, (rental.member_id,)).fetchone()
+        ...
+        active = db.execute(&quot;SELECT count(*) FROM rentals WHERE member_id = ? AND returned = 0&quot;, ...).fetchone()[0]
+        if active &gt;= MAX_ACTIVE_RENTALS:
+            raise Problem(&quot;RentalLimitExceeded&quot;, ..., limit=MAX_ACTIVE_RENTALS, active=active)
+        cur = db.execute(&quot;INSERT INTO rentals (book_id, member_id) VALUES (?, ?)&quot;, ...)
+</code></pre>
+</section>
+<section class="card">
+<h3>구조 B: 계층 구조(<code>layered/</code>)</h3>
+<p>응용 계층은 흐름만 조립하고, 판단은 도메인의 함수에 맡긴다.</p>
+<pre><code class="language-python"># layered/services.py (응용)
+def rent(self, book_id: int, member_id: int) -&gt; Rental:
+    with self.repo.transaction():
+        book = self._book(book_id)
+        member = self._member(member_id)
+        domain.ensure_can_rent(book, member, self.repo.count_active_by_book(book_id),
+                               self.repo.count_active_by_member(member_id))
+        return self.repo.add_rental(book_id, member_id)
+
+# layered/domain.py (도메인): 숫자를 받아 판단만 한다
+def ensure_can_rent(book, member, book_rented, member_active):
+    if book.copies - book_rented &lt;= 0:
+        raise NoCopiesLeft(...)
+    limit = rental_limit(member)
+    if member_active &gt;= limit:
+        raise RentalLimitExceeded(..., limit=limit, active=member_active)
+</code></pre>
+</section>
+<section class="card">
+<h3>구조 C: 중간안(<code>thin/</code>)</h3>
+<p>3단계처럼 두 층으로 나눴다. <code>thin/app.py</code>는 요청을 받아 저장소를 부르기만 하고, <code>thin/store.py</code>에 규칙과 SQL이 함께 있다.</p>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 코드 줄 수: 구조 B는 구조 A의 몇 배일까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-1. 대여 한도를 "등급별 2권, 5권"으로 바꿀 때 세 구조가 고칠 파일 수</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-2. "대여 정지 회원은 못 빌림"(회원 표에 열 추가)을 넣을 때 세 구조가 고칠 파일 수</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. DB와 FastAPI를 못 쓰게 막으면 어떤 시험이 돌까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. 규칙 시험 하나와 API 시험 하나의 시간 차이</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 요청 하나가 거치는 예제 코드 함수의 깊이</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6. 계층을 나누면 두 요청이 동시에 빌릴 때 한도가 지켜질까</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Windows 11, Python 3.14.6, FastAPI 0.162.2, Starlette 1.10.0, SQLite(Python 표준 라이브러리 <code>sqlite3</code>, 메모리 DB)</li>
+<li>실행한 명령 (<code>lab/s04_layers</code> 폴더에서):</li>
+</ul>
+<pre><code>python -m unittest -v
+python experiment.py --out results.txt
+</code></pre>
+<ul>
+<li>원본 출력: <code>lab/s04_layers/results.txt</code></li>
+<li>범위: 예제 하나(경로 함수 10개. 시험용 초기화 경로는 빼고 셈. 업무 규칙 5가지)에서 잰 값이다. 코드가 수십 배 큰 서비스에서도 같은 비율이 나온다는 뜻은 아니다. 시간은 이 컴퓨터에서 잰 값이다.</li>
+</ul>
+<section class="card">
+<h3>1. 코드 크기와 한 파일에 섞인 일</h3>
+<p>코드 줄 수는 빈 줄, <code>#</code> 주석, 설명 문자열(docstring)을 뺀 값이다. "규칙"은 미리 정한 업무 규칙 오류 다섯 가지(ISBN 중복, 남은 권수 없음, 대여 한도 초과, 대여 중인 수보다 적은 권수, 대여 중인 책 삭제) 중 하나를 내는 줄의 수다. 찾을 수 없음(404) 같은 오류는 세지 않았다. "SQL"은 SQL 실행 호출의 수다.</p>
+<table>
+<thead>
+<tr>
+<th>구조</th>
+<th>파일</th>
+<th>코드 줄</th>
+<th>HTTP를 아는 파일</th>
+<th>SQL이 있는 파일</th>
+<th>규칙이 있는 파일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 한 파일</td>
+<td>1개</td>
+<td>184줄</td>
+<td><code>mixed_app.py</code></td>
+<td><code>mixed_app.py</code>(21곳)</td>
+<td><code>mixed_app.py</code>(6줄)</td>
+</tr>
+<tr>
+<td>B. 계층 구조</td>
+<td>8개(빈 <code>__init__.py</code> 1개 포함)</td>
+<td>367줄. 시험용 가짜 저장소(63줄)를 빼면 304줄</td>
+<td><code>api.py</code>, <code>main.py</code></td>
+<td><code>sqlite_repo.py</code>(17곳)</td>
+<td><code>domain.py</code>(5줄)</td>
+</tr>
+<tr>
+<td>C. 중간안</td>
+<td>3개(빈 <code>__init__.py</code> 1개 포함)</td>
+<td>213줄</td>
+<td><code>app.py</code></td>
+<td><code>store.py</code>(18곳)</td>
+<td><code>store.py</code>(6줄)</td>
+</tr>
+</tbody>
+</table>
+<p>공통 오류 모듈(<code>problems.py</code>, 112줄)은 세 구조가 같이 쓰므로 위 수에 넣지 않았다.</p>
+</section>
+<section class="card">
+<h3>2. 규칙 변경에 고친 파일과 줄</h3>
+<p>규칙 변경 두 가지를 세 구조에 각각 패치 파일로 만들었다(<code>lab/s04_layers/changes/</code>). 고친 양은 <code>git apply --numstat</code>으로 셌다. 실험 스크립트는 임시 폴더에 코드를 복사해 패치를 적용하고, 새 규칙대로 동작하는지 <code>check_changes.py</code>로 확인했다. 패치를 적용하기 전 코드는 모두 확인에 실패했고, 적용한 뒤에는 모두 통과했다.</p>
+<p>줄 수에는 기존 시험을 고치는 양이 들어 있지 않다. 예를 들어 "모든 등급의 한도가 3권"을 확인하는 기존 시험은 변경 ①을 하면 함께 고쳐야 한다. 이 비교는 서버 코드의 변경량만 센 것이다.</p>
+<table>
+<thead>
+<tr>
+<th>변경</th>
+<th>A. 한 파일</th>
+<th>B. 계층 구조</th>
+<th>C. 중간안</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 대여 한도를 "일반 2권, 우수 5권"으로. 데이터 모양은 그대로</td>
+<td>1개 파일, 9줄(추가 5, 삭제 4)</td>
+<td>1개 파일(<code>domain.py</code>), 4줄(추가 2, 삭제 2)</td>
+<td>1개 파일, 9줄(추가 5, 삭제 4)</td>
+</tr>
+<tr>
+<td>② 대여 정지 회원은 못 빌림. 회원 표에 열 추가</td>
+<td>1개 파일, 11줄(추가 7, 삭제 4)</td>
+<td>3개 파일, 15줄<br>① <code>domain.py</code> 추가 4<br>② <code>sqlite_repo.py</code> 추가 5, 삭제 4<br>③ <code>memory_repo.py</code> 추가 1, 삭제 1</td>
+<td>1개 파일, 12줄(추가 8, 삭제 4)</td>
+</tr>
+</tbody>
+</table>
+<p>②에서는 세 구조 모두 공통 오류 모듈에 새 오류 종류 1줄을 더했다. 이 1줄은 위 표에서 뺐다.</p>
+</section>
+<section class="card">
+<h3>3. DB와 HTTP 부품을 막고 시험 실행</h3>
+<p><code>sqlite3</code>, <code>fastapi</code>, <code>starlette</code>, <code>pydantic</code>, <code>httpx</code>를 가져오려 하면 오류가 나게 막은 상태에서 시험을 돌렸다.</p>
+<table>
+<thead>
+<tr>
+<th>시험</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>test_domain</code>(도메인 규칙)</td>
+<td>11개 모두 통과</td>
+</tr>
+<tr>
+<td><code>test_services</code>(응용 계층 + 메모리 저장소)</td>
+<td>6개 모두 통과</td>
+</tr>
+<tr>
+<td><code>test_api_contract</code>(공통 API 시험)</td>
+<td>시험을 불러오는 단계에서 오류. 돌지 못함</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>4. 시험 실행 시간</h3>
+<p>모든 묶음을 한 번씩 먼저 돌려 예열한 뒤, 묶음을 번갈아 9번 돌린 값의 중앙값이다. 같은 명령을 다시 실행하면 값이 꽤 달라진다. 이 결과에서 믿을 수 있는 것은 묶음 사이의 자릿수 차이뿐이고, 비슷한 값끼리의 순서는 믿을 수 없다.</p>
+<table>
+<thead>
+<tr>
+<th>시험 묶음</th>
+<th>시험 수</th>
+<th>시험 하나당 중앙값</th>
+<th>9번 중 가장 빠름–가장 느림</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>도메인 규칙(함수만)</td>
+<td>11개</td>
+<td>0.09ms</td>
+<td>0.05–0.16ms</td>
+</tr>
+<tr>
+<td>응용 계층 + 메모리 저장소</td>
+<td>6개</td>
+<td>0.58ms</td>
+<td>0.42–0.65ms</td>
+</tr>
+<tr>
+<td>저장소 약속 시험: 메모리</td>
+<td>5개</td>
+<td>0.32ms</td>
+<td>0.21–0.35ms</td>
+</tr>
+<tr>
+<td>저장소 약속 시험: SQLite</td>
+<td>5개</td>
+<td>1.26ms</td>
+<td>1.17–1.62ms</td>
+</tr>
+<tr>
+<td>API 시험: A 한 파일</td>
+<td>19개</td>
+<td>45.31ms</td>
+<td>42.93–57.44ms</td>
+</tr>
+<tr>
+<td>API 시험: B 계층 + SQLite</td>
+<td>19개</td>
+<td>47.27ms</td>
+<td>46.27–56.52ms</td>
+</tr>
+<tr>
+<td>API 시험: B 계층 + 메모리</td>
+<td>19개</td>
+<td>48.22ms</td>
+<td>42.37–52.17ms</td>
+</tr>
+<tr>
+<td>API 시험: C 중간안</td>
+<td>19개</td>
+<td>45.01ms</td>
+<td>39.97–47.22ms</td>
+</tr>
+</tbody>
+</table>
+<p>두 종류의 시험은 하는 일이 다르다. 도메인 시험은 함수 하나를 부른다. API 시험은 시험마다 시험용 클라이언트를 새로 만들고, 데이터를 처음 상태로 되돌리는 요청을 보낸 뒤, 요청을 한두 번 더 보낸다. 그래서 위 숫자는 "같은 일을 다른 구조로 하면 얼마나 빠른가"가 아니라 "규칙을 확인하는 데 어떤 종류의 시험을 쓸 수 있는가"의 차이로 읽는다.</p>
+</section>
+<section class="card">
+<h3>5. 호출 깊이</h3>
+<p><code>POST /rentals</code> 한 번을 처리할 때 이 예제 코드의 함수가 가장 깊게 불린 경로다. <code>sys.setprofile</code>로 함수 호출을 지켜보며 예제 코드 파일의 함수만 셌다. FastAPI 안쪽 함수는 세지 않았다.</p>
+<table>
+<thead>
+<tr>
+<th>구조</th>
+<th>깊이</th>
+<th>경로</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 한 파일</td>
+<td>2</td>
+<td><code>create_rental</code> → <code>book_row</code></td>
+</tr>
+<tr>
+<td>B. 계층 구조</td>
+<td>5</td>
+<td><code>api.create_rental</code> → <code>services.rent</code> → <code>services._book</code> → <code>sqlite_repo.get_book</code> → <code>sqlite_repo._book</code></td>
+</tr>
+<tr>
+<td>C. 중간안</td>
+<td>3</td>
+<td><code>app.create_rental</code> → <code>store.create_rental</code> → <code>store._book</code></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>6. 경쟁 실험</h3>
+<p>회원 1번이 2권을 빌린 상태에서, 같은 순간에 두 번 더 빌린다. 한도는 3권이다. 구조 B의 응용 계층에 메모리 저장소를 끼워 재현했다. 잠금을 끄는 설정은 시험용 메모리 저장소에만 있다. SQLite 저장소와 구조 A, C에서는 이 실험을 하지 않았다. 두 요청이 "지금 빌린 수"를 읽은 뒤 저장하기 전에 서로를 기다리게 만들었다.</p>
+<table>
+<thead>
+<tr>
+<th>저장소의 트랜잭션</th>
+<th>두 요청의 결과</th>
+<th>끝난 뒤 빌린 수</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>잠금 없음</td>
+<td>둘 다 성공</td>
+<td>4권. 한도를 넘음</td>
+</tr>
+<tr>
+<td>잠금 있음</td>
+<td>하나는 성공, 하나는 한도 초과</td>
+<td>3권</td>
+</tr>
+</tbody>
+</table>
+</section>
+<h2>결과 해석</h2>
+<section class="card">
+<h3>1. 규칙이 한 곳에 모인다</h3>
+<p>구조 B에서 규칙 위반을 내는 줄은 <code>domain.py</code>에만 있고, 이 파일에는 HTTP도 SQL도 없다. 구조 A는 한 파일에 HTTP, SQL 21곳, 규칙 6줄이 함께 있다. 구조 C는 HTTP는 떼어 냈지만 규칙과 SQL이 <code>store.py</code>에 함께 있다. (근거: 직접 확인(실행))</p>
+<p>규칙 줄 수가 A와 C는 6줄, B는 5줄이다. ISBN 중복 규칙이 A와 C에서는 등록과 수정 두 곳에 따로 적혀 있고, B에서는 <code>ensure_isbn_free</code> 한 곳에 있어서 두 곳에서 부른다. 같은 규칙을 두 번 적으면, 규칙이 바뀔 때 한 곳만 고치는 실수가 생길 수 있다. (근거: 직접 확인(소스). 실수가 생길 수 있다는 것은 추측)</p>
+</section>
+<section class="card">
+<h3>2. 규칙만 바뀌면 B가 가장 적게 고쳤다. 차이는 크지 않았다</h3>
+<p>대여 한도를 등급별로 바꿀 때, 세 구조 모두 파일 하나만 고쳤다. B는 4줄, A와 C는 9줄이었다. (근거: 직접 확인(실행))</p>
+<p>이 차이에는 B에 유리한 준비가 섞여 있다. B의 <code>domain.py</code>에는 처음부터 <code>rental_limit(member)</code> 함수가 있었다. 이 함수는 회원을 받지만 쓰지 않고 3을 돌려준다. 등급별 한도로 바꿀 자리를 미리 만들어 둔 셈이라, 패치는 이 함수 안의 2줄만 바꿨다. A와 C는 상수를 직접 비교하고 있어서, 등급을 읽는 줄과 오류 정보에 넣을 한도 값까지 고쳐야 했다. 같은 함수를 A와 C에 미리 만들어 두었다면 차이는 더 작았을 것이다. (근거: 직접 확인(소스). 더 작았을 것이라는 부분은 추측)</p>
+<p>차이가 작았던 다른 이유는 이 예제에서 대여 한도 규칙이 A와 C에서도 한 곳에만 있었기 때문이다. 같은 규칙이 여러 경로에 흩어진 큰 코드라면 차이가 더 커질 수 있다. 하지만 이번 실험은 그 경우를 재지 않았다. (근거: 추측)</p>
+</section>
+<section class="card">
+<h3>3. 데이터 모양이 바뀌면 B가 가장 많이 고쳤다</h3>
+<p>회원 표에 "대여 정지" 열을 넣을 때, A와 C는 파일 하나를 고쳤고 B는 파일 세 개를 고쳤다. (근거: 직접 확인(실행))</p>
+<p>B에서 고친 곳은 세 군데다.</p>
+<ul>
+<li>도메인의 값(<code>Member</code>에 필드 추가)과 규칙</li>
+<li>SQLite 저장소의 표 정의와, DB 행을 <code>Member</code>로 바꾸는 코드</li>
+<li>시험용 가짜 저장소의 처음 데이터</li>
+</ul>
+<p>계층을 나누면 "DB의 행"과 "도메인의 값"이 따로 있게 되고, 둘 사이를 바꾸는 코드가 생긴다. 가짜 저장소를 두면 진짜와 같은 모양을 유지하는 일도 생긴다. 데이터 모양이 자주 바뀌는 코드에서는 이것이 계층의 비용이다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>4. 규칙 시험을 DB와 HTTP 없이 돌릴 수 있다</h3>
+<p>DB와 FastAPI를 가져오지 못하게 막아도 도메인 시험 11개와 응용 계층 시험 6개는 모두 통과했다. 공통 API 시험은 불러오지도 못했다. (근거: 직접 확인(실행))</p>
+<p>시간은 자릿수가 달랐다. 도메인 규칙 시험은 하나당 0.1ms 아래, API 시험은 하나당 약 40–50ms였다. 몇 배인지는 실행마다 크게 흔들리므로(이번 결과로는 약 500배, 앞선 실행에서는 400–800배) "수백 배"까지만 말할 수 있다. (근거: 직접 확인(실행))</p>
+<p>API 시험에서 SQLite 저장소를 메모리 저장소로 바꿔도 빨라지지 않았다. 이번 결과에서는 오히려 메모리 쪽 중앙값이 조금 컸지만, 실행마다 순서가 바뀌는 정도의 차이다. "가짜 저장소로 바꾸면 API 시험이 빨라진다"는 기대는 이 예제에서는 맞지 않았다. 빨라진 것은 HTTP를 거치지 않는 시험이다. (근거: 직접 확인(실행))</p>
+<p>추측: API 시험의 시간은 대부분 DB가 아니라 시험용 클라이언트를 만들고 HTTP 앱을 거치는 부분에서 쓰인다. 저장소를 바꿔도 시간이 그대로인 것과 맞는 설명이지만, 어느 부분에 시간이 드는지 직접 재지는 않았다.</p>
+</section>
+<section class="card">
+<h3>5. 비용: 파일, 줄, 호출 깊이가 모두 늘었다</h3>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th>A. 한 파일</th>
+<th>B. 계층 구조</th>
+<th>B ÷ A</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>파일</td>
+<td>1개</td>
+<td>8개</td>
+<td>8배</td>
+</tr>
+<tr>
+<td>코드 줄</td>
+<td>184줄</td>
+<td>367줄(가짜 저장소 빼면 304줄)</td>
+<td>2.0배(1.65배)</td>
+</tr>
+<tr>
+<td>호출 깊이</td>
+<td>2</td>
+<td>5</td>
+<td>2.5배</td>
+</tr>
+</tbody>
+</table>
+<p>B에서 대여 요청 하나를 처음부터 끝까지 따라가려면 <code>api.py</code>, <code>services.py</code>, <code>domain.py</code>, <code>sqlite_repo.py</code>의 네 파일을 열어야 한다. A는 파일 하나 안에서 끝난다. 처음 읽는 사람에게는 A가 더 빠르게 읽힐 수 있다. (근거: 파일 수와 깊이는 직접 확인(실행). 읽기 속도는 추측)</p>
+</section>
+<section class="card">
+<h3>6. 계층을 나눈다고 동시성 문제가 풀리지는 않는다</h3>
+<p>도메인 규칙은 "지금 빌린 수"라는 숫자를 받아 판단만 한다. 숫자를 읽고 저장하는 사이에 다른 요청이 끼어들면, 두 요청 모두 "2권"을 읽고 둘 다 통과해서 4권이 된다. 저장소의 트랜잭션이 잠금을 걸 때만 3권이 지켜졌다. (근거: 직접 확인(실행). 구조 B와 메모리 저장소에서만 확인했다)</p>
+<p>규칙을 지키는 책임은 규칙 함수만이 아니라, 읽기와 쓰기를 한 묶음으로 처리하는 저장소의 트랜잭션에도 있다. 이 예제의 잠금(<code>threading.Lock</code>)은 저장소 객체마다 하나씩 만들어진다. 그래서 같은 저장소 객체를 함께 쓰는 요청끼리만 서로를 막는다. 저장소 객체가 둘이거나 서버 프로세스가 여러 개면 서로를 막지 못한다. 이 문제는 5단계(PostgreSQL과 트랜잭션)에서 다룬다. (근거: 잠금 범위는 직접 확인(소스). 저장소 객체가 둘이거나 프로세스가 여러 개일 때 실제로 깨지는지는 이 문서에서 재지 않았다)</p>
+</section>
+<section class="card">
+<h3>7. 저장소를 바꿔 끼울 수 있다. 그런데 실무에서 정말 바꾸는가</h3>
+<p>구조 B는 서버 코드를 한 줄도 고치지 않고 의존성 주입만 바꿔서, 메모리 저장소로 공통 API 시험 19개를 통과했다. 두 저장소가 같은 약속을 지키는지는 저장소 시험 5개로 확인했다. 다만 이 시험이 보여 주는 것은 "시험한 5가지 동작에서 같다"는 것뿐이다. 시험하지 않은 곳에서는 실제로 달랐다. 책을 등록했다 지우고 다시 등록하면 SQLite 저장소는 지운 번호(5번)를 다시 쓰고, 메모리 저장소는 6번을 준다. SQLite는 가장 큰 번호 다음 번호를 주고, 메모리 저장소는 지금까지 준 번호를 기억하기 때문이다. 가짜 저장소는 진짜와 조금씩 어긋날 수 있고, 약속 시험이 다루는 범위까지만 믿을 수 있다. (근거: 직접 확인(실행))</p>
+<p>Martin Fowler는 데이터 접근 계층을 나누는 이유로 "DB를 바꿀 수 있다"는 말을 자주 듣지만, 실제로 바꾸는 경우는 드물다고 썼다. 같은 글에서 계층을 나누면 시험하기 좋아진다는 점을 함께 든다. 이 예제에서도 저장소를 바꿔 끼워 얻은 실제 이득은 DB 교체가 아니라 시험이었다. (근거: 문서)</p>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 한 파일</td>
+<td>① 파일 하나, 184줄로 가장 작다<br>② 요청 하나를 한 파일 안에서 끝까지 읽는다(호출 깊이 2)<br>③ 데이터 모양이 바뀌어도 한 곳만 고친다</td>
+<td>① HTTP, SQL, 규칙이 섞여서 규칙을 찾으려면 SQL 사이를 읽는다<br>② 같은 규칙이 두 곳에 적혔다(ISBN 중복)<br>③ 규칙을 시험하려면 앱과 DB를 함께 돌려야 한다(시험 하나당 약 40–50ms)</td>
+<td>주소가 몇 개뿐이고 규칙이 단순한 작은 서비스, 오래 유지하지 않을 시제품</td>
+<td>직접 확인(실행), 추측(맞는 상황)</td>
+</tr>
+<tr>
+<td>B. 계층 구조</td>
+<td>① 규칙이 HTTP와 SQL 없는 파일 하나에 모인다<br>② 규칙만 바뀌면 고칠 곳이 가장 적었다(4줄. 바꿀 자리를 미리 만들어 둔 영향이 있음)<br>③ 규칙 시험이 DB와 HTTP 없이 돈다(시험 하나당 0.1ms 아래)<br>④ 서버 코드를 고치지 않고 저장소를 바꿔 끼운다</td>
+<td>① 파일 8배, 코드 줄 2.0배(가짜 저장소 빼면 1.65배), 호출 깊이 2.5배<br>② 데이터 모양이 바뀌면 고칠 파일이 가장 많았다(3개)<br>③ DB 행과 도메인 값을 바꾸는 코드, 가짜 저장소를 진짜와 맞추는 일이 생긴다</td>
+<td>규칙이 많고 자주 바뀌는 서비스, 규칙 시험을 많이 돌려야 하는 서비스(이 예제보다 큰 코드에서 맞는지는 재지 않았다)</td>
+<td>직접 확인(실행), 추측(맞는 상황)</td>
+</tr>
+<tr>
+<td>C. 중간안</td>
+<td>① HTTP를 떼어 내서 경로 파일은 SQL과 규칙을 모른다<br>② 파일 3개, 213줄로 A보다 조금 크다</td>
+<td>① 규칙과 SQL이 한 파일에 섞여 있다<br>② 규칙 시험에 여전히 DB가 필요하다</td>
+<td>규칙이 적고 DB를 바꿀 일이 없는 서비스. 나중에 B로 옮겨 가기 전 단계</td>
+<td>직접 확인(실행), 추측(맞는 상황)</td>
+</tr>
+</tbody>
+</table>
+<h2>계층을 나누면 손해인 상황</h2>
+<ul>
+<li>주소가 몇 개뿐이고 규칙이 거의 없는 서비스. 이 예제에서도 파일이 8배로 늘었는데, 규칙이 없으면 얻을 것이 없다. (근거: 추측)</li>
+<li>데이터 모양은 자주 바뀌는데 규칙은 거의 바뀌지 않는 서비스. 변경 ②처럼 바꿀 때마다 여러 계층을 고쳐야 한다. (근거: 직접 확인(실행)의 연장. 빈도는 추측)</li>
+<li>계층을 나눴지만 규칙이 결국 경로 함수나 저장소에 새어 들어가는 경우. 파일만 늘고 이득은 없다. Cockburn은 "이번에는 정말 업무 규칙을 넣지 않겠다"며 계층을 새로 만드는 시도가 되풀이되지만, 규칙이 새어 들어가는 것을 찾아낼 방법이 없으면 실패한다고 썼다. 그래서 그는 자동 시험으로 이것을 찾아내라고 한다. (근거: 문서)</li>
+</ul>
+<h2>실제 자료는 어떻게 말하나</h2>
+<p>아래 세 문서를 내려받아 원문에서 해당 문장을 확인했다(2026-12-01).</p>
+<pre><code>curl -sL https://fastapi.tiangolo.com/tutorial/bigger-applications/
+curl -sL https://martinfowler.com/bliki/PresentationDomainDataLayering.html
+curl -sL https://alistair.cockburn.us/hexagonal-architecture/
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>자료</th>
+<th>확인한 내용</th>
+<th>이 단계 결론과의 관계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FastAPI 공식 문서 "Bigger Applications - Multiple Files"</td>
+<td>기능별 라우터 파일(<code>routers/items.py</code>, <code>routers/users.py</code>), 공통 의존성(<code>dependencies.py</code>), 내부용 모듈(<code>internal/admin.py</code>)로 나누는 예를 보여 준다. 도메인 계층이나 저장소 계층으로 나누라는 내용은 없다</td>
+<td>FastAPI가 정해 주는 것은 표현 계층을 여러 파일로 나누는 방법까지다. 응용, 도메인, 인프라를 나눌지는 만드는 사람이 정한다</td>
+</tr>
+<tr>
+<td>Martin Fowler, "PresentationDomainDataLayering"(2015)</td>
+<td>① 표현, 도메인, 데이터 접근 세 층으로 나누는 것이 흔한 방법이다<br>② DB 교체를 이유로 들지만 실제로 하는 경우는 드물다<br>③ 나누면 시험하기 좋은 경계가 생긴다<br>④ 층 하나가 너무 커지면 맨 위를 업무 영역별 모듈로 나누고, 그 안을 층으로 나누라고 한다</td>
+<td>②, ③은 결과 해석 7번과 같다. ④는 이 예제처럼 작은 코드에는 해당하지 않지만, 예제가 커지면(예: 대여, 결제, 알림) 폴더를 <code>layered/</code> 하나가 아니라 업무 영역별로 나눠야 한다는 뜻이다</td>
+</tr>
+<tr>
+<td>Alistair Cockburn, "Hexagonal Architecture"(포트와 어댑터)</td>
+<td>앱을 UI나 DB 없이도 돌려 자동 시험할 수 있게 만들라는 것이 목적이다. 앱은 "포트"(약속)로 바깥과 통하고, 바깥 기술마다 "어댑터"를 둔다. 바깥 장치 대신 메모리에서 돌아가는 대체물을 두는 방법도 소개한다</td>
+<td>구조 B의 <code>ports.Repository</code>가 포트, <code>sqlite_repo</code>와 <code>memory_repo</code>가 어댑터에 해당한다. 결과 해석 4번(DB 없이 규칙 시험)이 이 목적을 실험으로 보인 것이다</td>
+</tr>
+</tbody>
+</table>
+<p>추측: FastAPI 문서가 계층을 정하지 않는 것은, 프레임워크가 앱의 업무 구조까지 정하면 작은 앱에 불필요한 파일을 강요하게 되기 때문일 수 있다. 문서에 이유는 적혀 있지 않다.</p>
+<h2>실제 사례</h2>
+<ul>
+<li>이 단계에서는 찾지 않았다. 계층을 나눴다가 다시 합친 사례, 서비스를 나눴다가 합친 사례는 20단계(서비스 분리)에서 함께 찾는다.</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>1부의 확인 목록 중 이 단계와 관련된 항목이다. 직접 해 본 결과를 적는다.</p>
+<ul>
+<li>요구사항을 받아 설계할 때, 규칙이 어느 계층에 들어가야 하는지 말할 수 있는가. 예: "회원 등급별 한도"는 어느 파일에 두고, 왜 그런가.</li>
+<li>동시성 규칙을 시험으로 증명하는 항목(1부 두 번째 항목)의 준비: 규칙 함수가 맞아도 동시에 들어온 요청에서는 규칙이 깨질 수 있다는 것을, 이 단계의 경쟁 실험으로 설명할 수 있는가. 실제 증명은 5단계에서 한다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>서버 프로세스가 여러 개일 때 대여 한도가 실제로 깨지는지는 재지 않았다. 5단계에서 PostgreSQL과 트랜잭션으로 다룬다.</li>
+<li>같은 규칙이 여러 경로에 흩어진 큰 코드에서 규칙 변경에 드는 차이는 재지 않았다. 규칙 변경도 두 건만 재 봤다.</li>
+<li>공통 시험이 다루지 않는 곳에서 구조와 저장소마다 동작이 다를 수 있다. 확인한 예: ① 지운 책 번호를 다시 쓰는지(SQLite는 다시 쓰고 메모리 저장소는 안 씀) ② 제목에 널 문자가 들어 있을 때(교차검토에서 SQLite 구성은 500, 메모리 저장소는 201로 보고됨. 직접 재현하지는 않았다) ③ 자동 API 문서(<code>/openapi.json</code>)의 제목</li>
+<li>이 예제의 경로 함수는 모두 일반 함수(<code>def</code>)다. <code>async def</code> 경로와 비동기 DB 드라이버를 쓰면 계층마다 <code>async</code>가 퍼지는데, 그 비용은 보지 않았다.</li>
+<li>업무 영역이 여러 개로 늘었을 때 "계층별 폴더"와 "업무 영역별 폴더" 중 어느 쪽이 나은지는 예제가 커진 뒤(20단계 무렵) 다시 본다.</li>
+<li>의존성을 모아서 관리하는 도구(DI 컨테이너)는 쓰지 않았다. 이 크기에서는 <code>main.py</code>의 몇 줄로 충분했다.</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>규칙이 어디에 적혀 있느냐에 달렸다. 이 예제에서 대여 한도를 바꿀 때는 세 구조 모두 파일 하나를 고쳤고, 계층 구조가 4줄로 가장 적었다. 하지만 회원 표에 열을 더하는 변경에서는 계층 구조가 파일 세 개를 고쳐 가장 많았다. 계층을 나누면 규칙이 한 곳에 모이고 규칙 시험이 DB 없이 돈다(시험 하나당 0.1ms 아래). 대신 파일과 줄이 늘고 데이터 모양 변경에 비용이 든다. 이 예제에서 얻은 것은 "규칙이 모이고 규칙 시험이 빨라진다"였다. 그래서 규칙이 많고 자주 바뀌는 코드에서 나누는 것이 이득일 것이라고 본다. 다만 이것은 작은 예제 하나와 변경 두 건에서 얻은 판단이라, 큰 코드에서도 그런지는 재지 않았다(추측). 계층을 나눠도 동시에 들어온 두 요청이 한도를 넘기는 문제는 남는다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://fastapi.tiangolo.com/tutorial/bigger-applications/">FastAPI: Bigger Applications - Multiple Files</a></li>
+<li><a href="https://fastapi.tiangolo.com/advanced/testing-dependencies/">FastAPI: Testing Dependencies with Overrides</a></li>
+<li><a href="https://martinfowler.com/bliki/PresentationDomainDataLayering.html">Martin Fowler, PresentationDomainDataLayering</a></li>
+<li><a href="https://alistair.cockburn.us/hexagonal-architecture/">Alistair Cockburn, Hexagonal Architecture</a></li>
+<li><a href="https://docs.python.org/3/library/typing.html#typing.Protocol">Python <code>typing.Protocol</code> 문서</a></li>
+<li><a href="../patterns/00-preparation.html">디자인 패턴 준비 단계: 인터페이스와 조합</a></li>
+</ul>
+</main>
+</body>
+</html>

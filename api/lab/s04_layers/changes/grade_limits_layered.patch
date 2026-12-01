@@ -1,0 +1,22 @@
+diff --git a/v1/domain.py b/v2/domain.py
+index 98bb766..d32a1f6 100644
+--- a/v1/domain.py
++++ b/v2/domain.py
+@@ -7,7 +7,7 @@
+ 
+ from dataclasses import dataclass, replace
+ 
+-MAX_ACTIVE_RENTALS = 3  # 한 사람이 동시에 빌릴 수 있는 최대 권수
++RENTAL_LIMITS = {"regular": 2, "premium": 5}  # 회원 등급별로 동시에 빌릴 수 있는 최대 권수
+ 
+ 
+ @dataclass(frozen=True)
+@@ -79,7 +79,7 @@ def ensure_can_delete(book_id: int, rented: int) -> None:
+ 
+ def rental_limit(member: Member) -> int:
+     """회원이 동시에 빌릴 수 있는 최대 권수."""
+-    return MAX_ACTIVE_RENTALS
++    return RENTAL_LIMITS[member.grade]
+ 
+ 
+ def ensure_can_rent(book: Book, member: Member, book_rented: int, member_active: int) -> None:

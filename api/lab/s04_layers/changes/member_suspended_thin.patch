@@ -1,0 +1,58 @@
+diff --git a/v1/store.py b/v2/store.py
+index 3bf1bb4..a6feb07 100644
+--- a/v1/store.py
++++ b/v2/store.py
+@@ -21,7 +21,8 @@ CREATE TABLE books (
+ CREATE TABLE members (
+     id    INTEGER PRIMARY KEY,
+     name  TEXT NOT NULL,
+-    grade TEXT NOT NULL CHECK (grade IN ('regular', 'premium'))
++    grade TEXT NOT NULL CHECK (grade IN ('regular', 'premium')),
++    suspended INTEGER NOT NULL DEFAULT 0 CHECK (suspended IN (0, 1))
+ );
+ CREATE TABLE rentals (
+     id        INTEGER PRIMARY KEY,
+@@ -36,7 +37,7 @@ INITIAL_BOOKS = [
+     ("클린 아키텍처", "로버트 C. 마틴", "9788966262472", 1),
+     ("오브젝트", "조영호", "9791158391409", 3),
+ ]
+-INITIAL_MEMBERS = [("김민준", "regular"), ("이서연", "premium")]
++INITIAL_MEMBERS = [("김민준", "regular", 0), ("이서연", "premium", 0), ("박지호", "regular", 1)]
+ BOOK_FIELDS = ("title", "author", "isbn", "copies")
+ 
+ 
+@@ -52,6 +53,7 @@ class NotFound(StoreError): pass
+ class DuplicateIsbn(StoreError): pass
+ class NoCopiesLeft(StoreError): pass
+ class RentalLimitExceeded(StoreError): pass
++class MemberSuspended(StoreError): pass
+ class CopiesBelowRented(StoreError): pass
+ class BookHasActiveRentals(StoreError): pass
+ 
+@@ -68,7 +70,7 @@ class Store:
+         with self.lock, self.db:
+             self.db.executescript("DROP TABLE IF EXISTS rentals; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS books;" + SCHEMA)
+             self.db.executemany("INSERT INTO books (title, author, isbn, copies) VALUES (?, ?, ?, ?)", INITIAL_BOOKS)
+-            self.db.executemany("INSERT INTO members (name, grade) VALUES (?, ?)", INITIAL_MEMBERS)
++            self.db.executemany("INSERT INTO members (name, grade, suspended) VALUES (?, ?, ?)", INITIAL_MEMBERS)
+ 
+     # --- 내부 도우미: 잠금 안에서만 부른다 ---
+     def _book(self, book_id: int) -> dict:
+@@ -81,7 +83,7 @@ class Store:
+         row = self.db.execute("SELECT * FROM members WHERE id = ?", (member_id,)).fetchone()
+         if row is None:
+             raise NotFound(f"회원 {member_id}번이 없습니다", resource="member", id=member_id)
+-        return dict(row)
++        return {**dict(row), "suspended": bool(row["suspended"])}
+ 
+     def _rental(self, rental_id: int) -> dict:
+         row = self.db.execute("SELECT * FROM rentals WHERE id = ?", (rental_id,)).fetchone()
+@@ -152,6 +154,8 @@ class Store:
+         with self.lock, self.db:
+             book = self._book(book_id)
+             member = self._member(member_id)
++            if member["suspended"]:
++                raise MemberSuspended(f"회원 {member_id}번은 대여가 정지되어 빌릴 수 없습니다")
+             if book["copies"] - self._rented(book_id) <= 0:
+                 raise NoCopiesLeft(f"책 {book_id}번은 빌릴 수 있는 권수가 남지 않았습니다", copies=book["copies"], available=0)
+             active = self.db.execute("SELECT count(*) FROM rentals WHERE member_id = ? AND returned = 0",

@@ -1,0 +1,83 @@
+diff --git a/v1/domain.py b/v2/domain.py
+index 98bb766..a7838c7 100644
+--- a/v1/domain.py
++++ b/v2/domain.py
+@@ -27,6 +27,7 @@ class Member:
+     id: int
+     name: str
+     grade: str  # "regular" 또는 "premium"
++    suspended: bool = False
+ 
+ 
+ @dataclass(frozen=True)
+@@ -49,6 +50,7 @@ class NotFound(DomainError): pass
+ class DuplicateIsbn(DomainError): pass
+ class NoCopiesLeft(DomainError): pass
+ class RentalLimitExceeded(DomainError): pass
++class MemberSuspended(DomainError): pass
+ class CopiesBelowRented(DomainError): pass
+ class BookHasActiveRentals(DomainError): pass
+ 
+@@ -89,6 +91,8 @@ def ensure_can_rent(book: Book, member: Member, book_rented: int, member_active:
+     이 함수는 숫자를 받아 판단만 한다. 숫자를 읽고 대여를 저장하는 사이에 다른 요청이 끼어들지 않게 하는 일은
+     이 함수가 아니라 저장소의 트랜잭션이 맡는다(services.py, 5단계).
+     """
++    if member.suspended:
++        raise MemberSuspended(f"회원 {member.id}번은 대여가 정지되어 빌릴 수 없습니다")
+     if book.copies - book_rented <= 0:
+         raise NoCopiesLeft(f"책 {book.id}번은 빌릴 수 있는 권수가 남지 않았습니다", copies=book.copies, available=0)
+     limit = rental_limit(member)
+diff --git a/v1/memory_repo.py b/v2/memory_repo.py
+index bf2c0a9..3ab259b 100644
+--- a/v1/memory_repo.py
++++ b/v2/memory_repo.py
+@@ -19,7 +19,7 @@ INITIAL_BOOKS = [
+     ("클린 아키텍처", "로버트 C. 마틴", "9788966262472", 1),
+     ("오브젝트", "조영호", "9791158391409", 3),
+ ]
+-INITIAL_MEMBERS = [("김민준", "regular"), ("이서연", "premium")]
++INITIAL_MEMBERS = [("김민준", "regular", False), ("이서연", "premium", False), ("박지호", "regular", True)]
+ 
+ 
+ class MemoryRepository:
+diff --git a/v1/sqlite_repo.py b/v2/sqlite_repo.py
+index f1c15a7..bd91108 100644
+--- a/v1/sqlite_repo.py
++++ b/v2/sqlite_repo.py
+@@ -23,7 +23,8 @@ CREATE TABLE books (
+ CREATE TABLE members (
+     id    INTEGER PRIMARY KEY,
+     name  TEXT NOT NULL,
+-    grade TEXT NOT NULL CHECK (grade IN ('regular', 'premium'))
++    grade TEXT NOT NULL CHECK (grade IN ('regular', 'premium')),
++    suspended INTEGER NOT NULL DEFAULT 0 CHECK (suspended IN (0, 1))
+ );
+ CREATE TABLE rentals (
+     id        INTEGER PRIMARY KEY,
+@@ -38,7 +39,7 @@ INITIAL_BOOKS = [
+     ("클린 아키텍처", "로버트 C. 마틴", "9788966262472", 1),
+     ("오브젝트", "조영호", "9791158391409", 3),
+ ]
+-INITIAL_MEMBERS = [("김민준", "regular"), ("이서연", "premium")]
++INITIAL_MEMBERS = [("김민준", "regular", 0), ("이서연", "premium", 0), ("박지호", "regular", 1)]
+ 
+ 
+ def _book(row) -> Book | None:
+@@ -62,7 +63,7 @@ class SqliteRepository:
+         with self.transaction():
+             self.db.executescript("DROP TABLE IF EXISTS rentals; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS books;" + SCHEMA)
+             self.db.executemany("INSERT INTO books (title, author, isbn, copies) VALUES (?, ?, ?, ?)", INITIAL_BOOKS)
+-            self.db.executemany("INSERT INTO members (name, grade) VALUES (?, ?)", INITIAL_MEMBERS)
++            self.db.executemany("INSERT INTO members (name, grade, suspended) VALUES (?, ?, ?)", INITIAL_MEMBERS)
+ 
+     def list_books(self) -> list[Book]:
+         return [Book(**dict(r)) for r in self.db.execute("SELECT * FROM books ORDER BY id")]
+@@ -88,7 +89,7 @@ class SqliteRepository:
+ 
+     def get_member(self, member_id: int) -> Member | None:
+         row = self.db.execute("SELECT * FROM members WHERE id = ?", (member_id,)).fetchone()
+-        return None if row is None else Member(**dict(row))
++        return None if row is None else Member(row["id"], row["name"], row["grade"], bool(row["suspended"]))
+ 
+     def count_active_by_book(self, book_id: int) -> int:
+         return self.db.execute("SELECT count(*) FROM rentals WHERE book_id = ? AND returned = 0", (book_id,)).fetchone()[0]
