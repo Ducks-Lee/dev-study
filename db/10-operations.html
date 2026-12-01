@@ -1,0 +1,1315 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10. 운영: 커넥션 풀, 모니터링, 스키마 변경, 업그레이드, 권한, 비용 — DB 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">DB 학습</a></nav>
+<h1>10. 운영: 커넥션 풀, 모니터링, 스키마 변경, 업그레이드, 권한, 비용</h1>
+<p>DB를 고른 뒤 실제로 몇 년 동안 돌릴 때 드는 일을 학습한다. 접속을 어떻게 관리할지, 무엇을 지켜볼지, 서비스를 멈추지 않고 테이블 구조를 바꾸는 법, 버전을 올리는 법, 권한을 나누는 법, 그리고 돈이 어디에 드는지를 본다.</p>
+<blockquote>
+<p>이 단계의 범위: 보안·규제와 버전 업그레이드·이전은 "DBMS를 고를 때 무엇을 확인하나" 수준까지만 다룬다. 암호화 방식이나 감사 기록 설정 같은 깊은 보안 학습은 하지 않았다.</p>
+<p>실험 환경: PostgreSQL 17.12 실험용 서버(<code>pg-ops</code>)에 CPU 코어 2개(<code>cpuset: "2,3"</code>)와 메모리 1 GB(<code>mem_limit: 1g</code>, <code>shared_buffers=128MB</code>, <code>max_connections=120</code>)를 줬다. 같은 Docker 가상 머신에 커넥션 풀러 PgBouncer 1.26.1(<code>pgbouncer</code>)과 업그레이드 실험용 PostgreSQL 16.16(<code>pg-old</code>)을 함께 띄웠다. 가상 머신 전체에는 CPU 16개, 메모리 15.4 GiB가 보인다(<code>docker info</code> 기준).</p>
+<p>실험 스크립트: <code>lab/py/10_operations.py</code>. 부하 프로그램 <code>pgbench</code>는 9단계처럼 기존 <code>postgres</code> 컨테이너 안에서 돌렸다. 기존 서버의 데이터(<code>users</code>, <code>orders</code>)는 건드리지 않았다. 스키마 변경 실험의 <code>orders</code>는 <code>pg-ops</code> 안에 같은 방식으로 새로 만든 복사본이다.</p>
+<p>시간은 따로 적지 않으면 컨테이너 밖 Python 프로그램이 잰 값이다. 컴퓨터와 컨테이너 사이 왕복이 들어 있다.</p>
+</blockquote>
+<h2>이 주제가 답하는 질문</h2>
+<ul>
+<li>Q20. 서비스를 멈추지 않고 테이블 구조를 바꿀 수 있어야 하는가?</li>
+<li>Q21. 운영할 사람과 경험이 있는가?</li>
+<li>Q22. 라이선스나 비용 제약이 있는가?</li>
+<li>질문 목록 10단계 비고: 보안·규제, 버전 업그레이드와 다른 DB로 옮기기</li>
+</ul>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>서비스를 멈추지 않는 스키마 변경은 "얼마나 오래 걸리나"보다 "가장 강한 잠금을 얼마나 오래 쥐나, 얻기까지 얼마나 기다리나"가 정한다. 100만 행 테이블에서 열 추가는 2–5 ms에 끝났다. 반면 테이블을 새로 쓰는 변경(매번 다른 기본값, 열 타입 변경)은 0.71–0.84초 걸렸고, 그동안 겹친 다른 쓰기는 0.70–0.82초 기다렸다. 오래 열린 트랜잭션 하나가 있으면 <code>ALTER</code>가 잠금을 기다리는 동안 평범한 읽기 20개도 약 3초씩 줄을 섰다. <code>lock_timeout</code>을 500 ms로 걸면 <code>ALTER</code>가 포기하고 물러나서 읽기는 가장 느린 것이 약 0.52초였다(직접 측정, 3회씩).</p>
+<p>접속 하나는 서버 프로세스 하나다. 쉬는 접속 하나가 서버 메모리를 약 1.6 MiB 썼다. 접속 수 상한(120)을 넘자 새 접속이 거절됐다. 풀러는 클라이언트 400개를 실패 없이 받았고, 서버 접속은 설정 상한 16개 안에서만 열었다. 대신 트랜잭션 풀링에서는 세션 설정이 다른 클라이언트에게 넘어갔다. 행 수준 보안을 세션 설정으로 걸면 다른 고객사의 행이 보였다(직접 측정).</p>
+<p>주 버전 업그레이드는 논리 복제로 하면 쓰기 공백이 33–72 ms였다(30만 행 테이블 하나, 쓰기 스레드 하나, 두 서버 접속을 미리 열어 둔 조건, 6회). 테이블 정의와 시퀀스는 따로 옮겨야 했다. 운영 경험이 모자라면 관리형 서비스가 복제, 백업, 장애 조치를 대신하지만, 스키마 변경과 쿼리 튜닝은 여전히 사람 몫이다(직접 측정과 공식 문서를 합친 판단).</p>
+</blockquote>
+<h2>구조 설명</h2>
+<section class="card">
+<h3>1. 접속 하나는 서버 프로세스 하나다</h3>
+<p>PostgreSQL은 접속이 들어올 때마다 서버 프로세스를 하나 새로 띄운다(프로세스 방식). 그래서 접속에는 세 가지 비용이 든다.</p>
+<ul>
+<li><strong>여는 비용</strong>: 프로세스를 띄우고, 비밀번호를 확인하고(이 실험은 SCRAM 인증을 썼다), 시스템 카탈로그 캐시를 처음부터 채운다.</li>
+<li><strong>열어 두는 비용</strong>: 아무 일도 안 하는 접속도 프로세스마다 메모리를 조금씩 쓴다. 정렬이나 해시 같은 큰 작업을 하면 그 순간 더 쓴다. 한도 <code>work_mem</code>은 접속 하나가 아니라 정렬 하나, 해시 하나 같은 작업 하나에 적용되고, 해시에는 <code>hash_mem_multiplier</code>배까지 허용된다. 그래서 복잡한 쿼리 하나가 <code>work_mem</code>의 몇 배를 쓸 수 있다.</li>
+<li><strong>많을 때의 비용</strong>: 서버의 CPU 수보다 훨씬 많은 접속이 동시에 일하면, 서로 CPU와 잠금을 다투느라 처리량이 오르지 않는다.</li>
+</ul>
+<p>접속 수의 상한은 <code>max_connections</code>(기본값은 보통 100. 서버를 처음 만들 때 메모리가 작으면 더 낮게 잡힐 수 있다)이다. 이 중 몇 개는 관리자용으로 남겨 둔다(<code>superuser_reserved_connections</code>, <code>reserved_connections</code>). 그래서 애플리케이션이 쓸 수 있는 수는 그보다 적다. 넘으면 새 접속은 <code>sorry, too many clients already</code> 오류로 거절된다. 이 값은 서버를 다시 시작해야 바뀐다.</p>
+<p>MySQL은 기본으로 접속마다 운영체제 스레드 하나를 쓴다. 상용판(Enterprise Edition)에는 접속과 스레드를 떼어 놓는 스레드 풀 기능이 있다(공식 문서 근거). 그래서 접속 하나의 무게는 DBMS마다 다르다.</p>
+</section>
+<section class="card">
+<h3>2. 커넥션 풀: 접속을 미리 열어 두고 돌려 쓴다</h3>
+<p>커넥션 풀은 접속을 몇 개 열어 두고, 요청이 오면 빌려줬다가 돌려받는다. 두 곳에 둘 수 있다.</p>
+<ul>
+<li><strong>애플리케이션 안의 풀</strong>: 애플리케이션 서버마다 접속을 몇 개씩 들고 있다(예: Java의 HikariCP). 서버가 20대이고 각자 20개씩 들면 DB에는 400개가 붙는다.</li>
+<li><strong>애플리케이션과 DB 사이의 풀러</strong>: PgBouncer 같은 별도 프로그램이 클라이언트 접속을 많이 받고, DB에는 적은 수의 접속만 연다.</li>
+</ul>
+<p>풀러는 서버 접속을 언제 돌려받느냐에 따라 세 방식이 있다(PgBouncer 공식 문서 근거).</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>서버 접속을 돌려받는 때</th>
+<th>얻는 것</th>
+<th>깨지는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>세션 풀링</td>
+<td>클라이언트가 접속을 끊을 때</td>
+<td>모든 기능이 그대로 됨</td>
+<td>서버 접속 수가 클라이언트 접속 수만큼 필요</td>
+</tr>
+<tr>
+<td>트랜잭션 풀링</td>
+<td>트랜잭션이 끝날 때</td>
+<td>적은 서버 접속으로 많은 클라이언트를 받음</td>
+<td>세션에 남는 상태(세션 <code>SET</code>, <code>PREPARE</code>, 세션 단위 권고 잠금, <code>LISTEN</code>, 트랜잭션이 끝나도 남는 임시 테이블 등. <code>ON COMMIT DROP</code> 임시 테이블은 된다)</td>
+</tr>
+<tr>
+<td>문장 풀링</td>
+<td>문장 하나가 끝날 때</td>
+<td>가장 적은 서버 접속</td>
+<td>여러 문장으로 된 트랜잭션 자체가 안 됨</td>
+</tr>
+</tbody>
+</table>
+<p>트랜잭션 풀링에서 "세션 상태가 깨진다"는 말은, 내가 남긴 설정이 다음에 그 서버 접속을 받는 <strong>다른 클라이언트에게 넘어간다</strong>는 뜻이다(실험 1-4).</p>
+</section>
+<section class="card">
+<h3>3. 모니터링: 무엇을 봐야 하나</h3>
+<p>PostgreSQL은 통계를 시스템 뷰로 보여 준다. 운영에서 자주 보는 것을 질문별로 묶었다.</p>
+<table>
+<thead>
+<tr>
+<th>질문</th>
+<th>볼 곳</th>
+<th>보는 값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>어떤 쿼리가 서버 시간을 가장 많이 쓰나</td>
+<td><code>pg_stat_statements</code> (확장, 서버 시작 때 불러와야 함)</td>
+<td>전체 시간(<code>total_exec_time</code>), 호출 수, 평균 시간, 접근한 블록 수(<code>shared_blks_hit</code> + <code>shared_blks_read</code>)</td>
+</tr>
+<tr>
+<td>지금 누가 무엇을 하나, 누가 누구를 막나</td>
+<td><code>pg_stat_activity</code>, <code>pg_blocking_pids()</code></td>
+<td>상태(<code>state</code>), 기다리는 것(<code>wait_event</code>), 트랜잭션을 연 시각(<code>xact_start</code>)</td>
+</tr>
+<tr>
+<td>오래 열린 트랜잭션이 있나</td>
+<td><code>pg_stat_activity</code>의 <code>xact_start</code>, <code>backend_xmin</code></td>
+<td>연 지 몇 초, 몇 트랜잭션 전 스냅샷을 쥐고 있나(<code>age(backend_xmin)</code>)</td>
+</tr>
+<tr>
+<td>테이블이 부풀었나, <code>VACUUM</code>이 따라가나</td>
+<td><code>pg_stat_user_tables</code></td>
+<td>죽은 행 수(<code>n_dead_tup</code>), 마지막 자동 VACUUM 시각</td>
+</tr>
+<tr>
+<td>트랜잭션 번호가 한 바퀴 돌 위험이 있나</td>
+<td><code>pg_database</code>의 <code>age(datfrozenxid)</code></td>
+<td>약 20억에 가까워지면 위험 (4단계)</td>
+</tr>
+<tr>
+<td>복제가 늦나</td>
+<td><code>pg_stat_replication</code>, 복제 슬롯</td>
+<td>지연 바이트·시간, 슬롯이 붙잡은 WAL (8단계)</td>
+</tr>
+<tr>
+<td>접속이 모자라나</td>
+<td><code>pg_stat_activity</code> 개수와 <code>max_connections</code></td>
+<td>상태별 접속 수</td>
+</tr>
+<tr>
+<td>캐시가 충분한가</td>
+<td><code>pg_stat_database</code>의 <code>blks_hit</code>, <code>blks_read</code></td>
+<td>버퍼에서 찾은 비율 (2, 4단계)</td>
+</tr>
+</tbody>
+</table>
+<p>이 밖에 디스크 사용량, CPU, 디스크 응답 시간 같은 운영체제 지표도 함께 본다. 이번 학습에서는 PostgreSQL 쪽만 실험했다.</p>
+</section>
+<section class="card">
+<h3>4. 스키마 변경: 시간보다 잠금이 문제다</h3>
+<p><code>ALTER TABLE</code>은 대부분 테이블에 가장 강한 잠금(<code>ACCESS EXCLUSIVE</code>)을 잡는다. 이 잠금을 쥔 동안은 그 테이블의 읽기도 쓰기도 기다린다. 그래서 두 가지를 따로 봐야 한다.</p>
+<ol>
+<li><strong>잠금을 쥐는 시간</strong>: 카탈로그만 바꾸는 변경은 순식간이다. 테이블 전체를 새로 쓰거나 전부 읽어 확인하는 변경은 행 수에 비례해 오래 걸린다.</li>
+<li><strong>잠금을 얻을 때까지 기다리는 시간</strong>: 다른 트랜잭션이 그 테이블을 쓰고 있으면 <code>ALTER</code>는 기다린다. 기다리는 동안 그 뒤에 온 평범한 읽기도 <code>ALTER</code> 뒤에 줄을 선다. 앞에서 기다리는 잠금 요청과 충돌하는 요청은, 지금 잠금을 쥔 쪽과는 충돌하지 않더라도 그 뒤에서 기다리기 때문이다(실험 3-2).</li>
+</ol>
+<p>공식 문서 기준으로 변경 종류마다 결과가 다르다.</p>
+<table>
+<thead>
+<tr>
+<th>변경</th>
+<th>테이블을 새로 쓰나</th>
+<th>잠금</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>열 추가, 기본값 없음 또는 고정 기본값 (PostgreSQL 11부터)</td>
+<td>아니오. 카탈로그에 기본값만 적는다</td>
+<td><code>ACCESS EXCLUSIVE</code>, 짧음</td>
+</tr>
+<tr>
+<td>열 추가, <code>random()</code>처럼 매번 다른 기본값</td>
+<td>예</td>
+<td><code>ACCESS EXCLUSIVE</code>, 오래</td>
+</tr>
+<tr>
+<td>열 타입 변경 (<code>int</code> → <code>bigint</code>)</td>
+<td>대개 예 (<code>varchar</code> 길이를 늘리는 것처럼 저장 형식이 같으면 아니오)</td>
+<td><code>ACCESS EXCLUSIVE</code>, 오래</td>
+</tr>
+<tr>
+<td><code>SET NOT NULL</code></td>
+<td>아니오. 하지만 모든 행을 읽어 확인한다(이미 확인된 <code>CHECK (열 IS NOT NULL)</code>이 있으면 건너뜀)</td>
+<td><code>ACCESS EXCLUSIVE</code>. 확인하면 오래, 건너뛰면 짧음</td>
+</tr>
+<tr>
+<td><code>CHECK ... NOT VALID</code> 추가 뒤 <code>VALIDATE CONSTRAINT</code></td>
+<td>아니오</td>
+<td>추가는 <code>ACCESS EXCLUSIVE</code>를 짧게 잡음. 확인은 <code>SHARE UPDATE EXCLUSIVE</code>라서 읽기·쓰기를 막지 않음</td>
+</tr>
+<tr>
+<td><code>CREATE INDEX</code></td>
+<td>새 인덱스만 만든다</td>
+<td><code>SHARE</code>: 읽기는 되고 쓰기는 막힘</td>
+</tr>
+<tr>
+<td><code>CREATE INDEX CONCURRENTLY</code></td>
+<td>새 인덱스만 만든다</td>
+<td><code>SHARE UPDATE EXCLUSIVE</code>: 쓰기도 됨. 대신 테이블을 두 번 훑고, 실패하면 쓸 수 없는 인덱스가 남는다</td>
+</tr>
+</tbody>
+</table>
+<p>서비스를 멈추지 않는 스키마 변경의 기본 원칙은 셋이다.</p>
+<ol>
+<li><strong>잠금을 짧게</strong>: 테이블을 새로 쓰는 변경을 피하고, 확인이 필요한 제약조건은 <code>NOT VALID</code>로 먼저 걸고 나중에 확인한다.</li>
+<li><strong>기다림을 짧게</strong>: <code>SET lock_timeout</code>을 걸어, 잠금을 바로 못 얻으면 포기하고 다시 시도한다.</li>
+<li><strong>나눠서</strong>: 열 이름 바꾸기나 타입 바꾸기는 "새 열 추가 → 두 열에 함께 쓰기 → 옛 데이터 옮기기 → 읽기를 새 열로 → 옛 열 삭제" 순서로 여러 번에 나눠 배포한다(확장 후 축소, expand and contract).</li>
+</ol>
+</section>
+<section class="card">
+<h3>5. 버전 업그레이드와 다른 DB로 옮기기</h3>
+<p>PostgreSQL은 주 버전(16, 17)마다 5년 동안 버그와 보안 수정을 낸다(공식 버전 정책). 그 뒤에는 수정이 나오지 않으므로, 5년 안에 적어도 한 번은 주 버전을 올려야 한다. 주 버전 안의 작은 버전(17.11 → 17.12)은 데이터 파일 형식이 같아서 대개 프로그램만 바꾸고 다시 시작하면 된다. 다만 릴리스 노트에 인덱스 재생성 같은 추가 작업이 적혀 있는 경우가 있으니 확인한다.</p>
+<p>주 버전을 올리는 방법은 셋이다(공식 문서 근거).</p>
+<table>
+<thead>
+<tr>
+<th>방법</th>
+<th>하는 일</th>
+<th>멈추는 시간</th>
+<th>주의</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_dump</code> 후 복원</td>
+<td>데이터를 SQL로 뽑아 새 버전에 넣음</td>
+<td>데이터 크기에 비례해 길다</td>
+<td>가장 단순하고, 다른 DB로 옮길 때도 출발점</td>
+</tr>
+<tr>
+<td><code>pg_upgrade</code></td>
+<td>새 버전의 시스템 카탈로그를 만들고, 사용자 데이터 파일은 복사(기본)·하드링크·클론 중 하나로 넘겨받음</td>
+<td>복사 모드는 데이터 크기에 비례한다. 링크 모드는 파일을 복사하지 않아 짧다. 어느 쪽이든 서버를 내린 채로 한다</td>
+<td>확장 모듈이 새 버전에도 있어야 한다. 통계를 다시 모아야 한다. 링크 모드로 새 서버를 시작하면 옛 서버로 되돌아갈 수 없다</td>
+</tr>
+<tr>
+<td>논리 복제</td>
+<td>새 버전 서버를 구독자로 붙여 데이터를 따라오게 한 뒤 전환</td>
+<td>전환하는 순간만 멈춤(실험 4)</td>
+<td>테이블 정의(DDL)와 시퀀스는 복제되지 않는다. 기본 키가 없는 테이블은 수정·삭제를 옮기려면 따로 설정해야 한다</td>
+</tr>
+</tbody>
+</table>
+<p>다른 DBMS로 옮기는 일은 훨씬 크다. SQL 방언, 자료형, 트랜잭션 격리 수준의 기본값, 잠금 동작이 달라서, 애플리케이션 쿼리를 다시 시험해야 한다(3단계에서 본 격리 수준 차이). 데이터를 옮기는 방법은 둘이다. 점검 시간을 낼 수 있으면 쓰기를 멈추고 내보내기 → 변환 → 가져오기로 옮긴다. 멈출 수 없으면 변경 데이터 캡처(CDC)로 따라오게 한 뒤 전환한다. 그래서 "나중에 옮기면 된다"는 가정은 비싸다.</p>
+</section>
+<section class="card">
+<h3>6. 권한: 최소 권한과 행 수준 보안</h3>
+<p>PostgreSQL의 권한은 역할(role)에 준다. 사용자도 역할이고, 역할을 묶은 그룹도 역할이다.</p>
+<ul>
+<li><strong>최소 권한</strong>: 애플리케이션 계정, 읽기 전용 보고서 계정, 스키마 변경용 계정을 나누고, 각자 필요한 권한만 준다. 슈퍼유저로 애플리케이션을 돌리지 않는다.</li>
+<li><strong>행 수준 보안(RLS)</strong>: 테이블에 정책을 걸어, 같은 테이블에서도 역할이나 세션 설정에 따라 보이는 행을 거른다. 여러 고객사의 데이터를 한 테이블에 담는 서비스에서 쓴다.</li>
+<li><strong>RLS가 적용되지 않는 역할</strong>: 슈퍼유저, <code>BYPASSRLS</code> 속성의 역할, 그리고 테이블 주인(<code>FORCE ROW LEVEL SECURITY</code>를 걸지 않았을 때)이다(공식 문서 근거). 실험 5에서는 슈퍼유저와 테이블 주인만 직접 확인했다.</li>
+</ul>
+<p>DBMS를 고를 때 보안·규제 쪽에서 확인할 것은 아래 "선택할 때 확인할 것" 절에 모았다.</p>
+</section>
+<section class="card">
+<h3>7. 비용: 어디에 돈이 드나</h3>
+<p>직접 운영과 관리형 서비스(Amazon RDS, Aurora, Cloud SQL 등)는 돈이 드는 곳이 다르다.</p>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th>직접 운영 (가상 서버나 자체 서버)</th>
+<th>관리형 서비스</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>서버</td>
+<td>서버 비용</td>
+<td>인스턴스 시간당 비용. 대기 서버(Multi-AZ)를 두면 그만큼 더 낸다</td>
+</tr>
+<tr>
+<td>저장 공간</td>
+<td>디스크 비용</td>
+<td>저장 공간 GB당 비용, 제품에 따라 입출력 요청 수 비용</td>
+</tr>
+<tr>
+<td>백업</td>
+<td>백업 저장소 비용과 백업·복구 절차를 만드는 사람 시간</td>
+<td>백업 저장소 비용(일정 범위까지 포함되는 경우가 있음)</td>
+</tr>
+<tr>
+<td>복제·장애 조치</td>
+<td>복제, 감시, 자동 장애 조치 도구(Patroni 등)를 직접 구성</td>
+<td>설정으로 켬</td>
+</tr>
+<tr>
+<td>버전 업그레이드</td>
+<td>직접 계획하고 실행</td>
+<td>버튼이나 명령으로 실행하지만 계획은 여전히 사람 몫. 지원이 끝난 주 버전을 계속 쓰면 추가 요금(RDS 연장 지원)</td>
+</tr>
+<tr>
+<td>사람</td>
+<td>운영 경험이 있는 사람이 필요</td>
+<td>줄지만 없어지지 않는다(쿼리 튜닝, 스키마 변경, 용량 계획은 그대로)</td>
+</tr>
+<tr>
+<td>라이선스</td>
+<td>DBMS에 따라 다름</td>
+<td>요금에 포함되거나 따로 냄(상용 DBMS)</td>
+</tr>
+</tbody>
+</table>
+<p>라이선스는 DBMS마다 크게 다르다(각 공식 페이지 근거).</p>
+<ul>
+<li><strong>PostgreSQL</strong>: PostgreSQL License(BSD 계열). 상업적으로 써도, 고쳐서 팔아도 된다.</li>
+<li><strong>MySQL</strong>: 커뮤니티 판은 GPLv2, 그 밖에 상용 라이선스가 따로 있다.</li>
+<li><strong>MongoDB</strong>: 2018년 10월부터 커뮤니티 서버가 SSPL이다. OSI가 인정하는 오픈소스 라이선스가 아니다. MongoDB를 서비스로 파는 경우에 조건이 걸린다.</li>
+<li><strong>Redis</strong>: 7.4부터 RSALv2와 SSPLv1 중 고르는 방식이 됐고, 8.0부터 AGPLv3도 고를 수 있게 됐다. 7.2까지는 BSD였다.</li>
+</ul>
+<p>라이선스가 바뀐 예(Redis, MongoDB)가 있으므로, 쓰는 버전의 라이선스를 확인하고 바뀔 가능성도 위험으로 본다.</p>
+</section>
+<h2>실험</h2>
+<p>실행 방법은 모두 <code>lab</code> 폴더에서 <code>python py/10_operations.py &lt;실험 이름&gt;</code>이다. 실험용 서버가 꺼져 있거나 없으면 스크립트가 세 서버를 띄운다. 이미 있는 실험 데이터(볼륨)는 지우지 않지만, 설정이 바뀐 실험 컨테이너는 다시 만들어질 수 있다. 부하 프로그램 <code>pgbench</code>를 기존 <code>postgres</code> 컨테이너 안에서 돌리므로 그 서비스도 떠 있어야 한다. 처음부터 새로 만들려면 <code>python py/10_operations.py setup</code>을 먼저 돌린다. 끝나면 <code>python py/10_operations.py teardown</code>으로 서버와 볼륨을 지운다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>이름</th>
+<th>걸린 시간(이번 실행)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1-1. 접속마다 드는 메모리와 접속 수 상한</td>
+<td><code>conn_memory</code></td>
+<td>16초</td>
+</tr>
+<tr>
+<td>1-2. 접속 수와 처리량: 직접 vs 풀러</td>
+<td><code>conn_throughput</code>, <code>cpu_limit</code></td>
+<td>218초, 277초</td>
+</tr>
+<tr>
+<td>1-3. 접속을 매번 새로 여는 비용</td>
+<td><code>conn_cost</code></td>
+<td>132초</td>
+</tr>
+<tr>
+<td>1-4. 트랜잭션 풀링에서 깨지는 것</td>
+<td><code>pool_pitfalls</code></td>
+<td>1초 안</td>
+</tr>
+<tr>
+<td>2. 느린 쿼리, 막힌 세션, 오래 열린 트랜잭션 찾기</td>
+<td><code>monitoring</code></td>
+<td>15초(2회차), 14초(3회차)</td>
+</tr>
+<tr>
+<td>3-1. <code>ALTER TABLE</code> 종류별 시간과 막힌 쓰기</td>
+<td><code>schema_change</code></td>
+<td>41초</td>
+</tr>
+<tr>
+<td>3-2. 잠금 대기 줄과 <code>lock_timeout</code></td>
+<td><code>lock_queue</code></td>
+<td>19초</td>
+</tr>
+<tr>
+<td>4. 논리 복제로 16 → 17 옮기기</td>
+<td><code>upgrade</code></td>
+<td>18초</td>
+</tr>
+<tr>
+<td>5. 최소 권한과 행 수준 보안</td>
+<td><code>security</code></td>
+<td>1초</td>
+</tr>
+</tbody>
+</table>
+<p>처음에는 <code>pg-ops</code>에 CPU를 "시간 총량 2개분"(<code>cpus: 2.0</code>)으로 줬다. 그 설정에서 서버에 직접 붙는 처리량이 이상하게 낮아서 원인을 찾았고(실험 1-2의 결과 ②), "코어 2개 고정"으로 바꿔 실험 1을 다시 쟀다.</p>
+<p>그 두 번째 측정에서도 스크립트가 CPU 설정을 바꿀 때 시간 총량 제한을 지우지 못해, "코어 2개 고정"의 일부 회차에 제한이 남아 있었다. 그래서 설정을 바꾸는 방법을 고치고, 실행마다 컨테이너 안에서 본 실제 설정(<code>cpu.max</code>, <code>cpuset.cpus.effective</code>)을 출력에 남기게 한 뒤 실험 1-2, 1-3, 3-1, 3-2, 4를 다시 쟀다. 아래 표의 실험 1-2, 1-3, 3, 4 수치는 이 마지막 측정 값이다. 실험 1-2 결과 ②의 "시간 총량 2개분" 줄을 빼면 모두 코어 2개 고정에 시간 총량 제한이 없는 상태다(<code>cpu.max max 100000</code>, 코어 2-3). 실험 1-2, 1-3은 실험마다 이 상태를 출력에 남겼고, 실험 3과 4는 같은 실행에서 이 상태로 되돌린 것을 출력한 뒤에 돌았다. 실험 1-1, 1-4, 2, 5는 CPU 설정에 따른 차이를 비교하지 않아서 다시 재지 않았다.</p>
+<section class="card">
+<h3>실험 1-1. 접속마다 드는 메모리와 접속 수 상한</h3>
+<p><strong>목적</strong>: 쉬는 접속을 많이 열어 두면 서버 메모리가 얼마나 느는지, 상한을 넘으면 무슨 일이 생기는지 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>서버에 직접 접속 100개를 열고, 각자 시스템 카탈로그를 한 번 읽게 했다(<code>SELECT count(*) FROM pg_class</code>). 그 뒤 아무것도 안 한다.</li>
+<li>메모리는 두 가지로 쟀다.<ul>
+<li>컨테이너 전체 메모리: <code>docker stats</code>의 사용량. 100개를 열기 전과 연 뒤를 비교했다.</li>
+<li>접속 프로세스마다 혼자 쓰는 메모리: 컨테이너 안의 <code>/proc/&lt;프로세스 번호&gt;/smaps_rollup</code>에서 <code>Private_Clean</code>과 <code>Private_Dirty</code>를 더했다.</li>
+</ul>
+</li>
+<li>이어서 접속을 더 열어 상한에서 실패하는 것을 봤다. 그다음 같은 100개를 풀러를 거쳐 열었다.</li>
+<li>4번 실행했다. 실행할 때의 CPU 설정은 출력에 남기지 않았다. 메모리 값 4개는 거의 같았다.</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>접속 100개를 연 뒤 컨테이너 메모리 증가</td>
+<td>+156.2 / +156.4 / +156.8 / +156.6 MiB (접속당 1.56–1.57 MiB)</td>
+</tr>
+<tr>
+<td>접속 프로세스 하나가 혼자 쓰는 메모리 (가운데)</td>
+<td>1.31–1.32 MiB</td>
+</tr>
+<tr>
+<td>같은 값에 나눠 쓰는 메모리까지 나눠 더한 값(Pss, 가운데)</td>
+<td>1.46–1.48 MiB</td>
+</tr>
+<tr>
+<td>상한에서 일어난 일</td>
+<td>서버의 클라이언트 접속이 120개가 되자 다음 접속이 <code>FATAL: sorry, too many clients already</code>로 거절됨</td>
+</tr>
+<tr>
+<td>풀러를 거쳐 클라이언트 100개</td>
+<td>서버의 클라이언트 접속 수가 늘지 않음 (마지막 실행: 확인용 접속 포함 2개)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>쉬는 접속 하나는 약 1.6 MiB였다. 단순히 곱하면 접속 1,000개는 약 1.5 GiB다. 이 실험의 메모리 한도(1 GiB) 안에서는 잴 수 없는 값이라 직접 확인하지는 않았다(계산). 접속이 정렬·해시 같은 큰 작업을 하면 그때 더 쓴다. 이번에는 쉬는 접속만 쟀다.</li>
+<li>상한을 넘은 접속은 기다리지 않고 바로 실패했다. 애플리케이션 서버를 늘리는 순간 이 오류가 나기 쉽다. "애플리케이션 서버 수 × 서버마다의 풀 크기"가 <code>max_connections</code>를 넘지 않게 계산해야 한다.</li>
+<li>이번 실험의 접속 계정(<code>study</code>)은 슈퍼유저라서, 슈퍼유저용으로 남겨 두는 자리(<code>superuser_reserved_connections</code>, 기본 3)까지 썼다. 일반 계정은 그보다 3개 적게 연다. <code>reserved_connections</code>(PostgreSQL 16부터, 기본 0)를 쓰면 그만큼 더 줄고, 이미 붙어 있는 관리용 접속도 빼야 한다(공식 문서 근거).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 1-2. 접속 수와 처리량: 직접 vs 풀러</h3>
+<p><strong>목적</strong>: 같은 부하를 서버에 직접 보낼 때와 풀러를 거칠 때, 접속 수에 따라 처리량이 어떻게 변하는지 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>부하: <code>pgbench -S</code>. 기본 키로 한 행을 읽는 트랜잭션이다. 테이블은 <code>pgbench_accounts</code> 100만 행(scale 10)이다.</li>
+<li>측정마다 10초. 결과 ①은 일곱 경우를 회차마다 순서를 돌려 3회 쟀다.</li>
+<li>풀러는 트랜잭션 풀링, 서버 접속 최대 16개(<code>default_pool_size = 16</code>)다.</li>
+<li>결과 ②의 "처리 1건당 서버 CPU"는 <code>pg-ops</code> 컨테이너의 cgroup 통계(<code>cpu.stat</code>의 <code>usage_usec</code>) 증가분을, <code>pgbench</code>가 보고한 실제 처리 건수로 나눈 값이다.<ul>
+<li>분자는 컨테이너 전체의 CPU다. 풀러와 <code>pgbench</code>가 쓴 CPU는 빠지고, 서버의 백그라운드 작업은 섞인다.</li>
+<li>"제한에 걸린 구간"은 같은 파일의 <code>nr_throttled</code> / <code>nr_periods</code>다. 구간 하나는 0.1초다(<code>cpu.max</code>의 <code>200000 100000</code>으로 확인). 이 값은 제한이 걸린 구간의 비율일 뿐, 멈춘 시간의 비율은 아니다.</li>
+<li>"제한으로 멈춘 시간 합"은 같은 파일의 <code>throttled_usec</code> 증가분이다. 10초 측정에서 10초를 넘는 것은 코어마다 멈춘 시간을 더한 값이기 때문으로 본다(추측).</li>
+</ul>
+</li>
+</ul>
+<p><strong>결과 ①: 코어 2개 고정</strong> (<code>conn_throughput</code>, 초당 트랜잭션 3회 가운데, 시간 총량 제한 없음을 출력으로 확인)</p>
+<table>
+<thead>
+<tr>
+<th>경로</th>
+<th>접속 수</th>
+<th>초당 (3회 값)</th>
+<th>평균 응답</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>직접</td>
+<td>8</td>
+<td>33,222 (35,885 / 31,209 / 33,222)</td>
+<td>0.241 ms</td>
+</tr>
+<tr>
+<td>직접</td>
+<td>32</td>
+<td>28,881 (30,025 / 17,919 / 28,881)</td>
+<td>1.108 ms</td>
+</tr>
+<tr>
+<td>직접</td>
+<td>100</td>
+<td>23,270 (23,270 / 18,190 / 24,272)</td>
+<td>4.297 ms</td>
+</tr>
+<tr>
+<td>풀러</td>
+<td>8</td>
+<td>25,765 (28,845 / 24,260 / 25,765)</td>
+<td>0.310 ms</td>
+</tr>
+<tr>
+<td>풀러</td>
+<td>32</td>
+<td>30,012 (30,012 / 27,680 / 32,377)</td>
+<td>1.066 ms</td>
+</tr>
+<tr>
+<td>풀러</td>
+<td>100</td>
+<td>25,941 (25,287 / 25,941 / 27,232)</td>
+<td>3.855 ms</td>
+</tr>
+<tr>
+<td>풀러</td>
+<td>400</td>
+<td>26,716 (25,960 / 26,716 / 27,747)</td>
+<td>14.972 ms</td>
+</tr>
+</tbody>
+</table>
+<p>평균 응답은 회차별 평균 응답의 가운데 값이다. 실패한 트랜잭션은 모든 측정에서 0건이었다.</p>
+<p><strong>결과 ②: CPU를 주는 방법에 따라</strong> (<code>cpu_limit</code>, 3회 가운데)</p>
+<table>
+<thead>
+<tr>
+<th>CPU 설정</th>
+<th>경로, 접속 수</th>
+<th>초당 (3회 값)</th>
+<th>처리 1건당 서버 CPU (3회 가운데)</th>
+<th>제한에 걸린 구간 (3회)</th>
+<th>제한으로 멈춘 시간 합 (3회 범위)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>코어 2개 고정</td>
+<td>직접 8</td>
+<td>24,636 (33,941 / 24,636 / 21,980)</td>
+<td>81 µs</td>
+<td>제한 없음</td>
+<td>0초</td>
+</tr>
+<tr>
+<td>코어 2개 고정</td>
+<td>직접 100</td>
+<td>20,013 (20,368 / 19,317 / 20,013)</td>
+<td>102 µs</td>
+<td>제한 없음</td>
+<td>0초</td>
+</tr>
+<tr>
+<td>코어 2개 고정</td>
+<td>풀러 8</td>
+<td>24,625 (24,625 / 18,955 / 25,403)</td>
+<td>65 µs</td>
+<td>제한 없음</td>
+<td>0초</td>
+</tr>
+<tr>
+<td>코어 2개 고정</td>
+<td>풀러 100</td>
+<td>23,749 (23,749 / 22,480 / 29,642)</td>
+<td>78 µs</td>
+<td>제한 없음</td>
+<td>0초</td>
+</tr>
+<tr>
+<td>시간 총량 2개분</td>
+<td>직접 8</td>
+<td>8,207 (8,207 / 9,576 / 6,552)</td>
+<td>245 µs</td>
+<td>100/105, 101/106, 101/106</td>
+<td>46.85–48.18초</td>
+</tr>
+<tr>
+<td>시간 총량 2개분</td>
+<td>직접 100</td>
+<td>10,078 (8,198 / 10,078 / 11,004)</td>
+<td>204 µs</td>
+<td>110/116, 102/108, 104/109</td>
+<td>128.36–136.04초</td>
+</tr>
+<tr>
+<td>시간 총량 2개분</td>
+<td>풀러 8</td>
+<td>20,104 (20,104 / 15,722 / 27,028)</td>
+<td>100 µs</td>
+<td>97/104, 89/104, 95/105</td>
+<td>8.08–14.57초</td>
+</tr>
+<tr>
+<td>시간 총량 2개분</td>
+<td>풀러 100</td>
+<td>12,859 (12,859 / 12,247 / 18,447)</td>
+<td>151 µs</td>
+<td>89/104, 88/106, 94/104</td>
+<td>14.47–22.60초</td>
+</tr>
+</tbody>
+</table>
+<p>같은 회차의 두 설정을 나란히 놓으면 아래와 같다. 처리 1건당 CPU 비는 로그에 정수 µs로 찍힌 값끼리 나눈 것이다.</p>
+<table>
+<thead>
+<tr>
+<th>경로, 접속 수</th>
+<th>처리량 비 (코어 고정 ÷ 시간 총량, 1 / 2 / 3회)</th>
+<th>처리 1건당 CPU 비 (시간 총량 ÷ 코어 고정, 1 / 2 / 3회)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>직접 8</td>
+<td>4.14 / 2.57 / 3.35배</td>
+<td>4.15 / 2.63 / 3.42배</td>
+</tr>
+<tr>
+<td>직접 100</td>
+<td>2.48 / 1.92 / 1.82배</td>
+<td>2.52 / 1.89 / 1.85배</td>
+</tr>
+<tr>
+<td>풀러 8</td>
+<td>1.22 / 1.21 / 0.94배</td>
+<td>1.54 / 1.58 / 1.23배</td>
+</tr>
+<tr>
+<td>풀러 100</td>
+<td>1.85 / 1.84 / 1.61배</td>
+<td>1.94 / 2.06 / 1.88배</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>"시간 총량 2개분"은 코어를 고정하지 않고(가상 머신의 16개 모두), 0.1초마다 CPU 시간을 코어 2개분(0.2초)까지만 쓰게 하는 설정이다. 쿠버네티스의 CPU limit도 같은 방식(CFS 할당량)이다(공식 문서 근거).</li>
+<li>"코어 2개 고정"(<code>cpuset</code>)은 이 컨테이너가 쓸 수 있는 코어를 2번과 3번으로 정할 뿐, 다른 컨테이너가 그 코어를 쓰는 것은 막지 않는다(공식 문서 근거). 이번에는 <code>pgbench</code>가 도는 <code>postgres</code> 컨테이너의 코어를 따로 정하지 않았다.</li>
+<li>두 설정은 코어 배치(2개 고정 대 16개 전체)와 시간 총량 제한이 함께 다르다. 회차마다 코어 고정을 먼저 돌렸고, <code>pgbench</code>를 돌린 컨테이너의 코어는 정하지 않았다. 그래서 아래 비율은 "두 설정 조합의 차이"이지, 시간 총량 제한 하나만의 효과는 아니다.</li>
+<li>고치기 전 측정(코어 고정의 일부 회차에 제한이 남은 측정)은 비교에서 뺐다. 그 측정에서 두 설정이 깨끗했던 한 쌍(직접 8, 28,690 대 10,747)도 같은 방향이었다.</li>
+</ul>
+<p><strong>해석</strong></p>
+<ul>
+<li>코어 2개를 고정하면, 이번 읽기 부하에서는 직접과 풀러의 처리량이 비슷했다(초당 약 2만–3만). 다만 회차마다 흔들림이 컸다(예: 결과 ②의 코어 고정 직접 8은 21,980–33,941). 접속을 8에서 100으로 늘리면 직접은 가운데 33,222에서 23,270으로 약 30% 떨어졌고(결과 ②에서는 24,636에서 20,013), 풀러는 25,765에서 25,941로 거의 같았다. 평균 응답은 둘 다 크게 늘었다(약 0.2–0.3 ms → 약 4 ms). 회차 흔들림(직접 32의 17,919–30,025)이 커서, 직접과 풀러의 차이를 단정하려면 더 많은 회차가 필요하다. 쓰기나 잠금이 많은 부하에서는 다를 수 있다.</li>
+<li>풀러의 분명한 이점은 접속 수였다. 클라이언트 400개를 받으면서 서버 접속은 설정 상한인 16개 안에서만 열었고, 처리량도 유지했다. 직접 접속으로는 400개를 열 수 없다(상한 120). 부하 중 서버 접속이 실제로 몇 개까지 열렸는지는 기록하지 않았다.</li>
+<li>CPU를 시간 총량으로 묶으면 직접 접속의 처리량이 3회 모두 크게 낮았다. 같은 회차끼리 직접 8은 2.57–4.14배, 직접 100은 1.82–2.48배 낮았다. 처리 1건당 서버 CPU도 1.85–4.15배 늘었다.</li>
+<li>풀러를 거치면 차이가 작았다. 풀러 8은 0.94–1.22배로 거의 같았다. 그런데 풀러 8도 104–105개 구간 중 89–97개에서 제한에 걸렸다. 그래서 "제한에 걸린 구간이 많다 = 처리량이 떨어진다"는 아니다. 대신 제한으로 멈춘 시간 합은 직접 8(약 47–48초)보다 풀러 8(약 8–15초)이 훨씬 작았다.</li>
+<li>왜 처리 1건당 CPU가 늘었는지는 재지 않았다(추측만 있다). 생각할 수 있는 원인은 셋이다.<ol>
+<li>할당량이 끝나 멈춘 프로세스가 잠금을 쥐고 있으면, 다른 프로세스가 그 잠금을 기다리며 CPU를 쓴다.</li>
+<li>서버 프로세스가 16개 코어에 흩어져 돌면서 CPU 캐시를 덜 활용한다.</li>
+<li>측정 범위 문제: 분자는 <code>pg-ops</code> 컨테이너 전체의 CPU라서 서버 쪽 다른 작업도 들어 있다.</li>
+</ol>
+</li>
+<li>풀러가 동시에 일하는 서버 접속 수를 줄여서 덜 다퉜다는 설명도 추측이다. 스크립트 밖에서 활성 접속 수를 표본으로 세어 본 진단은 표본 수가 적고(43–346개), "active"가 CPU에서 도는 중이라는 뜻도 아니어서 근거로 쓰지 않았다.</li>
+<li>운영에서 얻을 교훈: 컨테이너에서 DB를 돌릴 때 CPU를 시간 총량으로 제한하면, 같은 CPU 양이라도 코어를 고정할 때보다 처리량이 낮아질 수 있다. 이번 읽기 부하에서 직접 접속은 같은 회차끼리 1.82–4.14배 낮았다. 풀러 경로에서는 두 설정의 차이가 작았다(풀러 8: 0.94–1.22배). 그 이유와, 다른 부하에서 얼마나 차이 날지는 따로 재야 한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 1-3. 접속을 매번 새로 여는 비용</h3>
+<p><strong>목적</strong>: 요청마다 접속을 새로 열고 닫으면 얼마나 비싼지 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>Python: 접속 열기 → <code>SELECT 1</code> → 닫기를 200번 했다. 비교로 열린 접속 하나에서 <code>SELECT 1</code>만 200번 했다. 서버 직접과 풀러 각각.</li>
+<li><code>pgbench</code>: 같은 Docker 네트워크 안에서 <code>pgbench -S -c 8</code>을 10초씩 돌렸다. 접속을 유지할 때와 트랜잭션마다 새로 열 때(<code>-C</code>)를 비교했다. 3회.</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>서버에 직접</th>
+<th>풀러를 거쳐</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python, 열기+<code>SELECT 1</code>+닫기 (가운데 / 느린 쪽 1%(p99))</td>
+<td>10.14 ms / 39.81 ms</td>
+<td>19.51 ms / 40.90 ms</td>
+</tr>
+<tr>
+<td>Python, 열린 접속에서 <code>SELECT 1</code> (가운데)</td>
+<td>0.23 ms</td>
+<td>0.93 ms</td>
+</tr>
+<tr>
+<td><code>pgbench</code>, 접속 유지 (초당, 3회)</td>
+<td>37,555 / 28,658 / 32,411</td>
+<td>30,501 / 27,581 / 25,404</td>
+</tr>
+<tr>
+<td><code>pgbench</code>, 트랜잭션마다 새 접속 (초당, 3회)</td>
+<td>376 / 362 / 363</td>
+<td>618 / 560 / 617</td>
+</tr>
+<tr>
+<td><code>pgbench</code>, 트랜잭션마다 새 접속의 평균 응답 (3회)</td>
+<td>21.273 / 22.101 / 22.061 ms</td>
+<td>12.949 / 14.279 / 12.969 ms</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>접속을 매번 새로 열면, 서버에 직접 붙을 때 처리량이 약 79–100분의 1로 떨어졌다. Python으로 잰 "열기 + <code>SELECT 1</code> + 닫기"가 가운데 10.14 ms로, 열린 접속의 <code>SELECT 1</code>(0.23 ms)보다 약 44배 비쌌다. 이 10 ms에는 여는 일, 쿼리 하나, 닫는 일이 모두 들어 있다.</li>
+<li>무엇이 비싼지는 나눠 재지 않았다. 후보는 서버 프로세스 띄우기, 비밀번호 확인, 카탈로그 캐시 채우기다(추측). 이 실험의 비밀번호 확인 방식(SCRAM)은 반복 계산을 주로 클라이언트 쪽에서 하므로, 그 비용은 서버보다 접속하는 프로그램 쪽에서 든다(공식 문서 근거).</li>
+<li><code>pgbench</code>로 8개가 동시에 매번 새로 열 때는 풀러를 거치는 쪽이 직접보다 1.55–1.70배 많이 처리했다. 풀러는 서버 접속을 다시 쓰고, 클라이언트의 비밀번호 확인만 풀러가 한다. 그래도 접속을 유지할 때의 약 41–49분의 1이었다.</li>
+<li>반대로 Python에서 하나씩 차례로 열 때는 풀러를 거치는 쪽이 느렸다(가운데 19.51 ms 대 10.14 ms). 두 측정은 조건이 다르다(Python은 Docker 밖에서 하나씩, <code>pgbench</code>는 Docker 네트워크 안에서 8개 동시). <code>pgbench</code> 직접의 새 접속 응답(약 21–22 ms)이 Python(10.14 ms)보다 긴 것은 동시에 여는 경합 때문일 수 있다(추측). 실행 위치, 클라이언트 프로그램, 쿼리가 모두 달라서 원인을 가리지 못했다.</li>
+<li>열린 접속에서는 풀러가 한 단계를 더 거쳐 <code>SELECT 1</code> 응답이 느렸다(0.23 → 0.93 ms). 200번씩 한 번만 잰 값이고, 고치기 전 측정에서는 0.23 → 0.36 ms였다. "조금 느려진다"는 방향만 믿을 수 있다.</li>
+<li>그래서 애플리케이션 안의 풀은 기본이다. 풀러는 애플리케이션 풀을 대신하지 않는다. 접속을 오래 들고 있지 못하는 환경(서버리스 함수, 짧게 사는 작업)이나 접속 수가 상한을 넘는 환경에서 더한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 1-4. 트랜잭션 풀링에서 깨지는 것</h3>
+<p><strong>목적</strong>: 트랜잭션 풀링에서 세션 단위 기능이 어떻게 깨지는지 직접 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>풀러에 서버 접속을 1개만 쓰는 연결(<code>study1</code>, <code>pool_size=1</code>)을 따로 만들었다. 클라이언트 A와 B가 이 연결로 접속하면 늘 같은 서버 접속을 나눠 쓴다. 실제 풀에서 "가끔" 일어나는 일을 "매번" 일어나게 한 것이다.</li>
+<li>실제로 A와 B의 서버 프로세스 번호가 같았다(마지막 실행에서 둘 다 549).</li>
+<li>다섯 번 실행했다. 처음 세 번은 ④에서 멈췄고(아래 설명), 고친 뒤 두 번은 결과가 같았다. ①–③은 다섯 번 모두 같았다.</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>기능</th>
+<th>A가 한 일</th>
+<th>B에게 일어난 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 세션 설정</td>
+<td><code>SET statement_timeout = '20ms'</code></td>
+<td>B가 본 값도 <code>20ms</code>. B의 <code>SELECT pg_sleep(0.1)</code>이 시간 초과로 취소됨</td>
+</tr>
+<tr>
+<td>② SQL <code>PREPARE</code></td>
+<td><code>PREPARE q AS SELECT 1</code></td>
+<td>B가 같은 이름으로 만들자 <code>prepared statement "q" already exists</code></td>
+</tr>
+<tr>
+<td>③ 세션 단위 권고 잠금</td>
+<td><code>pg_try_advisory_lock(42)</code> → 잡음</td>
+<td>B도 같은 잠금 42를 "잡았다"고 받음. 상호 배제가 안 됨</td>
+</tr>
+<tr>
+<td>④ 행 수준 보안 + 세션 설정</td>
+<td><code>SET app.tenant = '1'</code> 뒤 조회 → 고객사 1의 행 5개</td>
+<td>아무 설정도 안 한 B가 고객사 1의 행 5개를 봄</td>
+</tr>
+<tr>
+<td>④ 고친 방법</td>
+<td>트랜잭션 안에서 <code>SET LOCAL app.tenant = '2'</code> → 고객사 2의 행 5개</td>
+<td>트랜잭션이 끝난 뒤 B는 0행</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>트랜잭션 풀링에서 세션 설정은 "내 설정"이 아니라 "그 서버 접속의 설정"이다. 다음에 그 접속을 받는 클라이언트에게 넘어간다.</li>
+<li>④가 가장 위험하다. 고객사마다 데이터를 거르는 장치가 다른 고객사의 데이터를 보여 주는 장치가 됐다. 트랜잭션 풀링에서는 <code>SET LOCAL</code>(트랜잭션이 끝나면 사라짐)을 쓰거나, 설정 대신 쿼리 조건에 고객사 번호를 넣어야 한다.</li>
+<li><code>SET LOCAL</code>도 완전하지 않다. 이번 성공 실행은 앞 클라이언트의 세션 값을 먼저 <code>RESET</code>한 뒤에 쟀다. 그 서버 접속에 누군가 세션 <code>SET</code>으로 남긴 값이 있으면, 트랜잭션이 끝난 뒤 그 값이 다시 살아난다(공식 문서 근거). 또 이번에는 애플리케이션 계정이 고객사 번호를 스스로 정했다. 그래서 "누가 고객사 번호를 확인하고 설정하나"가 정책만큼 중요하다. 쿼리 조건으로 거르는 방식은 조건을 빠뜨린 쿼리를 DB가 막아 주지 않는다.</li>
+<li>첫 실행에서는 ④의 정책을 <code>current_setting('app.tenant', true)::int</code>로 썼다. A가 <code>RESET</code>한 뒤 B가 조회하자 <code>invalid input syntax for type integer: ""</code> 오류가 났다. 사용자 정의 설정은 한 번 설정된 뒤에는 <code>RESET</code>해도 NULL이 아니라 빈 문자열을 돌려줬다. 그래서 정책을 <code>NULLIF(..., '')::int</code>로 고쳤다.</li>
+<li>두 번째와 세 번째 실행에서는 역할(<code>app_user</code>)을 지우고 다시 만든 탓에 <code>permission denied</code>가 났다. 풀러가 쥐고 있던 서버 접속이 지운 역할로 로그인한 채 남아 있었던 것으로 본다(추측. 당시 서버 접속의 역할 번호를 기록하지 않았다. 역할을 지우기 전에 그 접속을 끊게 고친 뒤로는 오류가 나지 않았다). 풀러를 쓸 때는 역할을 바꾼 뒤 풀러의 서버 접속도 새로 맺어야 한다(PgBouncer 관리 명령 <code>RECONNECT</code> 등, 공식 문서 근거). 스크립트는 역할을 지우기 전에 그 역할의 서버 접속을 끊게 고쳤다.</li>
+<li>드라이버가 자동으로 만드는 프로토콜 수준의 준비된 문장은 PgBouncer가 <code>max_prepared_statements</code>로 따라가며 처리한다(1.24부터 기본값 200). SQL로 쓰는 <code>PREPARE</code>는 처리하지 않는다(공식 문서 근거, ②가 그 경우).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 느린 쿼리, 막힌 세션, 오래 열린 트랜잭션 찾기</h3>
+<p><strong>목적</strong>: 운영에서 쓰는 시스템 뷰로 실제 문제를 찾아본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>느린 쿼리: <code>pg_stat_statements</code>를 비운 뒤 세 쿼리를 돌렸다.<ul>
+<li>A: 기본 키로 한 행 읽기 20,000번</li>
+<li>B: 인덱스 없는 열로 걸러 합계 5번</li>
+<li>C: 기본 키 범위로 개수 세기 200번</li>
+</ul>
+</li>
+<li>막힌 세션: 세션 <code>holder</code>가 한 행을 고치고 커밋하지 않은 채 쉰다. 세션 <code>waiter</code>가 같은 행을 고치려다 기다린다. 2초 뒤 <code>pg_stat_activity</code>를 본다.</li>
+<li>오래 열린 트랜잭션과 <code>VACUUM</code>: <code>holder</code>가 열려 있는 동안 다른 행 99,999개를 고치고 <code>VACUUM</code>한다(이 테이블은 자동 VACUUM을 꺼 둠). 그다음 <code>holder</code>에 <code>idle_in_transaction_session_timeout = '3s'</code>를 건다.</li>
+<li>3번 실행했다. 1회차는 아래 설명한 두 문제를 고치기 전이다. 수치는 2, 3회차 값이다.</li>
+</ul>
+<p><strong>결과 ①: <code>pg_stat_statements</code></strong> (3회차)</p>
+<table>
+<thead>
+<tr>
+<th>정렬</th>
+<th>1위</th>
+<th>2위</th>
+<th>3위</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>전체 시간 순</td>
+<td>A: 20,000번, 전체 293.1 ms, 평균 0.015 ms</td>
+<td>B: 5번, 전체 154.0 ms, 평균 30.795 ms</td>
+<td>C: 200번, 전체 65.2 ms, 평균 0.326 ms</td>
+</tr>
+<tr>
+<td>한 번 평균 시간 순</td>
+<td>B</td>
+<td>C</td>
+<td>A</td>
+</tr>
+</tbody>
+</table>
+<p>2회차도 순서가 같았다(전체 시간 A 294.1 ms, B 198.7 ms, C 60.1 ms).</p>
+<p><strong>결과 ②: 막힌 세션과 <code>VACUUM</code></strong> (2, 3회차 같음)</p>
+<table>
+<thead>
+<tr>
+<th>본 것</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pg_stat_activity</code>의 <code>holder</code></td>
+<td>상태 <code>idle in transaction</code>, 기다리는 것 <code>ClientRead</code>, 트랜잭션 연 지 2.0초</td>
+</tr>
+<tr>
+<td><code>pg_stat_activity</code>의 <code>waiter</code></td>
+<td>상태 <code>active</code>, 기다리는 것 <code>Lock</code> / <code>transactionid</code>, <code>pg_blocking_pids</code> = <code>holder</code>의 번호</td>
+</tr>
+<tr>
+<td><code>holder</code>가 열린 채 <code>VACUUM</code></td>
+<td><code>tuples: 0 removed, 199999 remain, 99999 are dead but not yet removable</code></td>
+</tr>
+<tr>
+<td>범인 찾기 쿼리</td>
+<td><code>holder</code>가 맨 위: <code>age(backend_xid)</code> 3, <code>backend_xmin</code> 없음</td>
+</tr>
+<tr>
+<td><code>holder</code>에 3초 제한을 건 뒤</td>
+<td>서버가 <code>holder</code>의 접속을 끊고 <code>waiter</code>가 풀림. 제한을 건 때부터 <code>waiter</code>가 끝날 때까지 3.01–3.02초 (<code>waiter</code>의 전체 대기 5.84–5.87초). <code>holder</code>가 끊긴 시각은 따로 재지 않았다</td>
+</tr>
+<tr>
+<td>그 뒤 <code>VACUUM</code></td>
+<td><code>tuples: 100001 removed, 100000 remain, 0 are dead but not yet removable</code></td>
+</tr>
+<tr>
+<td>테이블 크기</td>
+<td><code>VACUUM</code> 전후 모두 6.91 MiB</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>전체 시간 순 1위는 한 번에 0.015 ms짜리 빠른 쿼리 A였다. 아주 자주 불리면 느린 쿼리 B보다 서버 시간을 더 쓴다. 평균 시간만 보면 B만 고치게 된다. 두 순서를 함께 본다.</li>
+<li>1회차에서는 A가 20,000번이 아니라 19,341번으로 잡혔고(나머지는 다른 줄), C는 167번과 28번 두 줄이 보였다(200번 중 나머지 5번은 출력에 없었다. 계산으로는 두 인자의 자료형이 섞인 경우다). Python 드라이버(psycopg)는 작은 정수를 2바이트 정수로, 큰 정수를 4바이트 정수로 보낸다. 자료형이 다르면 비교 연산자나 형 변환이 달라져 분석된 쿼리 구조가 바뀌고, <code>pg_stat_statements</code>는 그 구조로 쿼리를 묶기 때문에 다른 줄로 셌다(공식 문서 근거). 스크립트의 입력값으로 계산하면 A에서 2바이트 범위의 값은 659개로, 20,000 − 19,341과 맞는다. 다만 출력은 순위 상위 3개까지만 보여서, A의 나머지 659번과 C의 나머지 5번이 다른 줄에 잡혔다는 것은 계산과 맞을 뿐 직접 보지 못했다(추측). 2회차부터는 4바이트 정수로 맞춰 보냈고, A 20,000번과 C 200번이 각각 한 줄로 잡혔다(직접 측정). 운영에서도 같은 쿼리가 여러 줄로 쪼개져 순위가 낮게 보일 수 있다.</li>
+<li>1회차의 범인 찾기 쿼리는 <code>backend_xmin</code>만 봐서 <code>holder</code>를 놓치고 <code>waiter</code>를 가리켰다. 쉬고 있는 READ COMMITTED 트랜잭션은 스냅샷(<code>backend_xmin</code>)이 없고 자기 트랜잭션 번호(<code>backend_xid</code>)만 있다. 그래도 <code>VACUUM</code>을 막는다. 그래서 둘 다 봐야 한다.</li>
+<li><code>idle_in_transaction_session_timeout</code>은 "커밋을 잊은 트랜잭션"을 서버가 끊어 준다. 끊긴 트랜잭션은 롤백된다. 애플리케이션이 그 접속을 다시 쓰려 하면 오류가 난다.</li>
+<li>이번 <code>VACUUM</code>은 죽은 행 자리를 재사용할 수 있게 표시했을 뿐, 파일 크기는 줄지 않았다(4단계와 같은 결과). 일반 <code>VACUUM</code>도 테이블 끝의 페이지가 통째로 비어 있으면 잘라 내 파일을 줄일 수 있다. 이번에는 거의 모든 행을 고쳐 새 버전이 테이블 뒤쪽에 쓰였으므로, 끝 페이지가 비지 않았다(추측).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3-1. <code>ALTER TABLE</code> 종류별 시간과 막힌 쓰기</h3>
+<p><strong>목적</strong>: 스키마 변경마다 걸리는 시간, 테이블을 새로 쓰는지, 그동안 다른 쓰기가 막히는지 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li><code>pg-ops</code> 안에 2단계와 같은 방식으로 <code>orders</code> 100만 행(변경 전 59 MB)을 새로 만들었다. 회차마다 새로 만들었고 3회 쟀다. 한 회차 안에서는 아래 변경을 표의 순서대로 같은 테이블에 이어서 했다. 그래서 뒤의 변경일수록 앞의 변경이 남긴 열과 인덱스가 있는 상태에서 시작한다.</li>
+<li>다른 접속(프로브)에서 한 행을 고치는 <code>UPDATE</code>를 보내고, 끝나면 20 ms 쉬고 다시 보냈다. 평소 이 <code>UPDATE</code>는 가운데 2.24–3.76 ms였다.</li>
+<li>변경마다 걸린 시간(Python에서 잰 왕복 시간), 그 시간과 겹친 <code>UPDATE</code>의 응답 시간과 개수, 테이블 파일 번호(<code>pg_relation_filenode</code>)가 바뀌었는지(= 테이블을 새로 썼는지)를 기록했다.</li>
+<li>프로브는 앞 <code>UPDATE</code>가 끝나야 다음을 보낸다. 그래서 쓰기가 막히면 그동안 표본이 하나만 생기고, 그 하나의 응답 시간이 막힌 시간을 보여 준다. 변경이 20 ms보다 짧으면 겹친 <code>UPDATE</code>가 없을 수 있다. 그때는 "미관측"으로 적었다. 미관측은 "막히지 않았다"가 아니라 "20 ms보다 짧은 막힘은 놓쳤을 수 있다"는 뜻이다.</li>
+</ul>
+<p><strong>결과</strong> (걸린 시간은 3회 가운데)</p>
+<table>
+<thead>
+<tr>
+<th>변경</th>
+<th>걸린 시간 (3회 값)</th>
+<th>겹친 쓰기 중 가장 느린 것 (겹친 개수), 1 / 2 / 3회</th>
+<th>테이블을 새로 씀</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>열 추가, 기본값 없음</td>
+<td>2.51 ms (2.51 / 2.78 / 2.23)</td>
+<td>미관측 / 미관측 / 미관측</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td>열 추가, 고정 기본값 (<code>NOT NULL DEFAULT 0</code>)</td>
+<td>4.03 ms (4.33 / 1.94 / 4.03)</td>
+<td>미관측 / 미관측 / 미관측</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td>열 추가, 매번 다른 기본값 (<code>DEFAULT random()</code>)</td>
+<td>711.11 ms (711.11 / 790.83 / 710.87)</td>
+<td>703.86 ms (1) / 780.20 ms (1) / 698.00 ms (1)</td>
+<td>예</td>
+</tr>
+<tr>
+<td>열 타입 변경 <code>int</code> → <code>bigint</code></td>
+<td>813.10 ms (838.00 / 813.10 / 739.08)</td>
+<td>822.83 ms (1) / 789.48 ms (1) / 713.98 ms (1)</td>
+<td>예</td>
+</tr>
+<tr>
+<td><code>SET NOT NULL</code></td>
+<td>95.30 ms (90.85 / 98.82 / 95.30)</td>
+<td>86.50 ms (1) / 87.13 ms (1) / 83.37 ms (1)</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td><code>CHECK (... IS NOT NULL) NOT VALID</code> 추가</td>
+<td>3.41 ms (4.41 / 2.08 / 3.41)</td>
+<td>4.88 ms (1) / 미관측 / 3.71 ms (1)</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td><code>VALIDATE CONSTRAINT</code></td>
+<td>57.57 ms (54.80 / 59.33 / 57.57)</td>
+<td>2.48 ms (3) / 2.04 ms (2) / 2.82 ms (3)</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td>그 뒤 <code>SET NOT NULL</code></td>
+<td>3.12 ms (2.42 / 3.70 / 3.12)</td>
+<td>미관측 / 미관측 / 3.77 ms (1)</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td><code>CREATE INDEX</code></td>
+<td>237.99 ms (247.11 / 216.09 / 237.99)</td>
+<td>243.72 ms (1) / 203.29 ms (1) / 219.82 ms (1)</td>
+<td>아니오</td>
+</tr>
+<tr>
+<td><code>CREATE INDEX CONCURRENTLY</code></td>
+<td>353.20 ms (353.20 / 374.76 / 335.15)</td>
+<td>7.63 ms (15) / 8.79 ms (16) / 6.07 ms (15)</td>
+<td>아니오</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>열 추가는 기본값이 없거나 고정값이면 몇 ms에 끝났다. 카탈로그에 기본값만 적고, 기존 행은 읽을 때 그 값을 채워 보여 준다(PostgreSQL 11부터, 공식 문서 근거). 겹친 쓰기는 3회 모두 미관측이었다. 이 변경도 가장 강한 잠금을 잡으므로(공식 문서 근거), 몇 ms 막혔을 수는 있다.</li>
+<li>테이블을 새로 쓰는 변경은 0.71–0.84초 걸렸고, 그동안 겹친 쓰기 하나의 응답이 거의 그 시간만큼(0.70–0.82초) 걸렸다. 쓰기 응답으로 본 것이라, 잠금을 정확히 몇 ms 쥐었는지는 재지 않았다. 100만 행, 59 MB에서 이 정도다. 테이블 전체를 새로 쓰므로 테이블이 크면 더 길어진다(공식 문서 근거). 얼마나 길어지는지는 재지 않았다.</li>
+<li><code>SET NOT NULL</code>은 테이블을 새로 쓰지 않지만, 모든 행을 읽어 확인하는 동안 쓰기를 약 0.08–0.09초 막았다. 같은 결과를 세 단계로 나누자, 20 ms보다 긴 막힘은 관측되지 않았다.<ol>
+<li><code>CHECK ... NOT VALID</code> 추가: 2–4 ms. 겹친 쓰기 3.71–4.88 ms로 평소보다 조금 느렸다. 이 단계도 가장 강한 잠금을 짧게 잡는다.</li>
+<li><code>VALIDATE CONSTRAINT</code>: 55–59 ms 걸렸지만 겹친 쓰기 2–3번은 평소 속도(가장 느린 것 2.04–2.82 ms)였다.</li>
+<li><code>SET NOT NULL</code>: 이미 확인된 <code>CHECK</code>를 이용해 다시 읽지 않고 2–4 ms. 이 단계도 가장 강한 잠금을 잡는다.</li>
+<li>그래서 "막는 시간이 사라졌다"가 아니라 "겹친 쓰기의 응답이 83.37–87.13 ms에서 세 단계 중 가장 느린 것 4.88 ms로 줄었다"가 맞다. 짧은 잠금도 잠금 대기 줄을 만들 수 있으므로(실험 3-2), 1단계와 3단계에도 <code>lock_timeout</code>을 건다.</li>
+<li>이 결과의 전제: 실험은 <code>DEFAULT 0</code>으로 막 만든 열(NULL이 없음)에서 제약조건 추가부터 쟀다. 기존 열에 NULL이 있으면 먼저 채우는 작업이 더 든다. <code>NOT VALID</code> 제약도 새로 들어오는 <code>INSERT</code>와 <code>UPDATE</code>에는 바로 적용된다. 마지막 단계에서 스캔을 건너뛰려면 확인된 <code>CHECK</code>를 그 명령 전까지 남겨 둬야 한다. 단계마다 따로 커밋해야(이 실험은 문장마다 자동 커밋) 강한 잠금을 짧게 끊을 수 있다(공식 문서 근거).</li>
+</ol>
+</li>
+<li><code>CREATE INDEX</code>는 만드는 동안(0.22–0.25초) 쓰기를 막았다. <code>CONCURRENTLY</code>는 약 1.5배 오래 걸렸지만, 그동안 쓰기 15–16번 중 가장 느린 것이 6.07–8.79 ms였다. 평소 가운데의 2–4배라서 큰 막힘은 없었지만 조금은 느려졌다. 응답 분포는 남기지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3-2. 잠금 대기 줄과 <code>lock_timeout</code></h3>
+<p><strong>목적</strong>: 짧게 끝날 <code>ALTER</code>도 잠금을 기다리는 동안 다른 쿼리를 막는 것을 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>세션 1: 트랜잭션을 열고 <code>orders</code>의 한 행을 읽은 뒤 쉰다. 읽기 잠금(<code>ACCESS SHARE</code>)을 쥐고 있다.</li>
+<li>세션 2: <code>ALTER TABLE orders ADD COLUMN qcol int</code>. 혼자라면 몇 ms에 끝나는 변경이다(실험 3-1).</li>
+<li>세션 2가 실제로 잠금을 기다리기 시작한 것(<code>pg_stat_activity</code>의 <code>wait_event_type = 'Lock'</code>)을 확인한 뒤, 읽기 20개를 동시에 보낸다(서로 다른 행을 기본 키로 읽기).</li>
+<li>읽기 시작 3초 뒤 잠금을 기다리는 세션 수를 세고(실험 세션만, 접속 이름 <code>application_name</code>으로 구분), 세션 1을 커밋한다. 끝난 읽기와 실패한 읽기를 따로 센다.</li>
+<li><code>lock_timeout</code> 없이 3회, 세션 2에 <code>SET lock_timeout = '500ms'</code>를 걸고 3회.</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>3초 뒤 잠금을 기다리는 세션</th>
+<th>읽기 응답 가운데 (3회)</th>
+<th>가장 느린 읽기 (3회)</th>
+<th>1초 넘은 읽기</th>
+<th><code>ALTER</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lock_timeout</code> 없음</td>
+<td><code>ALTER</code> 1개 + 읽기 20개 (3회 모두)</td>
+<td>3,022.37 / 3,049.08 / 3,066.14 ms</td>
+<td>3,054.60 / 3,093.61 / 3,083.68 ms</td>
+<td>20개 중 20개</td>
+<td>세션 1이 끝난 뒤 성공 (3.08–3.11초)</td>
+</tr>
+<tr>
+<td><code>lock_timeout</code> 500 ms</td>
+<td>없음 (3회 모두)</td>
+<td>388.53 / 441.16 / 478.62 ms</td>
+<td>423.78 / 483.65 / 523.12 ms</td>
+<td>0개</td>
+<td>0.50초 뒤 포기</td>
+</tr>
+</tbody>
+</table>
+<p>두 경우 모두 읽기 20개가 다 끝났고, 실패한 읽기는 없었다.</p>
+<p><strong>해석</strong></p>
+<ul>
+<li>읽기는 세션 1의 읽기 잠금과 부딪히지 않는다. 그런데도 20개 모두 약 3초를 기다렸다. 앞에서 <code>ALTER</code>가 가장 강한 잠금을 기다리고 있었고, 읽기 잠금은 그 기다리는 요청과 충돌하므로 뒤에 줄을 섰다. 3초 뒤 기다리던 실험 세션은 <code>ALTER</code> 1개와 읽기 20개였다.</li>
+<li>실제 서비스에서 이 테이블에 요청이 몰리면, 이 3초 동안 그 테이블을 쓰는 요청이 쌓이고 애플리케이션의 커넥션 풀이 바닥나 장애처럼 보일 수 있다(추측). 이번 실험에서 원인은 "짧은 <code>ALTER</code>"와 "커밋을 안 한 트랜잭션 하나"였다.</li>
+<li><code>lock_timeout</code>을 건 <code>ALTER</code>는 0.5초 뒤 포기했고, 읽기는 <code>ALTER</code>가 물러난 뒤 풀려서 응답이 가운데 0.39–0.48초, 가장 느린 것 0.52초였다. 이 값은 읽기를 보낸 때부터 응답까지라서 500 ms를 조금 넘을 수 있다. <code>lock_timeout</code>은 <code>ALTER</code>가 잠금을 얻으려고 기다리는 시간을 자를 뿐, 뒤에 선 쿼리의 지연을 없애지는 않으므로, 값은 서비스가 견딜 수 있는 지연에 맞춰 짧게 잡는다. 포기한 <code>ALTER</code>는 나중에 다시 시도하면 된다. 마이그레이션 도구에 "짧은 <code>lock_timeout</code> + 재시도"를 기본으로 넣는 이유다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 논리 복제로 PostgreSQL 16 → 17 옮기기</h3>
+<p><strong>목적</strong>: 주 버전이 다른 서버로 데이터를 옮기면서, 쓰기가 멈추는 시간이 얼마인지 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>옛 서버: PostgreSQL 16.16(<code>wal_level=logical</code>). <code>items</code> 테이블 30만 행(행마다 100바이트 문자열).</li>
+<li>새 서버: PostgreSQL 17.12(<code>pg-ops</code>).</li>
+<li>순서<ol>
+<li>테이블 정의를 <code>pg_dump -s</code>로 옮긴다. 논리 복제는 정의를 옮기지 않는다.</li>
+<li>옛 서버에 발행(<code>CREATE PUBLICATION</code>), 새 서버에 구독(<code>CREATE SUBSCRIPTION</code>)을 만든다. 처음 복사가 끝날 때까지 잰다.</li>
+<li>그동안 쓰기 스레드 하나가 옛 서버에 한 건씩 계속 넣는다(넣을 때마다 5 ms 쉼).</li>
+<li>3초 뒤 전환: 쓰기 스레드에 멈춤을 요청 → 진행 중이던 <code>INSERT</code>가 끝나고 멈춘 것을 확인 → 새 서버의 가장 큰 번호가 옛 서버와 같아질 때까지 기다림 → 새 서버의 시퀀스를 맞춤(<code>setval</code>) → 구독을 끔 → 쓰기를 새 서버로 보냄.</li>
+</ol>
+</li>
+<li>가장 큰 번호 비교로 "다 따라왔다"고 보는 방법은 쓰기 스레드 하나가 <code>INSERT</code>만 하는 이 실험에서만 맞다. 기존 행을 고치거나 지우는 쓰기가 있으면 번호가 같아도 아직 덜 따라왔을 수 있다.</li>
+<li>옛 서버의 쓰기를 실제로 막는 일(권한 회수, 읽기 전용 전환)은 하지 않았다. 쓰기 스레드가 스스로 멈췄다.</li>
+<li>쓰기 스레드는 두 서버 접속을 미리 열어 둔다. 그래서 "멈춘 시간"에 애플리케이션이 접속 대상을 바꾸고 다시 접속하는 시간은 들어 있지 않다.</li>
+<li>처음 복사 시간에는 구독을 만드는 시간과, 완료 상태를 짧은 간격(2 ms 쉼과 확인 쿼리 시간)으로 확인하는 시간이 들어 있다.</li>
+<li>두 서버 비교는 옮긴 범위의 행 수와 <code>v</code> 열의 합계만 봤다.</li>
+<li>3회.</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>회차</th>
+<th>처음 복사 (30만 행)</th>
+<th>멈춤 요청 → 가장 큰 번호가 같아진 것을 확인</th>
+<th>옛 서버 마지막 성공 쓰기 → 새 서버 첫 성공 쓰기</th>
+<th>두 서버 비교</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>0.60초</td>
+<td>27.3 ms</td>
+<td>32.7 ms</td>
+<td>300,428행, 합계 같음</td>
+</tr>
+<tr>
+<td>2</td>
+<td>0.60초</td>
+<td>29.0 ms</td>
+<td>37.4 ms</td>
+<td>300,419행, 합계 같음</td>
+</tr>
+<tr>
+<td>3</td>
+<td>0.57초</td>
+<td>33.7 ms</td>
+<td>40.3 ms</td>
+<td>300,449행, 합계 같음</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>세 번째 열은 따라잡은 것을 확인할 때까지다. 시퀀스 맞추기, 구독 끄기, 쓰기 재개는 그 뒤라서 네 번째 열에만 들어 있다. 네 번째 열은 서비스가 느끼는 쓰기 공백에 가깝다. 다만 쓰기 사이에 쉬는 5 ms가 섞여 있어서 몇 ms 단위로만 믿을 수 있다.</li>
+<li>고치기 전 스크립트(대기 방식이 달랐다)로 잰 3회는 처음 복사 0.86–1.68초, 쓰기 공백 35.3–71.6 ms였다. 안전장치만 더한 마지막 스크립트로 한 번 더 돌린 3회는 처음 복사 0.62–1.32초, 쓰기 공백 36.3–67.1 ms였다. 회차마다 수십 ms씩 흔들린다.</li>
+<li>쓰기 오류는 0건이었다. 멈춘 동안에는 쓰기 스레드가 요청을 보내지 않으므로, 그동안 들어왔을 요청은 세지 않았다.</li>
+<li>전환 직전 새 서버의 시퀀스 <code>last_value</code>는 3회 모두 1이었다. 시퀀스는 복제되지 않았다.</li>
+<li>1회차 끝에 시퀀스를 처음 값으로 되돌리고 <code>INSERT</code>해 보자 <code>duplicate key value violates unique constraint "items_pkey"</code>로 실패했다.</li>
+</ul>
+<p><strong>해석</strong></p>
+<ul>
+<li>데이터를 옮기는 동안 옛 서버는 계속 쓰기를 받았고, 쓰기 공백은 전환하는 순간의 수십 ms(두 번 잰 6회에서 32.7–71.6 ms)뿐이었다. 데이터가 커지면 처음 복사가 길어지지만, 그동안도 서비스는 옛 서버로 돈다.</li>
+<li>새 서버가 쓰기를 받기 시작한 뒤에 접속만 옛 서버로 되돌리면, 그사이 새 서버에 들어간 쓰기는 옛 서버에 없다. 되돌아갈 수 있는 시점과, 그 뒤 데이터를 어떻게 처리할지(반대 방향 복제 등)를 미리 정해야 한다(공식 문서와 추측).</li>
+<li>전환 때 빠뜨리기 쉬운 것은 시퀀스다. 맞추지 않으면 새 서버의 첫 <code>INSERT</code>부터 기본 키가 부딪힌다. 테이블 정의, 인덱스, 권한, 확장 모듈도 논리 복제가 옮기지 않으므로 미리 맞춰야 한다(공식 문서 근거).</li>
+<li>이번 값은 실제 전환 시간의 상한도 하한도 아니다. 실제 전환에는 옛 서버 쓰기 막기와 접속 대상 바꾸기(설정 배포, DNS, 풀러의 대상 변경)가 더해질 수 있지만, 미리 준비해 겹쳐 할 수도 있다(추측, 재지 않음). 풀러를 앞에 두면 풀러의 대상만 바꾸고 애플리케이션은 그대로 둘 수 있다. 다만 풀러가 쥔 옛 서버 접속이 언제 정리되는지는 풀링 방식과 진행 중인 트랜잭션에 달려 있다(공식 문서 근거).</li>
+<li>옛 서버의 쓰기를 실제로 막는 단계(권한 회수, 읽기 전용 전환)도 이번에는 하지 않았다. 쓰기 스레드가 스스로 멈췄다.</li>
+<li>같은 방법으로 다른 클라우드나 관리형 서비스로도 옮길 수 있다. 단, 새 서버도 PostgreSQL이어야 한다. 다른 DBMS로 옮길 때는 점검 시간에 쓰기를 멈추고 내보내기 → 변환 → 가져오기로 옮기거나, 멈출 수 없으면 변경 데이터 캡처(CDC) 같은 별도 도구를 쓴다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 최소 권한과 행 수준 보안</h3>
+<p><strong>목적</strong>: 권한과 행 수준 보안이 누구에게 적용되고 누구를 건너뛰는지 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>역할 셋: <code>tenant_owner</code>(테이블 주인, 일반 역할), <code>app_user</code>(읽기·쓰기 권한), <code>reporter</code>(읽기 권한만). 그리고 실험 계정 <code>study</code>(슈퍼유저).</li>
+<li>테이블 <code>sec_orders</code> 9행, 고객사 1–3이 3행씩. 정책: <code>tenant_id = NULLIF(current_setting('app.tenant', true), '')::int</code>. 쓰기에도 같은 조건(<code>WITH CHECK</code>).</li>
+<li>2번 실행했고 결과가 같았다(앞의 세 번은 실험 1-4에서 멈춰 이 실험까지 가지 않음).</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>누가</th>
+<th>무엇을</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>reporter</code></td>
+<td><code>UPDATE</code></td>
+<td><code>permission denied for table sec_orders</code></td>
+</tr>
+<tr>
+<td><code>app_user</code>, 고객사 1로 설정</td>
+<td>조회</td>
+<td>3행</td>
+</tr>
+<tr>
+<td><code>app_user</code>, 설정 없음</td>
+<td>조회</td>
+<td>0행</td>
+</tr>
+<tr>
+<td><code>reporter</code>, 설정 없음</td>
+<td>조회</td>
+<td>0행</td>
+</tr>
+<tr>
+<td><code>app_user</code>, 고객사 1로 설정</td>
+<td>고객사 2의 행 <code>INSERT</code></td>
+<td><code>new row violates row-level security policy for table "sec_orders"</code></td>
+</tr>
+<tr>
+<td><code>tenant_owner</code> (테이블 주인)</td>
+<td>조회</td>
+<td>9행 (정책을 건너뜀)</td>
+</tr>
+<tr>
+<td><code>study</code> (슈퍼유저)</td>
+<td>조회</td>
+<td>9행</td>
+</tr>
+<tr>
+<td><code>FORCE ROW LEVEL SECURITY</code> 뒤 <code>tenant_owner</code>, 설정 없음</td>
+<td>조회</td>
+<td>0행</td>
+</tr>
+<tr>
+<td><code>FORCE ROW LEVEL SECURITY</code> 뒤 <code>study</code></td>
+<td>조회</td>
+<td>9행 (여전히 건너뜀)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>행 수준 보안은 테이블 주인에게는 기본으로 적용되지 않았다. 애플리케이션이 테이블 주인 계정으로 접속하면 정책이 있어도 모든 행이 보인다. <code>FORCE</code>를 걸거나, 애플리케이션 계정을 주인과 따로 만들어야 한다.</li>
+<li>슈퍼유저는 <code>FORCE</code>를 걸어도 건너뛰었다. 애플리케이션을 슈퍼유저로 돌리면 행 수준 보안이 아무 일도 하지 않는다.</li>
+<li>정책은 쓰기도 막았다(<code>WITH CHECK</code>). 고객사 1로 설정한 세션이 고객사 2의 행을 넣지 못했다.</li>
+<li>실험 1-4의 ④와 합치면, 행 수준 보안의 안전은 "세션 설정을 누가 어떻게 넣느냐"에 달려 있다. 풀러를 쓰면 <code>SET LOCAL</code>로 트랜잭션마다 넣어야 한다.</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>애플리케이션 안의 커넥션 풀</td>
+<td>접속을 열고 닫는 비용(이번 측정에서 한 번에 약 10–20 ms)을 매번 내지 않음</td>
+<td>"애플리케이션 서버 수 × 풀 크기"만큼 서버 접속이 생김</td>
+<td>거의 모든 애플리케이션</td>
+<td>직접 측정 (실험 1-1, 1-3). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>트랜잭션 풀링 풀러 (PgBouncer)</td>
+<td>① 서버 접속 상한보다 많은 클라이언트<br>② 서버 접속 수가 적게 유지됨</td>
+<td>① 세션 설정, SQL <code>PREPARE</code>, 세션 단위 권고 잠금이 다른 클라이언트에게 넘어감<br>② 한 단계 더 거쳐 응답이 조금 느림</td>
+<td>① 클라이언트가 수백 개 이상<br>② 서버리스처럼 접속을 오래 못 드는 환경</td>
+<td>직접 측정 (실험 1-2, 1-3, 1-4). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>세션 풀링 풀러</td>
+<td>모든 기능이 그대로 됨</td>
+<td>서버 접속 수가 줄지 않음</td>
+<td>접속을 여닫는 비용만 줄이고 싶을 때</td>
+<td>공식 문서</td>
+</tr>
+<tr>
+<td>컨테이너 CPU를 코어로 고정 (<code>cpuset</code>)</td>
+<td>이번 조건에서 같은 CPU 양으로 처리량이 높음</td>
+<td>① 그 컨테이너는 정한 코어 밖으로 나가지 못함<br>② 다른 컨테이너가 같은 코어를 쓰는 것은 막지 않으므로, 독점하려면 다른 컨테이너의 코어도 따로 정해야 함</td>
+<td>DB 서버</td>
+<td>처리량은 직접 측정 (실험 1-2 결과 ②). ①②는 공식 문서. 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>컨테이너 CPU를 시간 총량으로 제한 (CPU limit)</td>
+<td>여러 컨테이너가 코어를 유연하게 나눠 씀</td>
+<td>이번 읽기 부하에서 직접 접속 처리량이 같은 회차의 코어 고정보다 1.82–4.14배 낮음</td>
+<td>DB가 아닌 가벼운 서비스</td>
+<td>직접 측정 (실험 1-2 결과 ②). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>확장 후 축소 방식의 스키마 변경 + <code>lock_timeout</code></td>
+<td>쓰기가 막히는 시간을 몇 ms 수준으로 줄임(이번 측정). 멈춤이 없다는 보장은 아님: 마지막 단계도 가장 강한 잠금을 잡고, 부하가 계속되면 <code>lock_timeout</code>으로 거듭 실패할 수 있다</td>
+<td>① 배포를 여러 번 나눔<br>② 잠시 두 열에 함께 써야 함</td>
+<td>쓰기가 계속 들어오는 큰 테이블</td>
+<td>잠금과 시간은 직접 측정 (실험 3-1, 3-2). 절차는 가정</td>
+</tr>
+<tr>
+<td>점검 시간에 한 번에 변경</td>
+<td>단순함</td>
+<td>그 시간 동안 서비스 중단</td>
+<td>작은 테이블, 점검 시간을 낼 수 있는 서비스</td>
+<td>가정</td>
+</tr>
+<tr>
+<td>논리 복제로 업그레이드</td>
+<td>쓰기 공백이 짧음(이번 33–72 ms, 작은 테이블 하나)</td>
+<td>① 정의와 시퀀스를 따로 옮김<br>② 절차가 복잡</td>
+<td>큰 DB, 짧은 중단만 허용될 때</td>
+<td>직접 측정 (실험 4). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td><code>pg_upgrade</code>로 업그레이드</td>
+<td>절차가 단순함. 링크 모드는 데이터를 복사하지 않아 빠름</td>
+<td>① 그동안 서버를 내림<br>② 링크 모드로 시작하면 옛 서버로 되돌아갈 수 없음</td>
+<td>점검 시간을 낼 수 있을 때 (복사 모드는 데이터 크기에 비례)</td>
+<td>공식 문서 (재지 않음)</td>
+</tr>
+<tr>
+<td>관리형 서비스</td>
+<td>복제, 백업, 장애 조치, 작은 버전 패치를 대신함</td>
+<td>① 확장 모듈과 설정이 제한됨<br>② 지원이 끝난 주 버전은 추가 요금</td>
+<td>운영할 사람이 적을 때</td>
+<td>공식 문서. 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>직접 운영</td>
+<td>설정과 확장 모듈을 마음대로</td>
+<td>복제, 백업, 감시, 장애 조치를 직접 만들고 시험해야 함</td>
+<td>운영 경험이 있는 사람이 있을 때</td>
+<td>5, 8단계 직접 측정. 맞는 상황은 가정</td>
+</tr>
+</tbody>
+</table>
+<h2>선택할 때 확인할 것</h2>
+<section class="card">
+<h3>보안·규제</h3>
+<p>DBMS나 관리형 서비스를 고를 때 아래가 되는지 확인한다. 이번에는 항목만 정리했고, 3번과 4번 말고는 설정해 보지 않았다.</p>
+<ol>
+<li><strong>접속 암호화</strong>: 클라이언트와 서버 사이 TLS를 강제할 수 있는가. 인증서 관리를 누가 하는가.</li>
+<li><strong>저장 데이터 암호화</strong>: 디스크와 백업이 암호화되는가. 키를 누가 관리하는가(서비스 제공자의 키, 내 키). PostgreSQL 자체에는 투명한 데이터 암호화(TDE)가 들어 있지 않아서, 디스크·파일 시스템 암호화나 관리형 서비스의 기능에 기댄다.</li>
+<li><strong>역할과 최소 권한</strong>: 애플리케이션, 읽기 전용, 스키마 변경, 운영자 계정을 나눌 수 있는가. 애플리케이션이 슈퍼유저나 테이블 주인으로 접속하지 않게 할 수 있는가(실험 5).</li>
+<li><strong>행 수준 보안</strong>: 여러 고객사 데이터를 한 테이블에 담을 때 DB가 걸러 줄 수 있는가. 풀러와 함께 쓸 때 설정을 넣는 방법이 안전한가. 고객사 번호를 누가 확인하고 설정할 수 있는가(실험 1-4, 5).</li>
+<li><strong>감사 기록</strong>: 누가 언제 어떤 데이터를 읽고 바꿨는지 남길 수 있는가. PostgreSQL은 확장(pgAudit)으로 한다(이번에 설치 안 함).</li>
+<li><strong>데이터 위치</strong>: 개인정보 규제가 데이터를 둘 지역을 정하는가. 관리형 서비스에서 지역(리전)을 고를 수 있는가. 백업과 복제본도 같은 규칙을 지키는가.</li>
+<li><strong>보관과 삭제</strong>: 정해진 기간 뒤 지워야 하는 데이터를 백업과 복제본에서도 지울 수 있는가. 특정 시점 복구(5단계)용 WAL 보관 기간과 충돌하지 않는가.</li>
+</ol>
+</section>
+<section class="card">
+<h3>버전 업그레이드와 이전</h3>
+<ol>
+<li><strong>지원 기간</strong>: 주 버전마다 지원이 언제 끝나는가. PostgreSQL은 첫 출시부터 5년이다. 관리형 서비스는 따로 정한다. RDS는 표준 지원이 끝난 버전에 연장 지원 요금을 vCPU 시간당으로 매긴다. 요율은 1·2년차와 3년차 두 단계로 나뉘고 3년차가 더 높다(공식 문서 근거).</li>
+<li><strong>업그레이드 방법과 멈추는 시간</strong>: 점검 시간 안에 <code>pg_upgrade</code>로 끝나는가, 논리 복제가 필요한가(실험 4). 논리 복제로 전환한다면 아래 절차를 정할 수 있는지 본다.<ol>
+<li>옛 서버의 쓰기를 막는 방법</li>
+<li>합의한 전환 지점까지 새 서버가 따라왔는지 확인하는 방법(이번 실험의 "가장 큰 번호 비교"는 한 스레드가 <code>INSERT</code>만 할 때만 맞다)</li>
+<li>시퀀스 맞추기</li>
+<li>애플리케이션 접속을 옮기는 방법</li>
+<li>문제가 생기면 옛 서버로 되돌아갈 수 있는가. 새 서버가 받은 쓰기를 옛 서버에 어떻게 돌려줄 것인가</li>
+</ol>
+</li>
+<li><strong>확장 모듈</strong>: 쓰는 확장(PostGIS, <code>pg_stat_statements</code> 등)이 새 버전과 관리형 서비스에서 지원되는가.</li>
+<li><strong>나갈 수 있는가</strong>: 관리형 서비스에서 데이터를 꺼내는 방법(덤프, 논리 복제 발행)이 열려 있는가. 그 서비스만의 기능에 기대면 나중에 옮기기 어렵다.</li>
+<li><strong>애플리케이션 시험</strong>: 새 버전에서 실행 계획이나 기본 설정이 바뀌어 느려지는 쿼리가 없는지, 운영과 같은 데이터로 시험할 수 있는가.</li>
+</ol>
+</section>
+<h2>DBMS별 차이</h2>
+<p>공식 문서 근거이고, 이번에 직접 재지 않았다.</p>
+<ul>
+<li><strong>PostgreSQL</strong>: 접속마다 프로세스. 풀러는 외부 프로그램(PgBouncer, Pgpool-II 등)을 쓴다. 대부분의 스키마 변경이 트랜잭션 안에서 되므로, 여러 변경을 묶고 실패하면 통째로 되돌릴 수 있다. <code>CREATE INDEX CONCURRENTLY</code>는 트랜잭션 안에서 못 쓴다.</li>
+<li><strong>MySQL (InnoDB)</strong>: 기본으로 접속마다 운영체제 스레드 하나. 상용판에 스레드 풀이 있다. 스키마 변경 방식을 <code>ALGORITHM</code>으로 고른다.<ul>
+<li>열 추가는 8.0.12부터 기본이 <code>INSTANT</code>(카탈로그만 바꿈)다. 8.0.29부터는 아무 위치에나 즉시 추가할 수 있다.</li>
+<li>즉시 열 추가·삭제를 할 때마다 행 형식 버전이 하나씩 쌓이고, 테이블마다 64개까지만 된다. 그 뒤에는 테이블을 다시 만들어야 한다. 압축 행 형식이나 <code>FULLTEXT</code> 인덱스가 있는 테이블 등에는 즉시 열 추가가 안 된다.</li>
+<li>큰 변경에는 gh-ost, pt-online-schema-change 같은 외부 도구(새 테이블에 복사한 뒤 바꿔치기)를 많이 쓴다.</li>
+</ul>
+</li>
+<li><strong>MongoDB</strong>: 컬렉션에 기본으로는 고정된 스키마가 없어서 "열 추가" 같은 변경이 필요 없다. 필요하면 컬렉션에 스키마 검증 규칙을 걸 수 있다. 대신 문서마다 모양이 다를 수 있어서, 애플리케이션이 옛 모양과 새 모양을 모두 읽어야 한다(6단계).</li>
+<li><strong>관리형 서비스</strong>: Amazon RDS Proxy처럼 서비스가 풀러를 제공하기도 한다. 백업, 장애 조치, 작은 버전 패치를 대신하지만, 주 버전 업그레이드는 서비스마다 방법이 다르다.</li>
+</ul>
+<h2>실제 사례</h2>
+<ul>
+<li>아직 찾지 않았다. 찾을 때 쓸 검색어:<ul>
+<li>"GitHub gh-ost online schema migration"</li>
+<li>"PostgreSQL lock queue ALTER TABLE outage"</li>
+<li>"lock_timeout migration retry"</li>
+<li>"PgBouncer transaction pooling prepared statements"</li>
+<li>"Kubernetes CPU limits throttling database"</li>
+<li>"logical replication major version upgrade zero downtime"</li>
+<li>"Redis license change 2024"</li>
+</ul>
+</li>
+</ul>
+<h2>직접 해 볼 것</h2>
+<ol>
+<li><strong>쓰기 부하로 접속 수 실험 다시 하기</strong>: 실험 1-2는 한 행 읽기라 잠금 다툼이 거의 없었다. <code>pgbench</code>의 기본 부하(여러 테이블을 고치는 트랜잭션)로 바꿔 비교한다.<ol>
+<li><code>lab</code> 폴더에서 <code>python py/10_operations.py setup</code>으로 서버를 만들고, <code>python py/10_operations.py conn_throughput</code>을 한 번 돌려 <code>pgbench</code> 테이블을 만든다.</li>
+<li><code>docker compose exec -T -e PGPASSWORD=study postgres pgbench -h pg-ops -U study -c 100 -j 8 -T 10 -n study</code>(직접)와, 같은 명령에서 <code>-h pgbouncer -p 6432</code>(풀러)를 비교한다.</li>
+<li>부하 중에 <code>docker compose exec pg-ops psql -U study -c "SELECT wait_event_type, wait_event, count(*) FROM pg_stat_activity GROUP BY 1, 2;"</code>로 무엇을 기다리는지 본다.</li>
+</ol>
+</li>
+<li><strong>잠금 대기 줄을 psql로 보기</strong>: 터미널 넷을 열고 각각 <code>docker compose exec pg-ops psql -U study</code>로 접속한다. 실험 3을 돌린 뒤라면 <code>orders</code>가 있다.<ol>
+<li>1번: <code>BEGIN; SELECT * FROM orders LIMIT 1;</code></li>
+<li>2번: <code>ALTER TABLE orders ADD COLUMN x int;</code> (기다림)</li>
+<li>3번: <code>SELECT * FROM orders WHERE id = 1;</code> (기다림)</li>
+<li>4번: <code>SELECT pid, wait_event_type, pg_blocking_pids(pid), left(query, 40) FROM pg_stat_activity WHERE datname = 'study';</code>로 줄을 본다. 3번이 2번에게 막힌 것으로 나온다.</li>
+<li>1번에서 <code>COMMIT;</code> 한 뒤, 2번에서 <code>ALTER TABLE orders DROP COLUMN x;</code>로 되돌린다.</li>
+</ol>
+</li>
+<li><strong><code>pg_upgrade</code>로 같은 업그레이드 해 보기</strong>: 실험 4는 논리 복제였다. 16과 17 프로그램이 함께 든 이미지가 필요하고, 링크 모드는 두 데이터 폴더가 같은 파일 시스템에 있어야 한다. <code>pg_upgrade --check</code>로 먼저 확인한다. 링크 모드로 새 서버를 시작하면 옛 데이터 폴더를 다시 쓸 수 없으므로, 복사 모드(기본)와 링크 모드(<code>--link</code>)를 비교하려면 같은 데이터로 만든 옛 서버 복사본을 둘 준비한다.</li>
+</ol>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>CPU를 시간 총량으로 제한했을 때 처리 1건당 서버 CPU가 1.23–4.15배로 늘어난 이유. 원인 후보 셋을 적었지만 재지 않았다(실험 1-2).</li>
+<li>쓰기와 잠금이 많은 부하에서 접속 수와 처리량의 관계. 이번 읽기 부하에서는 접속을 8에서 100으로 늘리자 직접은 약 20–30% 떨어지고 풀러는 거의 같았지만, 회차 흔들림이 커서 단정하지 못했다(실험 1-2).</li>
+<li>접속을 여는 비용 중 프로세스 띄우기와 비밀번호 확인(SCRAM)이 각각 얼마인지(실험 1-3)</li>
+<li>큰 테이블(수십 GB)에서 테이블을 새로 쓰는 변경과 <code>CREATE INDEX CONCURRENTLY</code>가 실제로 얼마나 걸리는지. 이번에는 59 MB였다(실험 3-1).</li>
+<li>큰 데이터베이스의 논리 복제 처음 복사 시간과, 그동안 옛 서버에 주는 부담(실험 4)</li>
+<li><code>pg_upgrade</code>의 실제 멈춤 시간(직접 해 볼 것 3)</li>
+<li>관리형 서비스의 실제 금액. 요금 구조만 확인했고, 지역과 인스턴스별 금액은 조회하지 않았다.</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://www.postgresql.org/docs/17/runtime-config-connection.html">PostgreSQL 문서: 접속 설정 (<code>max_connections</code>)</a></li>
+<li><a href="https://www.postgresql.org/docs/17/pgstatstatements.html">PostgreSQL 문서: <code>pg_stat_statements</code></a></li>
+<li><a href="https://www.postgresql.org/docs/17/monitoring-stats.html">PostgreSQL 문서: 통계 뷰 (<code>pg_stat_activity</code> 등)</a></li>
+<li><a href="https://www.postgresql.org/docs/17/sql-altertable.html">PostgreSQL 문서: <code>ALTER TABLE</code></a></li>
+<li><a href="https://www.postgresql.org/docs/17/explicit-locking.html">PostgreSQL 문서: 명시적 잠금</a></li>
+<li><a href="https://www.postgresql.org/docs/17/sql-createindex.html">PostgreSQL 문서: <code>CREATE INDEX</code> (CONCURRENTLY)</a></li>
+<li><a href="https://www.postgresql.org/docs/17/logical-replication-restrictions.html">PostgreSQL 문서: 논리 복제의 제약</a></li>
+<li><a href="https://www.postgresql.org/docs/17/pgupgrade.html">PostgreSQL 문서: <code>pg_upgrade</code></a></li>
+<li><a href="https://www.postgresql.org/docs/17/ddl-rowsecurity.html">PostgreSQL 문서: 행 수준 보안</a></li>
+<li><a href="https://www.postgresql.org/support/versioning/">PostgreSQL 버전 정책</a></li>
+<li><a href="https://www.pgbouncer.org/features.html">PgBouncer 기능별 지원표</a>, <a href="https://www.pgbouncer.org/config.html">PgBouncer 설정</a></li>
+<li><a href="https://dev.mysql.com/doc/refman/8.0/en/innodb-online-ddl-operations.html">MySQL 8.0 문서: 온라인 DDL</a></li>
+<li><a href="https://dev.mysql.com/doc/refman/8.0/en/faqs-thread-pool.html">MySQL 8.0 FAQ: Enterprise Thread Pool</a></li>
+<li><a href="https://aws.amazon.com/rds/postgresql/pricing/">Amazon RDS for PostgreSQL 요금</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/extended-support-charges.html">Amazon RDS 연장 지원 요금</a></li>
+<li><a href="https://redis.io/legal/licenses/">Redis 라이선스</a></li>
+<li><a href="https://www.mongodb.com/legal/licensing/server-side-public-license/faq">MongoDB SSPL FAQ</a></li>
+</ul>
+</main>
+</body>
+</html>

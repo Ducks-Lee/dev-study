@@ -165,6 +165,54 @@ services:
     volumes:
       - shard3:/var/lib/postgresql/data
 
+  # 10단계: 운영 실험용 서버. 평소에는 뜨지 않는다. 서버와 데이터는 실험 스크립트(10_operations.py)가 만들고 지운다.
+  # 시작: docker compose --profile ops up -d pg-ops pgbouncer pg-old
+  # 종료와 초기화: python py/10_operations.py teardown
+  # pg-ops: 실험 대상 서버(PostgreSQL 17). 느린 쿼리 통계 확장(pg_stat_statements)을 켠다.
+  pg-ops:
+    image: postgres:17.12
+    profiles: ["ops"]
+    # 이 컨테이너가 쓸 수 있는 코어를 2, 3번으로 정한다(다른 컨테이너가 같은 코어를 쓰는 것은 막지 않는다).
+    # "cpus: 2.0"(CPU 시간 총량 제한)으로 두면 직접 접속의 처리량이 크게 떨어져서 바꿨다. 두 방식의 차이는 실험 1-2의 cpu_limit 에서 잰다
+    cpuset: "2,3"
+    mem_limit: 1g
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=120",
+              "-c", "shared_preload_libraries=pg_stat_statements"]
+    ports:
+      - "5460:5432"
+    volumes:
+      - opsdata:/var/lib/postgresql/data
+
+  # 커넥션 풀러. 설정은 ops/pgbouncer.ini (트랜잭션 풀링, 서버 접속 최대 16개)
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    profiles: ["ops"]
+    mem_limit: 128m
+    depends_on: [pg-ops]
+    ports:
+      - "6432:6432"
+    volumes:
+      - ./ops:/etc/pgbouncer:ro
+
+  # 업그레이드 실험용 옛 버전 서버(PostgreSQL 16). 논리 복제로 pg-ops(17)에 옮긴다.
+  pg-old:
+    image: postgres:16.16
+    profiles: ["ops"]
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "wal_level=logical"]
+    ports:
+      - "5461:5432"
+    volumes:
+      - opsold:/var/lib/postgresql/data
+
 volumes:
   pgdata:
   pgarchive:
@@ -179,3 +227,5 @@ volumes:
   shard1:
   shard2:
   shard3:
+  opsdata:
+  opsold:

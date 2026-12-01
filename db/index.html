@@ -92,8 +92,8 @@
 </tr>
 <tr>
 <td>10</td>
-<td>운영</td>
-<td>시작 전</td>
+<td><a href="10-operations.html">운영: 커넥션 풀, 모니터링, 스키마 변경, 업그레이드, 권한, 비용</a></td>
+<td>정리 완료</td>
 </tr>
 <tr>
 <td>마지막</td>
@@ -130,7 +130,7 @@
 </tr>
 </tbody>
 </table>
-<p>지금 환경으로는 1–9단계와 10단계 일부를 실험할 수 있다. 나머지는 해당 단계에 도달하면 환경을 늘린다.</p>
+<p>지금 환경으로 1–10단계의 실험을 모두 다시 돌릴 수 있다. 단계마다 추가한 서버는 아래와 같다.</p>
 <ul>
 <li>4단계: SQLite와 RocksDB는 서버 없이 Python 패키지(<code>rocksdict</code>)로 돌렸다.</li>
 <li>5단계: WAL 보관용·백업용 볼륨과 복구용 서버(<code>pg-restore</code>, 포트 5433, 평소에는 뜨지 않음)를 추가했다. 보관 설정(<code>archive_mode</code>)은 실험 스크립트가 켰다가 끝나면 끈다.</li>
@@ -143,6 +143,12 @@
 <li>쓰기 부하는 기존 <code>postgres</code> 컨테이너 안의 <code>pgbench</code>로 보내므로 그 서버가 떠 있어야 한다.</li>
 <li>지연 실험(<code>pacelc</code>)은 8단계 복제 서버를 다시 만들어 쓰고, 끝나면 지운다.</li>
 <li>세 서버가 같은 컴퓨터의 디스크를 나눠 쓰므로, 진짜 여러 대나 지역 간 지연을 재현하지는 못한다.</li>
+</ul>
+</li>
+<li>10단계: 실험용 서버 <code>pg-ops</code>(PostgreSQL 17, 포트 5460), 커넥션 풀러 <code>pgbouncer</code>(PgBouncer 1.26.1, 포트 6432), 업그레이드 실험용 <code>pg-old</code>(PostgreSQL 16, 포트 5461)를 <code>ops</code> 묶음(profile)으로 추가했다. 평소에는 뜨지 않는다.<ul>
+<li><code>pg-ops</code>는 CPU 코어 2개(<code>cpuset</code>)와 메모리 1 GB로 묶었다. 풀러 설정은 <code>lab/ops/pgbouncer.ini</code>(트랜잭션 풀링, 서버 접속 최대 16개)다.</li>
+<li>실험은 <code>python py/10_operations.py schema_change</code>처럼 실험 이름을 붙여 돌린다. 끝나면 <code>python py/10_operations.py teardown</code>으로 세 서버와 볼륨을 지운다.</li>
+<li>쓰기 부하는 기존 <code>postgres</code> 컨테이너 안의 <code>pgbench</code>로 보내므로 그 서버가 떠 있어야 한다. 기존 서버의 데이터는 건드리지 않는다.</li>
 </ul>
 </li>
 </ul>
