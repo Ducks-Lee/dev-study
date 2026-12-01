@@ -171,10 +171,14 @@
 <p>알게 된 것:</p>
 <ul>
 <li>80%를 가져올 때 인덱스를 강제로 쓰면 오히려 느렸다(35 ms → 57 ms). 이 경우에는 플래너가 인덱스를 무시한 것이 맞았다.</li>
-<li>1%만 가져와도 테이블 페이지 대부분을 읽었다. 나중에 <code>Heap Blocks</code>로 따로 재 보니 7,603페이지 중 5,576페이지(73%)였다.</li>
+<li>1%만 가져와도 테이블 페이지 대부분을 읽었다. 나중에 <code>Heap Blocks</code>로 따로 재 보니 7,603페이지 중 5,576페이지(73%)였다.<ul>
 <li>이 측정은 실험 4와 7 뒤에 해서 테이블이 7,530페이지에서 7,603페이지로 커져 있었다.</li>
-<li>이유는 행의 배치다. 한 페이지에 주문이 약 133개 들어가는데, <code>cancelled</code> 주문이 무작위로 흩어져 있어서 페이지마다 평균 1.3개씩 들어 있다.</li>
+</ul>
+</li>
+<li>이유는 행의 배치다. 한 페이지에 주문이 약 133개 들어가는데, <code>cancelled</code> 주문이 무작위로 흩어져 있어서 페이지마다 평균 1.3개씩 들어 있다.<ul>
 <li>계산으로 예상하면 약 5,500페이지에 걸친다. 실제 측정값과 비슷하다.</li>
+</ul>
+</li>
 <li>즉 인덱스의 효과는 "몇 %를 가져오나"와 "그 행들이 어떻게 배치돼 있나"가 함께 정한다. 무작위 배치에서는 1%도 대부분의 페이지에 걸친다.</li>
 <li>플래너는 <code>pg_stats</code>에서 각 값의 비율을 알고 있었다: <code>done</code> 0.7996, <code>shipping</code> 0.1515, <code>paid</code> 0.0391, <code>cancelled</code> 0.0098.</li>
 </ul>
@@ -522,11 +526,15 @@
 </table>
 <h2>DBMS별 차이</h2>
 <ul>
-<li><strong>PostgreSQL</strong>: 테이블(힙)과 인덱스가 따로 있다. 인덱스는 행의 물리적 위치를 가리킨다.</li>
+<li><strong>PostgreSQL</strong>: 테이블(힙)과 인덱스가 따로 있다. 인덱스는 행의 물리적 위치를 가리킨다.<ul>
 <li>행을 수정하면 새 버전이 다른 위치에 생기므로, 보통 인덱스 항목도 새로 생긴다. 예외적으로 인덱스 열을 건드리지 않고 같은 페이지에 자리가 있으면 인덱스를 고치지 않는 방식(HOT)이 있다.</li>
-<li><strong>MySQL (InnoDB)</strong>: 테이블 자체가 기본 키 순서로 정렬된 B-tree다(클러스터형 인덱스). 다른 인덱스는 위치 대신 기본 키 값을 가리킨다.</li>
+</ul>
+</li>
+<li><strong>MySQL (InnoDB)</strong>: 테이블 자체가 기본 키 순서로 정렬된 B-tree다(클러스터형 인덱스). 다른 인덱스는 위치 대신 기본 키 값을 가리킨다.<ul>
 <li>그래서 기본 키로 범위를 읽는 조회가 유리하다.</li>
 <li>다른 인덱스로 찾으면 기본 키 인덱스를 한 번 더 타야 한다. 단, 그 인덱스에 필요한 열이 모두 있으면 한 번 더 타지 않아도 된다.</li>
+</ul>
+</li>
 <li>위 내용은 공식 문서 근거이고, 직접 측정은 MySQL을 추가하는 단계에서 한다.</li>
 </ul>
 <h2>실제 사례</h2>
@@ -535,21 +543,23 @@
 </ul>
 <h2>직접 해 볼 것</h2>
 <ol>
-<li><strong>행 배치의 영향</strong>: 실험 2를 이어서 한다.</li>
+<li><strong>행 배치의 영향</strong>: 실험 2를 이어서 한다.<ol>
 <li><code>status</code> 인덱스를 다시 만들고 <code>cancelled</code> 조회의 <code>Heap Blocks</code>를 기록한다.</li>
 <li><code>CLUSTER orders USING orders_status_idx;</code>로 테이블을 상태 순서로 다시 정렬한다.</li>
 <li><code>ANALYZE</code> 뒤 같은 조회를 다시 재서 <code>Heap Blocks</code>와 시간을 비교한다.</li>
 <li>다른 실험에 영향이 없도록 끝나면 <code>02-setup.sql</code>로 데이터를 다시 만든다.</li>
+</ol>
+</li>
 <li><strong>조건 바꿔 보기</strong>: 실험 3의 쿼리를 <code>status IN ('paid', 'shipping')</code>으로 바꾸고, 두 인덱스를 같은 쿼리로 다시 비교한다.</li>
 <li><strong>부분 인덱스</strong>: <code>WHERE status = 'cancelled'</code> 조건만 담는 인덱스(<code>CREATE INDEX ... ON orders (status) WHERE status = 'cancelled'</code>)를 만든다. 실험 2의 <code>status</code> 인덱스와 크기, 같은 쿼리의 속도를 비교한다.</li>
 </ol>
 <h2>아직 모르는 것</h2>
 <ul>
-<li>실험 4에서 수정 직후 첫 실행은 20 ms였는데, 이후 실행은 2.7 ms로 빨라졌다. 첫 조회가 죽은 인덱스 항목에 표시를 남겨 다음 조회가 건너뛰었을 가능성이 있지만 확인하지 못했다. 4단계에서 확인한다.</li>
-<li>실험 4에서 <code>VACUUM</code> 뒤 버퍼 접근이 30에서 57로 늘어난 이유를 모른다.</li>
+<li>4단계에서 확인함: 실험 4의 첫 실행이 느렸던 것은 첫 조회가 옛 버전 가지치기(WAL 기록), 힌트 비트 기록, 인덱스 항목 죽음 표시를 했기 때문이다. 죽음 표시 덕분에 다음 조회부터 테이블 확인이 절반이 됐다. (<a href="04-storage-engine.html">4단계 실험 3</a>)</li>
+<li>4단계에서 확인함: 실험 4에서 <code>VACUUM</code> 뒤 버퍼 접근이 30에서 57로 는 것은 수정으로 조회 범위의 인덱스 리프 페이지가 27에서 54로 나뉘었고, <code>VACUUM</code>은 나뉜 페이지를 합치지 않기 때문이다. (<a href="04-storage-engine.html">4단계 실험 4</a>)</li>
 <li>실험 7의 원인을 나누는 후속 실험(<code>VACUUM</code>만 먼저 하기)을 하지 않았다.</li>
 <li>플래너가 "흩어진 정도"를 보는 통계(<code>pg_stats</code>의 <code>correlation</code>)와 비용 계산식의 값(<code>random_page_cost</code> 등)은 아직 직접 바꿔 보지 않았다.</li>
-<li>인덱스의 실제 높이는 <code>pageinspect</code> 확장으로 확인할 수 있는데, 아직 보지 않았다.</li>
+<li>4단계에서 확인함: 주문 테이블의 기본 키 인덱스와 <code>user_id</code> 인덱스는 모두 3단계(루트, 중간, 리프)였다. (<a href="04-storage-engine.html">4단계 실험 1</a>)</li>
 <li>해시 인덱스와 B-tree 인덱스의 키 조회 속도 비교는 하지 않았다.</li>
 </ul>
 <h2>참고 자료</h2>

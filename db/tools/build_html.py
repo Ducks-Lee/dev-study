@@ -39,8 +39,24 @@ def output_name(md_path: Path) -> str:
     return "index.html" if md_path.name == "README.md" else md_path.stem + ".html"
 
 
+def normalize_list_indent(md_text: str) -> str:
+    """하위 목록의 들여쓰기를 4칸 단위로 맞춘다.
+    GitHub는 3칸 들여쓰기("1. 항목" 아래 "   - 하위")도 하위 목록으로 보지만,
+    Python-Markdown은 4칸이어야 하위 목록으로 본다. 코드 블록 안은 건드리지 않는다."""
+    out, in_code = [], False
+    for line in md_text.split("\n"):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        m = None if in_code else re.match(r"^( +)([-*+]|\d+\.) ", line)
+        if m and len(m.group(1)) % 4:
+            width = (len(m.group(1)) // 4 + 1) * 4
+            line = " " * width + line[len(m.group(1)):]
+        out.append(line)
+    return "\n".join(out)
+
+
 def convert(md_text: str) -> str:
-    body = markdown.markdown(md_text, extensions=["tables", "fenced_code"])
+    body = markdown.markdown(normalize_list_indent(md_text), extensions=["tables", "fenced_code"])
     body = re.sub(r'href="(?!https?://)([^"#]+)\.md(#[^"]*)?"', _rewrite_link, body)
     return wrap_cards(body)
 
