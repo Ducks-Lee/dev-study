@@ -1,0 +1,1381 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>9. HTTP 캐시와 요청 수 제한 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>9. HTTP 캐시와 요청 수 제한</h1>
+<p>1부(기본 설계)의 아홉 번째 단계다. 같은 목록을 여러 번 읽는 클라이언트가 늘고, 요청을 지나치게 많이 보내는 사용자도 생긴다. 이 단계는 두 가지를 다룬다. 첫째, 바뀌지 않은 데이터를 다시 보내지 않는 방법이다(HTTP 캐시, <code>ETag</code>, 조건부 요청). 둘째, 한 사용자가 요청을 몰아 보내도 다른 사용자를 지키는 방법이다(요청 수 제한, 429 응답). <code>ETag</code>는 "내가 읽은 판일 때만 고쳐라"(<code>If-Match</code>)에도 쓰이므로, 5단계에서 미뤄 둔 낙관적 잠금도 여기서 함께 본다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q12. 바뀌지 않은 데이터를 매번 새로 보내고 있지 않은가?</li>
+<li>Q13. 사용자 한 명이 요청을 지나치게 보낼 때 다른 사용자를 지킬 수 있는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 같은 목록 조회가 반복되고, 요청을 지나치게 보내는 사용자가 생긴다.</li>
+<li>지금 코드(8단계)에서 불편한 점</li>
+<li>로그인하지 않은 책 읽기 응답에 <code>Cache-Control</code>이 없다. 그러면 캐시는 스스로 신선한 시간을 짐작해도 된다(RFC 9111 4.2.2절, 아래 "개념 정리").</li>
+<li>응답에 <code>ETag</code>도 <code>Last-Modified</code>도 없어서, 클라이언트가 "내가 가진 것과 같으면 본문은 보내지 마라"고 물을 방법이 없다.</li>
+<li>두 관리자가 같은 책을 읽고 차례로 고치면, 뒤에 고친 사람이 앞사람의 변경을 모르고 덮어쓴다(실험 5).</li>
+<li>요청 수에 제한이 없다. 로그인 시도도 무제한이라 비밀번호를 계속 바꿔 넣어 볼 수 있다(6단계 "아직 모르는 것"에 적어 둔 일).</li>
+<li>이 단계에서 정하는 것</li>
+<li>응답마다 <code>Cache-Control</code>을 무엇으로 줄지, <code>ETag</code>를 어떻게 만들지</li>
+<li>고치기에 <code>If-Match</code>를 받을지, 꼭 요구할지</li>
+<li>요청 수 제한 방식, 무엇을 기준으로 셀지(열쇠), 카운터를 어디에 둘지, 넘으면 무엇을 돌려줄지</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>HTTP 캐시가 하는 두 가지 일: 신선도와 검증</h3>
+<p>캐시는 받은 응답을 저장해 두었다가 같은 요청에 다시 쓴다. 이때 두 가지를 따진다.</p>
+<table>
+<thead>
+<tr>
+<th>구분</th>
+<th>신선도(freshness)</th>
+<th>검증(validation)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>묻는 것</td>
+<td>"아직 서버에 묻지 않고 써도 되는가"</td>
+<td>"서버에 물어서, 가진 것이 아직 맞는지 확인한다"</td>
+</tr>
+<tr>
+<td>헤더</td>
+<td><code>Cache-Control: max-age=60</code> (60초 동안 신선)</td>
+<td>응답의 <code>ETag</code>·<code>Last-Modified</code>, 요청의 <code>If-None-Match</code>·<code>If-Modified-Since</code></td>
+</tr>
+<tr>
+<td>서버까지 가나</td>
+<td>신선하면 가지 않는다. 그동안 바뀐 것을 모른다</td>
+<td>늘 간다. 같으면 304(본문 없음), 다르면 200(새 본문)</td>
+</tr>
+<tr>
+<td>원문</td>
+<td>RFC 9111 4.2절, 5.2.2.1절</td>
+<td>RFC 9110 13장, RFC 9111 4.3절</td>
+</tr>
+</tbody>
+</table>
+<p><code>Cache-Control</code>의 자주 쓰는 값(RFC 9111 5.2.2절)</p>
+<table>
+<thead>
+<tr>
+<th>값</th>
+<th>뜻</th>
+<th>흔한 오해</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>no-store</code></td>
+<td>저장하지 마라</td>
+<td></td>
+</tr>
+<tr>
+<td><code>no-cache</code></td>
+<td>저장해도 되지만, 쓰기 전에 꼭 서버에 확인하라</td>
+<td>"저장하지 마라"가 아니다. 그것은 <code>no-store</code>다</td>
+</tr>
+<tr>
+<td><code>max-age=N</code></td>
+<td>N초 동안 신선하다</td>
+<td></td>
+</tr>
+<tr>
+<td><code>private</code></td>
+<td>한 사용자용 캐시(브라우저)에만 저장하라. 공유 캐시(프록시, CDN)는 저장하지 마라</td>
+<td></td>
+</tr>
+<tr>
+<td><code>public</code></td>
+<td>공유 캐시도 저장해도 된다. <code>Authorization</code>이 있는 요청의 응답도 마찬가지다(RFC 9111 3.5절)</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>Cache-Control</code>도 <code>Expires</code>도 없으면, 캐시는 스스로 신선한 시간을 짐작해도 된다(휴리스틱 신선도). RFC 9111 4.2.2절은 <code>Last-Modified</code>가 있으면 "마지막 수정 뒤 흐른 시간의 일정 비율"을 쓰는 방법을 들고, "흔한 값은 10%"라고 적는다. 서버가 "확인 없이 쓰지 마라"를 원하면 <code>Cache-Control</code>을 꼭 적어야 하는 이유다.</li>
+<li>공유 캐시는 <code>Authorization</code> 헤더가 있는 요청의 응답을, <code>public</code>·<code>s-maxage</code>·<code>must-revalidate</code>가 없으면 저장하지 않는다(RFC 9111 3.5절). 이 서비스는 6단계부터 인증 정보가 있는 요청의 응답에 <code>no-store</code>를 붙인다. 쿠키로 인증한 요청에는 <code>Authorization</code>이 없어서 3.5절이 막아 주지 않기 때문이다.</li>
+<li><code>Vary</code>는 "같은 주소라도 이 요청 헤더 값이 다르면 다른 응답"이라는 뜻이다(RFC 9110 12.5.5절). 8단계의 헤더·날짜 버전 방식이 <code>Vary: Api-Version</code>을 붙인 이유다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>검증자: ETag와 Last-Modified</h3>
+<table>
+<thead>
+<tr>
+<th>검증자</th>
+<th>모양</th>
+<th>비교 단위</th>
+<th>원문</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ETag</code></td>
+<td>따옴표로 감싼 문자열. 약한 것은 앞에 <code>W/</code>. 예: <code>"v3-6619…"</code>, <code>W/"s2-n6-…"</code></td>
+<td>문자열이 같은가</td>
+<td>RFC 9110 8.8.3절</td>
+</tr>
+<tr>
+<td><code>Last-Modified</code></td>
+<td>HTTP 날짜. 예: <code>Tue, 01 Dec 2026 12:16:54 GMT</code></td>
+<td>1초</td>
+<td>RFC 9110 8.8.2절</td>
+</tr>
+</tbody>
+</table>
+<p>강한 ETag와 약한 ETag</p>
+<ul>
+<li>강한 ETag: 본문이 바이트 하나라도 다르면 값이 달라야 한다. 약한 ETag: "뜻이 같으면" 같은 값을 줘도 된다(RFC 9110 8.8.1절).</li>
+<li>비교 방법도 둘이다(RFC 9110 8.8.3.2절 표 3). 강한 비교는 둘 다 강하고 문자열이 같아야 맞다. 약한 비교는 <code>W/</code>를 떼고 문자열만 본다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>ETag 1</th>
+<th>ETag 2</th>
+<th>강한 비교</th>
+<th>약한 비교</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>W/"1"</code></td>
+<td><code>W/"1"</code></td>
+<td>다름</td>
+<td>같음</td>
+</tr>
+<tr>
+<td><code>W/"1"</code></td>
+<td><code>W/"2"</code></td>
+<td>다름</td>
+<td>다름</td>
+</tr>
+<tr>
+<td><code>W/"1"</code></td>
+<td><code>"1"</code></td>
+<td>다름</td>
+<td>같음</td>
+</tr>
+<tr>
+<td><code>"1"</code></td>
+<td><code>"1"</code></td>
+<td>같음</td>
+<td>같음</td>
+</tr>
+</tbody>
+</table>
+<p>조건 헤더 네 가지(RFC 9110 13.1절)</p>
+<table>
+<thead>
+<tr>
+<th>요청 헤더</th>
+<th>쓰는 곳</th>
+<th>비교</th>
+<th>조건이 맞을 때</th>
+<th>조건이 틀릴 때</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>If-None-Match</code></td>
+<td>읽기(GET, HEAD). 가진 응답이 아직 맞는지</td>
+<td>약한 비교</td>
+<td>(목록 중 하나와 같으면) GET과 HEAD는 304, 그 밖의 메서드는 412. 이 서비스는 HEAD 주소를 따로 만들지 않아 HEAD는 405다</td>
+<td>그냥 처리</td>
+</tr>
+<tr>
+<td><code>If-Modified-Since</code></td>
+<td>읽기(GET, HEAD)</td>
+<td>날짜(1초 단위)</td>
+<td>(그 뒤로 고치지 않았으면) 304</td>
+<td>그냥 처리</td>
+</tr>
+<tr>
+<td><code>If-Match</code></td>
+<td>고치기. 내가 읽은 판일 때만(읽기에 보내도 같은 규칙이라, 이 서비스는 책과 목록 읽기에도 412를 준다)</td>
+<td>강한 비교</td>
+<td>처리</td>
+<td>412</td>
+</tr>
+<tr>
+<td><code>If-Unmodified-Since</code></td>
+<td>고치기</td>
+<td>날짜</td>
+<td>처리</td>
+<td>412</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>확인 순서는 <code>If-Match</code> → <code>If-Unmodified-Since</code> → <code>If-None-Match</code> → <code>If-Modified-Since</code>다(RFC 9110 13.2.2절). <code>If-Match</code>가 있으면 <code>If-Unmodified-Since</code>는, <code>If-None-Match</code>가 있으면 <code>If-Modified-Since</code>는 무시한다(13.1.3절, 13.1.4절).</li>
+<li>읽을 수 없는 값은 아래처럼 처리하기로 정했다. 원문의 각 규칙 문장에 기대어 정한 이 예제의 처리 방식이다. <code>If-Match</code>의 값이 목록 문법에 맞지 않으면 "어느 것과도 같지 않다"로 보아 412다(13.1.1절). <code>If-None-Match</code>가 읽을 수 없으면 "목록이 아니다"로 보아 그냥 처리한다(13.1.2절). 날짜가 틀리면 그 헤더를 무시한다(13.1.3절, 13.1.4절). 날짜 형식은 세 가지(IMF-fixdate, RFC 850, asctime)를 모두 읽고, 윤초(초 자리 60)도 읽는다(5.6.7절. 파이썬 날짜형이 60초를 담지 못해 59초로 읽는다).</li>
+<li><code>If-Match</code>, <code>If-None-Match</code> 값이 8,192자를 넘으면 해석하지 않고 431(Request Header Fields Too Large, RFC 6585 5절)로 거절한다. 처음에는 "읽을 수 없는 값"으로 보아 무시했는데, RFC 9110 5.4절은 처리하지 않을 만큼 큰 헤더에 4xx로 답해야 한다(MUST)고 적는다(교차검토에서 지적받아 고침).</li>
+<li>RFC 9110 15.4.5절: 304 응답에는 200이었다면 보냈을 <code>Cache-Control</code>, <code>Content-Location</code>, <code>Date</code>, <code>ETag</code>, <code>Expires</code>, <code>Vary</code>를 넣어야 한다. 이 서비스에서 해당하는 것은 <code>ETag</code>, <code>Cache-Control</code>, <code>Vary</code>, <code>Date</code>(uvicorn이 붙인다)다. <code>Content-Location</code>과 <code>Expires</code>는 200에도 보내지 않는다. <code>ETag</code>가 있으면 <code>Last-Modified</code>는 넣지 않아도 된다. 본문은 없다.</li>
+<li>이 서비스는 위 규칙을 직접 구현했다(<code>layered/http_cache.py</code>). FastAPI(Starlette)는 일반 API 응답에 ETag나 304를 자동으로 붙이지 않는다(직접 확인(실행): 8단계 응답에 <code>ETag</code>가 없었다).</li>
+</ul>
+</section>
+<section class="card">
+<h3>요청 수 제한 방식 네 가지</h3>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>세는 법</th>
+<th>상태로 남기는 것</th>
+<th>칸 경계에 몰아 보내기</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>고정 구간(fixed window)</td>
+<td>0–60초, 60–120초처럼 칸을 나누고 칸마다 센다</td>
+<td>열쇠와 칸마다 숫자 하나</td>
+<td>경계 앞뒤로 한도의 두 배까지 통과(실험 6)</td>
+</tr>
+<tr>
+<td>미끄러지는 기록(sliding log)</td>
+<td>지금부터 60초 전까지의 요청 시각을 모두 기록해 센다</td>
+<td>요청 시각 목록(한도만큼)</td>
+<td>막는다</td>
+</tr>
+<tr>
+<td>미끄러지는 칸 근사(sliding window counter)</td>
+<td>지난 칸의 수를 "지난 칸이 지금 구간에 걸친 비율"만큼 더해 센다</td>
+<td>칸 두 개의 숫자</td>
+<td>거의 막는다. 지난 칸이 고르게 왔다고 가정한 근사다</td>
+</tr>
+<tr>
+<td>토큰 버킷(token bucket)</td>
+<td>통에 토큰이 한도만큼 있고, 요청마다 하나씩 쓴다. 시간이 지나면 일정한 속도로 다시 찬다</td>
+<td>남은 토큰 수와 마지막 계산 시각</td>
+<td>통이 가득 차 있으면 한도만큼 한 번에 통과. 그 뒤로는 차는 속도만큼만</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>토큰 버킷은 "몰아 보내기를 얼마나 허락할지(통 크기)"와 "평균 속도(차는 속도)"를 따로 정할 수 있다. 예: <code>token_bucket:120/60</code>은 120개까지 몰아 보낼 수 있고 초당 2개씩 찬다.</li>
+<li>이 서비스의 고정 구간은 거절된 요청도 센다. 그래서 한도를 넘긴 뒤 계속 보내는 클라이언트는 칸이 끝날 때까지 막힌다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>무엇을 기준으로 셀까: 열쇠</h3>
+<table>
+<thead>
+<tr>
+<th>열쇠</th>
+<th>장점</th>
+<th>문제</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>회원 번호(토큰이 맞을 때)</td>
+<td>한 사람을 정확히 센다</td>
+<td>로그인하지 않은 요청에는 쓸 수 없다. 토큰 확인 비용이 든다</td>
+</tr>
+<tr>
+<td>토큰 문자열 그대로</td>
+<td>토큰을 확인하지 않아도 된다</td>
+<td>틀린 토큰을 바꿔 가며 보내면 매번 새 열쇠가 된다</td>
+</tr>
+<tr>
+<td>클라이언트 IP</td>
+<td>로그인 없이도 쓸 수 있다</td>
+<td>회사·학교처럼 여러 사람이 한 IP를 쓰면 함께 막힌다. 프록시 뒤에서는 연결 상대가 프록시다</td>
+</tr>
+<tr>
+<td><code>X-Forwarded-For</code>의 값</td>
+<td>프록시 뒤에서 원래 클라이언트를 안다</td>
+<td>클라이언트가 직접 써 넣을 수 있다. 어느 값을 믿을지 정해야 한다(실험 8)</td>
+</tr>
+</tbody>
+</table>
+<p>이 서비스는 토큰이 맞으면 회원 번호, 아니면 클라이언트 IP를 쓴다. IP는 기본으로 연결 상대 주소를 쓴다. 믿는 프록시를 정하면 <code>X-Forwarded-For</code>를 오른쪽부터 읽어, 믿는 프록시가 아닌 첫 주소를 쓴다.</p>
+</section>
+<section class="card">
+<h3>넘었을 때의 응답: 429와 Retry-After</h3>
+<ul>
+<li>429 Too Many Requests(RFC 6585 4절): "정해진 시간 안에 요청을 너무 많이 보냈다". <code>Retry-After</code>로 얼마 뒤에 다시 보낼지 알려 줄 수 있다. 429 응답은 캐시에 저장하면 안 된다.</li>
+<li>428 Precondition Required(RFC 6585 3절): "조건 헤더(<code>If-Match</code> 등)를 붙여서 다시 보내라". 이것도 캐시에 저장하면 안 된다.</li>
+<li>본문은 3단계부터 쓰는 RFC 9457 problem 형식으로 준다(<code>type: .../problems/rate-limited</code>, <code>retry_after</code> 확장 필드).</li>
+<li><code>RateLimit</code>, <code>RateLimit-Policy</code> 헤더는 아직 RFC가 아니다. IETF 초안 <code>draft-ietf-httpapi-ratelimit-headers-12</code>(2026년 11월 20일 판, 2027년 5월 24일 만료, Standards Track을 목표로 하는 Internet-Draft)다. 이 초안의 형식은 아래와 같다.</li>
+<li><code>RateLimit-Policy: "default";q=120;w=60</code> (정책 이름, 한도 q, 구간 w초)</li>
+<li><code>RateLimit: "default";a=37;w=12</code> (남은 수 a, 그 수를 쓸 수 있는 초 w)</li>
+<li><code>Retry-After</code>가 함께 있으면 <code>Retry-After</code>를 먼저 따른다. 캐시에서 꺼낸 응답의 <code>RateLimit</code> 헤더는 무시하라고 적는다.</li>
+<li>초안이라 이름과 형식이 바뀔 수 있다. GitHub은 이 초안이 아니라 <code>x-ratelimit-*</code> 헤더를 쓴다(아래 "실제 API").</li>
+</ul>
+</section>
+<h2>비교한 방식</h2>
+<section class="card">
+<h3>예제 코드의 구성</h3>
+<p><code>lab/s09_cache_ratelimit/</code>은 8단계 코드를 모두 복사해서 시작했다. 8단계의 시험(인증, 목록, 문서 대조, 문서 고정 파일)이 9단계 코드에서도 통과해야, 캐시와 제한을 더한 일이 다른 기능을 깨지 않았다는 근거가 되기 때문이다. 8단계에서 가져온 것 중 바꾼 곳은 아래와 같다.</p>
+<ul>
+<li>로그인하지 않은 읽기에 이제 <code>Cache-Control: no-cache</code>가 붙으므로, 그 시험의 기대값을 "없음"에서 <code>no-cache</code>로 바꿨다.</li>
+<li>마이그레이션 최신 번호를 확인하는 시험 두 곳의 기대값을 0005에서 0006으로 바꿨다.</li>
+<li>문서 고정 파일(<code>openapi_snapshot.json</code>)을 다시 만들었다. 바뀐 곳은 제목, ETag·Last-Modified·RateLimit 헤더, 304·412·428·429·431 응답, 조건 헤더 매개변수다.</li>
+<li>손으로 쓴 설계 문서(<code>design/books-v2.openapi.json</code>)의 목록에 <code>ETag</code>, <code>Cache-Control</code> 헤더와 304 응답, <code>If-None-Match</code> 매개변수를 더했다. 교차검토에서 빠졌다고 지적받은 412, 429 응답과 <code>If-Match</code> 매개변수, <code>RateLimit</code> 헤더도 더했다.</li>
+<li>응답 대조 도구(<code>contract.py</code>)가 보는 헤더에 <code>ETag</code>, <code>Last-Modified</code>, <code>RateLimit</code>, <code>RateLimit-Policy</code>를 더했다. 이 도구는 "응답에 온 것이 문서에 있는가" 한 방향만 본다. "문서에 적은 헤더가 응답에 정말 오는가"와 요청 헤더는 보지 않는다.</li>
+</ul>
+<p>시험은 모두 381개다(8단계에서 가져온 280개와 새로 쓴 101개). 새 시험은 <code>test_http_cache.py</code>(ETag 읽기와 비교, 날짜, 조건 확인 순서, 20개), <code>test_ratelimit.py</code>(제한 방식 계산, 헤더, 클라이언트 IP, PostgreSQL 카운터, 18개), <code>test_cache_api.py</code>(304·412·428·429·431·503, 문서 대조, 경계 입력, 환경 변수, 메모리와 PostgreSQL 저장소, 63개)다. 시간은 가짜 시계로 넘기고 실제로 기다리지 않는다. 교차검토 반영 뒤 두 번 돌려 두 번 모두 381개 통과, 건너뛴 시험 0개였다(PostgreSQL을 띄운 상태). 시험 실행 출력은 파일로 남기지 않았다.</p>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>계층</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>layered/http_cache.py</code></td>
+<td>표현</td>
+<td>ETag 읽기와 강한·약한 비교, HTTP 날짜 읽고 쓰기, 조건 헤더 확인 순서(<code>evaluate</code>), ETag 만들기 세 가지, <code>Cache-Control</code> 값</td>
+</tr>
+<tr>
+<td><code>layered/limits_http.py</code></td>
+<td>표현</td>
+<td>클라이언트 IP 정하기, <code>RateLimit</code>·<code>RateLimit-Policy</code>·<code>Retry-After</code> 헤더, 429 problem 응답</td>
+</tr>
+<tr>
+<td><code>layered/http_policy.py</code></td>
+<td>표현</td>
+<td>캐시와 제한 설정 묶음(<code>HttpPolicy</code>): max-age, 목록 ETag 방식, If-Match 필수 여부, 제한기 두 개, IP 방식, 시계</td>
+</tr>
+<tr>
+<td><code>layered/api.py</code></td>
+<td>표현</td>
+<td>책 읽기(ETag, 304, 412), 목록(본문을 직접 JSON 바이트로 만들어 ETag), 고치기와 지우기(If-Match, 428), 로그인 시도 제한</td>
+</tr>
+<tr>
+<td><code>layered/main.py</code></td>
+<td>조립 지점</td>
+<td>환경 변수 읽고 검사(앞 단계 값까지, 틀리면 서버를 켤 때 멈춤), 카운터 저장소 고르기, 요청 수 제한 미들웨어, 문서에 429와 RateLimit 헤더 더하기, 431과 503 응답</td>
+</tr>
+<tr>
+<td><code>layered/services.py</code></td>
+<td>응용</td>
+<td><code>change_book</code>이 조건(<code>precondition</code>)과 "조건 필수"를 받는다. 트랜잭션 안에서 지금 책을 읽어 조건을 확인하고, 조건부 저장이 실패하면 412. <code>delete_book</code>도 조건을 받는다</td>
+</tr>
+<tr>
+<td><code>layered/ratelimit.py</code></td>
+<td>도메인</td>
+<td>제한 방식 네 가지의 계산. 시각을 숫자로 받는다(가짜 시계로 시험). 카운터 저장소의 약속(<code>CounterStore</code>)</td>
+</tr>
+<tr>
+<td><code>layered/domain.py</code></td>
+<td>도메인</td>
+<td>책에 <code>version</code>(판 번호), <code>updated_at</code>(수정 시각). 오류 <code>PreconditionFailed</code>(412), <code>PreconditionRequired</code>(428)</td>
+</tr>
+<tr>
+<td><code>layered/counter_store.py</code></td>
+<td>인프라</td>
+<td>메모리 카운터, PostgreSQL 카운터(한 문장으로 올리고 읽기), 실험용 경쟁 있는 카운터</td>
+</tr>
+<tr>
+<td><code>layered/pg_repo.py</code>, <code>layered/memory_repo.py</code></td>
+<td>인프라</td>
+<td>판 번호와 수정 시각 읽고 쓰기. <code>save_book(book, expected_version)</code>은 <code>UPDATE … WHERE id = %s AND version = %s</code>. 목록 요약(개수, 가장 늦은 수정 시각, 가장 큰 번호)</td>
+</tr>
+<tr>
+<td><code>migrations/versions/0006_book_versions_and_rate_counters.py</code></td>
+<td>인프라</td>
+<td><code>books.version</code>, <code>books.updated_at</code>(NOT NULL), <code>rate_counters</code> 표</td>
+</tr>
+<tr>
+<td><code>client_cache.py</code></td>
+<td>실험 도구</td>
+<td>개인 캐시(브라우저 캐시) 흉내</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>표현 계층 중 인프라(<code>counter_store.py</code>)를 불러오는 곳은 조립 지점인 <code>main.py</code>의 <code>build_http_policy</code> 하나다. <code>http_cache.py</code>, <code>limits_http.py</code>, <code>api.py</code>는 인프라를 불러오지 않는다.</li>
+<li>도메인의 <code>ratelimit.py</code>는 시각을 숫자로 받고 저장소를 약속(<code>CounterStore</code>)으로 받는다. 그래서 실제로 기다리지 않고 시험할 수 있다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>계획과 달리 Redis 대신 PostgreSQL을 공유 카운터로 썼다</h3>
+<p>서버가 여러 대면 카운터를 한 곳에서 함께 세야 한다(실험 7). 흔히 Redis를 쓴다(Stripe 블로그도 Redis로 만들었다고 적는다, 아래 "실제 사례"). 이 단계에서는 이미 띄운 PostgreSQL에 표 하나(<code>rate_counters</code>)를 두고 한 문장으로 올리고 읽었다.</p>
+<pre><code class="language-sql">INSERT INTO rate_counters (key, window_start, hits) VALUES (%s, %s, 1)
+ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_counters.hits + 1
+RETURNING hits
+</code></pre>
+<ul>
+<li>고른 이유: ① 컨테이너를 하나 더 띄우지 않는다 ② "읽고 따로 쓰면 경쟁이 생기고, 한 문장으로 올리면 생기지 않는다"는 핵심은 저장소와 관계없이 같다.</li>
+<li>실제 서버로도 한 번 확인했다. <code>BOOKS_RATE_STORE=pg</code>, <code>BOOKS_RATE_LIMIT=fixed:5/60</code>으로 켜고 7번 보내니 200 5번, 429 2번이었고, <code>rate_counters</code>에 <code>ip:127.0.0.1</code>의 값 7이 남았다(거절된 요청도 센다). 이 확인은 손으로 한 번 실행한 것이고 실행 기록 파일은 남기지 않았다. 같은 내용은 시험(<code>test_429_with_postgres_counter</code>)이 고정한다.</li>
+<li>포기한 것: 요청마다 DB에 쓰기 한 번이 더 든다(실험 9). Redis의 만료(<code>EXPIRE</code>) 같은 자동 정리가 없어 지난 칸을 지우는 함수(<code>cleanup</code>)를 따로 불러야 한다. 이 예제에는 그것을 주기적으로 부르는 코드가 없다. 메모리 카운터와 메모리 제한기(토큰 버킷 등)도 지난 열쇠를 지우지 않아, 서버가 오래 돌면 열쇠 수만큼 메모리가 는다.</li>
+<li>이 방식은 고정 구간만 된다. 토큰 버킷을 여러 서버가 함께 쓰려면 "읽고 계산하고 쓰기"를 한 번에 해야 해서(Redis라면 Lua 스크립트), 이 예제에서는 메모리에서만 돌린다. 공유 저장소를 고르면(<code>BOOKS_RATE_STORE=pg</code>) 고정 구간이 아닌 설정은 서버를 켤 때 거절한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>ETag를 만드는 세 가지 방법</h3>
+<table>
+<thead>
+<tr>
+<th>방법</th>
+<th>쓰는 곳</th>
+<th>모양</th>
+<th>304를 낼 때 아끼는 것</th>
+<th>아끼지 못하는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>판 번호</td>
+<td>책 한 권</td>
+<td>강한 <code>"v{판 번호}-{등록 시각 마이크로초 16진수}"</code></td>
+<td>응답 본문 만들기(직렬화)와 전송 바이트</td>
+<td>DB 조회(판 번호를 알려면 책을 읽어야 한다)</td>
+</tr>
+<tr>
+<td>본문 해시(기본)</td>
+<td>목록</td>
+<td>강한, 본문 SHA-256의 앞 16바이트</td>
+<td>전송 바이트</td>
+<td>DB 조회, 직렬화, 해시 계산</td>
+</tr>
+<tr>
+<td>목록 요약(실험용)</td>
+<td>목록(<code>BOOKS_LIST_ETAG=summary</code>)</td>
+<td>약한 <code>W/"s{모양}-n{개수}-m{가장 늦은 수정 시각}-i{가장 큰 번호}"</code></td>
+<td>목록 조회와 직렬화(요약 한 줄만 읽는다)</td>
+<td>요약 조회. 그리고 정확성(틀린 304, 실험 4)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>판 번호는 고칠 때마다 1씩 오른다(<code>UPDATE … SET version = version + 1</code>). ETag에 등록 시각을 함께 넣은 이유는, 예제 데이터를 다시 넣으면(<code>/_debug/reset</code>) 번호가 1부터 다시 쓰이기 때문이다. 판 번호만 넣으면 "지운 뒤 새로 만든 1번 책"이 예전 1번 책과 같은 ETag를 가질 수 있다.</li>
+<li>본문 해시는 모양(v1 배열, v2 객체)과 쿼리 값(정렬, 페이지)에 따라 본문이 다르면 ETag도 다르다. 그래서 별도 규칙이 필요 없다. 대신 304를 내기 전에 200과 똑같은 일을 다 한다.</li>
+<li>목록 요약은 "목록에 영향을 주는 변화는 개수, 가장 늦은 수정 시각, 가장 큰 번호 중 하나를 바꾼다"는 가정에 기댄다. 대여·반납처럼 책 행을 고치지 않는 변화가 <code>available=true</code> 목록을 바꾸면 이 가정이 깨진다. 그래서 약한 ETag로 두고 실험용으로만 남겼다.</li>
+<li>목록은 본문을 직접 JSON 바이트로 만들어 해시한다. FastAPI의 <code>response_model</code> 경로를 거치지 않으므로, 목록 200의 모양이 문서와 같은지는 8단계의 응답 대조 시험이 계속 확인한다(통과). 새로 생긴 304, 412, 428, 429 응답과 <code>RateLimit</code> 헤더는 같은 대조 도구로 따로 시험한다(<code>ContractForNewResponses</code>, 요청 13개, 어긋남 0).</li>
+</ul>
+</section>
+<section class="card">
+<h3>고치기와 If-Match: 5단계 DB 잠금과 무엇이 다른가</h3>
+<pre><code>GET  /v2/books/1                     → 200, ETag: &quot;v1-…&quot;
+PATCH /v2/books/1  If-Match: &quot;v1-…&quot;  → 200, ETag: &quot;v2-…&quot;     (그사이 아무도 안 고침)
+PATCH /v2/books/1  If-Match: &quot;v1-…&quot;  → 412 precondition-failed (그사이 누군가 고침)
+PATCH /v2/books/1  (If-Match 없음)    → 200 (기본) 또는 428 (BOOKS_REQUIRE_IF_MATCH=1)
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>구분</th>
+<th>5단계 행 잠금(<code>FOR UPDATE</code>)</th>
+<th>9단계 <code>If-Match</code>(낙관적 잠금)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>막는 경우</td>
+<td>한 트랜잭션 안의 "읽고 → 판단하고 → 쓰기" 사이에 다른 트랜잭션이 끼는 것</td>
+<td>사람이 화면을 보고 고치는 몇 초에서 몇 분 동안, 즉 HTTP 요청 두 개(읽기, 고치기) 사이에 다른 사람이 고치는 것</td>
+</tr>
+<tr>
+<td>기다리나</td>
+<td>뒤 트랜잭션이 앞 트랜잭션이 끝날 때까지 기다린다</td>
+<td>HTTP 요청 두 개 사이에서는 아무것도 잡지 않는다. 늦은 쪽이 412를 받고 다시 읽는다. 다만 저장하는 <code>UPDATE</code> 순간에는 같은 행을 고치는 다른 트랜잭션이 끝날 때까지 잠깐 기다릴 수 있다</td>
+</tr>
+<tr>
+<td>상태를 누가 기억하나</td>
+<td>DB가 트랜잭션 동안</td>
+<td>클라이언트가 ETag를 들고 있다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>실험 5에서 5단계의 행 잠금을 켠 채(PostgreSQL, <code>lock_mode=for_update</code>) 두 클라이언트가 읽고 차례로 PUT을 보냈다. 두 요청은 각자 다른 트랜잭션이라 잠금이 겹치지 않았고, 앞사람의 변경이 사라졌다. 행 잠금은 이 경우를 막지 못한다.</li>
+<li>서비스는 트랜잭션 안에서 지금 책을 읽어 조건을 확인한 뒤, 저장도 <code>WHERE version = 읽은 판</code>으로 한다. 행을 잠그지 않는 설정(<code>lock_mode=none</code>)에서도 확인과 저장 사이에 끼어든 수정을 412로 잡는다(시험 <code>PgLostUpdateWithoutLock</code>).</li>
+<li>오류 순서: 요청 값 검사(422), 권한(401, 403), 책이 있는지(404)를 먼저 보고, 그다음 428, 412를 본다. RFC 9110 13.2.1절은 "조건이 없었다면 2xx나 412가 아닌 응답이 나왔을 요청은 조건을 무시해야 한다(MUST)"고 적는다. 그래서 없는 책에 <code>If-Match</code>를 보내도 412가 아니라 404다.</li>
+<li>428을 켜면(<code>BOOKS_REQUIRE_IF_MATCH=1</code>) 고치기(PUT, PATCH)는 ETag를 담은 <code>If-Match</code>가 있어야 한다. <code>If-Match: *</code>(아무 판이나)와 <code>If-Unmodified-Since</code>만 보낸 요청도 428이다. 처음에는 이 둘도 조건으로 쳤는데, 교차검토에서 "<code>*</code>나 미래 날짜를 보내면 늘 참이라 덮어쓰기를 막지 못하면서 428을 피해 간다"는 지적을 받고 좁혔다(시험 <code>test_428_needs_an_if_match_with_etag</code>). 지우기(DELETE)는 <code>If-Match</code>를 확인하지만(다르면 412) 428은 걸지 않는다.</li>
+<li>조건 확인은 요청 본문을 처리하기 전에 한다. 그래서 낡은 ETag와 이미 있는 ISBN을 함께 보내면 409가 아니라 412다. RFC 9110 13.2.1절이 조건을 무시하라고 하는 경우는 "본문을 처리하기 전에" 2xx나 412가 아닌 응답이 정해지는 경우라서, 본문 검사에서 나오는 409보다 412를 먼저 내도 이 규칙에 어긋나지 않는다고 판단했다.</li>
+<li>PUT 성공 응답에는 <code>ETag</code>, <code>Last-Modified</code>를 보내지 않는다. RFC 9110 9.3.4절은 서버가 받은 내용을 바꿔 저장했으면(이 서비스는 <code>id</code>, <code>created_at</code>을 더한다) PUT 응답에 검증자를 보내면 안 된다(MUST NOT)고 적는다. 새 ETag는 GET으로 받는다. PATCH 응답에는 보낸다(교차검토에서 지적받아 고침, 시험 <code>test_put_response_has_no_validators</code>).</li>
+<li>428을 켜면 ETag 없는 고치기를 아예 막는다. 앱이 모두 <code>If-Match</code>를 보내도록 바뀐 뒤에 켜야 한다. 켜는 순간 <code>If-Match</code>를 모르는 예전 앱의 고치기가 모두 428이 된다(8단계의 "깨지는 변경"이다).</li>
+</ul>
+</section>
+<section class="card">
+<h3>요청 수 제한을 거는 자리</h3>
+<ul>
+<li>가장 바깥 미들웨어에서 센다. 인증, 요청 값 검사, 처리 함수보다 먼저다. 그래서 한도를 넘으면 잘못된 요청도 401이나 422가 아니라 429다(시험 <code>test_limit_runs_before_auth_and_validation</code>). 넘은 요청은 처리 함수의 DB 조회와 비밀번호 해시 계산까지 가지 않는다.</li>
+<li>다만 열쇠를 정하려고 토큰을 먼저 확인한다(<code>rate_key</code>). 세션 방식이면 토큰을 실은 요청마다 세션 조회 한 번이 한도 확인보다 먼저 든다. 틀린 토큰을 계속 보내도 이 조회는 일어난다. PostgreSQL 카운터를 쓰면 한도 확인 자체도 DB 쓰기 한 번이다. "넘은 요청은 DB를 전혀 쓰지 않는다"는 메모리 카운터와 토큰 없는 요청에만 맞다.</li>
+<li>이 미들웨어 안에서 DB 연결을 기다리다 시간이 다 되면(PoolTimeout) 503으로 답한다. 미들웨어에서 난 예외는 FastAPI의 예외 처리기까지 가지 않아서, 처음에는 500이 됐다(교차검토에서 지적받아 고침, 시험 <code>test_pool_timeout_in_rate_limit_is_503</code>).</li>
+<li>허용한 응답에도 <code>RateLimit</code>, <code>RateLimit-Policy</code>를 붙인다. 500 응답은 미들웨어 바깥에서 만들어져 이 헤더가 없다(8단계와 같은 구조). 문서에도 그렇게 적었다.</li>
+<li>실습용 주소(<code>/_debug</code>)는 세지 않는다.</li>
+<li>로그인 시도는 따로 센다. 열쇠는 이메일(소문자)이고, 기본은 5분에 10번(<code>fixed:10/300</code>)이다. 비밀번호 해시를 계산하기 전에 확인하므로, 넘은 요청은 해시 계산을 하지 않는다(실험 10에서 401 응답 중앙값 106.15–139.28 ms, 429는 8.79–11.90 ms).</li>
+<li>열쇠를 이메일로 두면, 공격자가 남의 이메일로 틀린 비밀번호를 계속 보내 그 사람의 로그인을 5분씩 막을 수 있다. IP로 두면 여러 IP로 나눠 보내는 공격을 막지 못한다. 실제 서비스는 둘을 함께 쓰거나, 막는 대신 보안 문자(CAPTCHA)를 띄운다(추측: 이 예제에서는 확인하지 않음).</li>
+</ul>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에, 각 방식에서 어떤 결과가 나올지 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 304를 받으면 서버의 DB 조회 수와 응답 시간이 얼마나 줄까 (책 한 권, 목록 100권)</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. <code>max-age=60</code>이면 책을 고친 뒤 클라이언트가 옛 내용을 최대 몇 초 볼까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 같은 초 안에 두 번 고치면 <code>If-Modified-Since</code>는 바뀐 것을 알아챌까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 행 잠금(<code>FOR UPDATE</code>)을 켜면 두 관리자의 덮어쓰기가 막힐까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6. 한도 10/60초인 고정 구간에, 59.9초와 60.1초에 몰아 보내면 몇 개가 통과할까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7. 서버 두 대가 각자 메모리에 세면 한도 10에 몇 개가 통과할까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>10. 로그인 제한에 걸린 요청(429)은 틀린 비밀번호 요청(401)보다 얼마나 빠를까</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: 한 대의 개발용 PC(Windows 11), Python 3.14.6, FastAPI 0.162.2, uvicorn 0.54.0, httpx 0.28.1, psycopg 3.3.9, PostgreSQL 17.12(Docker, api-lab, 5470번 포트, 시험 전용 DB <code>library_s09_test</code>)</li>
+<li>실행한 명령 (<code>api/lab/s09_cache_ratelimit</code> 폴더에서)</li>
+</ul>
+<pre><code>docker compose -p api-lab -f ../docker-compose.yml up -d
+python experiment.py --out results.txt
+python external_check.py --out external_results.txt
+</code></pre>
+<ul>
+<li>범위와 한계</li>
+<li>클라이언트와 서버가 같은 PC에서 루프백(127.0.0.1)으로 통신한다. 실제 네트워크의 지연과 대역폭이 없어서, 304가 아끼는 전송 시간은 여기서 거의 드러나지 않는다. 그래서 바이트 수를 따로 적었다.</li>
+<li>uvicorn은 실험 스크립트와 같은 파이썬 프로세스의 스레드에서 돈다(워커 1개). 시간 측정에는 클라이언트 코드의 시간도 들어 있다.</li>
+<li>시간을 재는 실험(1, 9, 10)은 예열 30번 뒤 300번(실험 10은 12번)을 재고, 3회차로 나눠 회차마다 적었다. 재는 순서는 회차마다 돌려 가며 바꿨다. 숫자 자체보다 줄 사이의 크기 차이를 본다.</li>
+<li>시간을 재지 않는 실험(2–6, 8)은 스크립트 안에서 두 번 돌려 결과가 같은지 확인했다. 실험 7의 경쟁 상태는 회차마다 다를 수 있어 회차별로 적었다.</li>
+<li>실험 스크립트는 결과 파일을 UTF-8로 직접 쓴다. <code>PYTHONIOENCODING</code> 없이 PowerShell에서 실행해도 끝까지 돈다(화면에 한글이 깨져 보일 수는 있다).</li>
+<li>결과 원본: <code>lab/s09_cache_ratelimit/results.txt</code>, <code>lab/s09_cache_ratelimit/external_results.txt</code></li>
+</ul>
+<section class="card">
+<h3>실험 1. 200과 304 비교 (uvicorn, PostgreSQL, 책 100권)</h3>
+<p>책 100권을 넣고, 같은 요청을 200이 나오게(조건 없이) 또는 304가 나오게(받은 ETag를 <code>If-None-Match</code>로) 보냈다.</p>
+<table>
+<thead>
+<tr>
+<th>요청</th>
+<th>본문 바이트</th>
+<th>헤더 바이트(대략)</th>
+<th>SQL 문 수</th>
+<th>응답 시간 중앙값 ms (1 / 2 / 3회차)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>책 하나 200</td>
+<td>169</td>
+<td>222</td>
+<td>1</td>
+<td>6.08 / 11.33 / 10.32</td>
+</tr>
+<tr>
+<td>책 하나 304 (판 번호 ETag)</td>
+<td>0</td>
+<td>123</td>
+<td>1</td>
+<td>7.87 / 9.71 / 9.45</td>
+</tr>
+<tr>
+<td>목록 100권 200 (본문 해시 ETag)</td>
+<td>13,326</td>
+<td>184</td>
+<td>1</td>
+<td>17.44 / 17.56 / 17.94</td>
+</tr>
+<tr>
+<td>목록 100권 304 (본문 해시 ETag)</td>
+<td>0</td>
+<td>129</td>
+<td>1</td>
+<td>17.90 / 17.37 / 17.06</td>
+</tr>
+<tr>
+<td>목록 100권 200 (요약 ETag)</td>
+<td>13,326</td>
+<td>191</td>
+<td>2</td>
+<td>20.75 / 20.21 / 19.87</td>
+</tr>
+<tr>
+<td>목록 100권 304 (요약 ETag)</td>
+<td>0</td>
+<td>136</td>
+<td>1</td>
+<td>9.17 / 8.90 / 8.09</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>SQL 문 수는 저장소가 보낸 SQL 문(BEGIN, COMMIT 제외)을 센 값이다. 최소, 90번째 백분위수, 최대는 결과 파일에 있다.</li>
+<li>304는 전송 바이트를 줄였다. 목록 100권은 본문 13,326 바이트가 0이 됐다. 책 한 권은 본문이 169 바이트라 헤더(123 바이트)와 크기가 비슷하다.</li>
+<li>본문 해시 방식의 304는 응답 시간이 200과 거의 같았다(같은 회차의 중앙값 차이는 1회차 304가 0.46 ms 느림, 2회차 0.19 ms 빠름, 3회차 0.88 ms 빠름). 304를 내기 전에 목록 조회, 직렬화, 해시 계산을 200과 똑같이 하기 때문이다. 이 실험은 루프백이라 전송 시간이 거의 없다. 실제 네트워크에서 13 KB를 덜 보내는 효과는 이 실험으로 재지 않았다.</li>
+<li>책 한 권의 304도 DB 조회 1번은 그대로다. 아끼는 것은 직렬화와 전송이다. 중앙값은 2, 3회차에 304가 1.62 ms, 0.87 ms 빨랐고 1회차에는 1.79 ms 느렸다. 이 측정의 흔들림보다 크다고 말할 수 없다.</li>
+<li>요약 ETag의 304는 목록 조회 대신 요약 한 줄만 읽어서 중앙값이 200(본문 해시)의 절반 정도였다(8.09–9.17 ms 대 17.44–17.94 ms). 대신 200일 때는 요약 조회가 하나 더 들어 SQL이 2번이다. 그리고 실험 4처럼 틀린 304를 낼 수 있다.</li>
+<li>회차 1의 책 한 권 200(6.08 ms)이 회차 2, 3(10–11 ms 대)보다 낮았다. 순서를 돌려 가며 쟀으므로 PC 상태의 흔들림으로 본다(추측). 같은 회차 안의 줄끼리 비교한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 캐시 설정 다섯 가지 (개인 캐시 흉내, 가짜 시계, 메모리 저장소)</h3>
+<p>책 1번을 5초마다 10분 동안 읽는다(120번). 관리자가 100초, 250초, 400초에 책 1번을 고친다. 캐시는 <code>client_cache.py</code>의 단순한 개인 캐시 흉내다. 서버는 메모리 저장소로 띄우고, 같은 프로세스 안의 시험 클라이언트(TestClient)로 부른다. 서버의 수정 시각도 가짜 시계에 맞췄다(실험 3의 1초 문제를 여기서는 빼려는 것이다).</p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>서버 <code>Cache-Control</code></th>
+<th>네트워크 요청</th>
+<th>200</th>
+<th>304</th>
+<th>캐시에서 바로</th>
+<th>받은 본문 바이트</th>
+<th>낡은 읽기</th>
+<th>가장 오래 낡음(초)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>캐시 없음</td>
+<td>no-cache</td>
+<td>120</td>
+<td>120</td>
+<td>0</td>
+<td>0</td>
+<td>20,280</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>max-age=60, 검증 요청 없음</td>
+<td>max-age=60</td>
+<td>10</td>
+<td>10</td>
+<td>0</td>
+<td>110</td>
+<td>1,690</td>
+<td>14</td>
+<td>50</td>
+</tr>
+<tr>
+<td>max-age=60 + ETag</td>
+<td>max-age=60</td>
+<td>10</td>
+<td>4</td>
+<td>6</td>
+<td>110</td>
+<td>676</td>
+<td>14</td>
+<td>50</td>
+</tr>
+<tr>
+<td>no-cache + ETag</td>
+<td>no-cache</td>
+<td>120</td>
+<td>4</td>
+<td>116</td>
+<td>0</td>
+<td>676</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>no-cache + Last-Modified</td>
+<td>no-cache</td>
+<td>120</td>
+<td>4</td>
+<td>116</td>
+<td>0</td>
+<td>676</td>
+<td>0</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>낡은 읽기: 캐시가 돌려준 본문이 그 순간 서버의 본문과 다른 횟수. 가장 오래 낡음: 고친 뒤 처음으로 새 본문을 볼 때까지 걸린 시간의 최댓값이다.</li>
+<li>이 실험의 조건(5초마다 읽기, 10분, 세 번 고침)에서 <code>max-age=60</code>은 네트워크 요청을 120번에서 10번으로 줄였다. 대신 고친 뒤 최대 50초 동안 옛 내용을 봤다(120번 중 14번). 5초마다 읽으므로, 이론상 최대는 60초 근처다(고친 순간과 저장한 순간의 차이에 따라 다르다). 읽는 간격이나 고치는 횟수가 다르면 숫자도 달라진다.</li>
+<li><code>no-cache</code> + 검증은 요청 수는 그대로(120번)지만 본문은 고칠 때마다(처음 포함 4번)만 받았다. 낡은 읽기는 0이다.</li>
+<li>둘을 함께 쓰면(max-age=60 + ETag) 요청 수와 본문 바이트가 모두 작다. 낡은 읽기는 max-age와 같다.</li>
+<li>정리: 신선도(max-age)는 요청 수를 줄이고 낡음을 받아들인다. <code>no-cache</code>와 함께 쓴 검증(ETag)은 읽을 때마다 서버에 묻으므로 요청 수를 줄이지 않고 본문만 줄인다(이 실험의 설정에서. <code>max-age</code>와 함께 쓰면 신선한 동안은 묻지 않는다). 이 서비스의 기본은 <code>no-cache</code>다. 책 권수처럼 바로 맞아야 하는 값이 있어서다. <code>BOOKS_CACHE_MAX_AGE</code>로 바꿀 수 있다.</li>
+<li>이 흉내는 <code>Vary</code>, <code>Age</code>, 공유 캐시 규칙을 따르지 않는다. 실제 브라우저나 CDN으로는 확인하지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3. Last-Modified는 1초 단위다</h3>
+<p>메모리 저장소와 시험 클라이언트로 했다. 초가 바뀐 직후(0.05초 뒤)에 책을 한 번 고치고 읽은 뒤, 같은 초 안에 한 번 더 고쳤다. 읽을 때 받은 <code>Last-Modified</code>와 <code>ETag</code>로 다시 확인했다. 5번 했고, 실험 전체를 두 번 돌려 같았다.</p>
+<table>
+<thead>
+<tr>
+<th>확인 방법</th>
+<th>결과(5번 모두)</th>
+<th>맞는 답</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>If-Modified-Since: (읽을 때 받은 Last-Modified)</code></td>
+<td>304</td>
+<td>200 (본문이 바뀌었다)</td>
+</tr>
+<tr>
+<td><code>If-None-Match: (읽을 때 받은 ETag)</code></td>
+<td>200</td>
+<td>200</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>HTTP 날짜는 초 아래를 적지 못한다. 그래서 같은 초 안의 두 번째 수정을 <code>If-Modified-Since</code>는 놓친다. 판 번호 ETag는 잡는다.</li>
+<li>RFC 9110 8.8.2.2절은 <code>Last-Modified</code>를 강한 검증자로 볼 수 있는 조건으로 "그 1초 동안 두 번 바뀌지 않았음"을 든다. 이 서비스는 둘 다 보내고, 둘 다 오면 <code>If-None-Match</code>만 본다(13.1.3절).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 목록 요약 ETag의 틀린 304</h3>
+<p>메모리 저장소와 시험 클라이언트로 했다. <code>available=true</code>(빌릴 수 있는 책만) 목록에서, 한 권뿐인 책 A를 빌리고(목록에서 빠짐) 빌려 둔 책 B를 반납했다(목록에 들어옴).</p>
+<table>
+<thead>
+<tr>
+<th>ETag 방식</th>
+<th>목록이 바뀐 뒤 ETag가 바뀌었나</th>
+<th>옛 ETag로 <code>If-None-Match</code></th>
+<th>목록이 실제로 바뀌었나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>본문 해시(hash, 기본)</td>
+<td>예</td>
+<td>200</td>
+<td>예</td>
+</tr>
+<tr>
+<td>목록 요약(summary)</td>
+<td>아니오</td>
+<td>304 (틀림)</td>
+<td>예</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>개수, 가장 큰 번호, 가장 늦은 수정 시각이 모두 그대로였다. 대여와 반납은 책 행을 고치지 않으므로 수정 시각이 바뀌지 않는다.</li>
+<li>요약 ETag를 쓰려면 "목록에 영향을 주는 모든 변화가 요약을 바꾼다"를 보장해야 한다. 예를 들어 대여·반납 때 책의 <code>updated_at</code>도 고치거나, 목록마다 바뀜 번호를 따로 둔다. 이 예제는 그렇게 하지 않고 본문 해시를 기본으로 두었다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 두 클라이언트가 같은 책을 고칠 때 (uvicorn, PostgreSQL, 행 잠금 켬)</h3>
+<p>A와 B가 책 1번을 읽는다. A가 권수를 4로 바꿔 PUT(전체 바꾸기)을 보낸다. B는 자기가 읽은 내용에서 제목만 바꿔 PUT을 보낸다. 5단계의 기본 설정(<code>FOR UPDATE</code> 행 잠금)을 켠 상태다.</p>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>A의 응답</th>
+<th>B의 응답</th>
+<th>B가 다시 읽고 보냄</th>
+<th>마지막 권수</th>
+<th>마지막 제목</th>
+<th>A의 변경</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>If-Match</code> 없음</td>
+<td>200</td>
+<td>200</td>
+<td>-</td>
+<td>2</td>
+<td>B가 고친 제목</td>
+<td>사라짐</td>
+</tr>
+<tr>
+<td><code>If-Match</code> 있음</td>
+<td>200</td>
+<td>412</td>
+<td>200</td>
+<td>4</td>
+<td>B가 고친 제목</td>
+<td>남음</td>
+</tr>
+<tr>
+<td><code>If-Match</code> 필수(428 켬), 둘 다 <code>If-Match</code> 없이 보냄</td>
+<td>428</td>
+<td>428</td>
+<td>-</td>
+<td>2</td>
+<td>처음 제목</td>
+<td>적용 안 됨</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>첫 줄: 행 잠금을 켰는데도 A의 변경이 사라졌다. A와 B의 PUT은 서로 다른 트랜잭션이고 시간상 겹치지 않아서, 잠금이 막을 것이 없었다. B가 보낸 권수 2는 B가 읽었을 때의 값이다.</li>
+<li>둘째 줄: B는 412를 받고, 다시 읽은 뒤 제목만 바꿔 보내 두 변경이 모두 남았다.</li>
+<li>같은 ETag로 PATCH 두 개를 동시에 보내기 10번: 10번 모두 하나는 200, 하나는 412였다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 6. 제한 방식 네 가지 (한도 10, 구간 60초, 가짜 시계)</h3>
+<ul>
+<li>A: 59.9초에 20개, 60.1초에 20개를 몰아 보냄</li>
+<li>B: 0초부터 1초에 1개씩 180개</li>
+<li>C: 0초에 10개를 보낸 뒤 30초에 10개 더</li>
+<li>D: 59.9초에 10개를 보낸 뒤 90초에 10개 더</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>A 통과 (0.2초 사이)</th>
+<th>B 통과 (180초)</th>
+<th>B에서 가장 많이 통과한 60초</th>
+<th>C의 30초 시점 통과</th>
+<th>C의 첫 거절 다시 보낼 때까지(초)</th>
+<th>D의 90초 시점 통과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>고정 구간</td>
+<td>20</td>
+<td>30</td>
+<td>10</td>
+<td>0</td>
+<td>30.0</td>
+<td>10</td>
+</tr>
+<tr>
+<td>미끄러지는 기록</td>
+<td>10</td>
+<td>30</td>
+<td>10</td>
+<td>0</td>
+<td>30.0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>미끄러지는 칸 근사</td>
+<td>10</td>
+<td>28</td>
+<td>10</td>
+<td>0</td>
+<td>36.0</td>
+<td>5</td>
+</tr>
+<tr>
+<td>토큰 버킷 (통 10, 6초에 1개)</td>
+<td>10</td>
+<td>39</td>
+<td>19</td>
+<td>5</td>
+<td>6.0</td>
+<td>5</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>
+<p>"다시 보낼 때까지"는 제한기가 계산한 값(소수)이다. HTTP 응답의 <code>Retry-After</code> 헤더는 이 값을 올린 정수 초다. 그 사이 같은 열쇠의 다른 요청이 한도를 쓰면, 그만큼 기다려도 다시 거절될 수 있다.</p>
+</li>
+<li>
+<p>고정 구간은 칸 경계 앞뒤 0.2초 사이에 한도의 두 배(20)를 통과시켰다. 다른 셋은 10이었다.</p>
+</li>
+<li>토큰 버킷은 "60초에 10개"가 아니다. 가득 찬 통(10개)에 더해 60초 동안 10개가 더 차므로, B에서 어느 60초 구간에 19개까지 통과했다. 토큰 버킷의 한도는 "몰아 보낼 수 있는 양"과 "평균 속도"로 읽어야 한다.</li>
+<li>미끄러지는 칸 근사는 지난 칸이 고르게 왔다고 가정한다. B에서 28개로, 정확한 미끄러지는 기록(30개)보다 조금 덜 허용했다. C의 다시 보낼 시간도 기록 방식(30초)보다 길게(36초) 나왔다. 이 둘은 보수적으로 막는 쪽으로 틀린 것이다. 반대로 D에서는 더 허용했다. 59.9초에 10개를 보낸 뒤 90초에 보내면, 정확한 기록 방식으로는 앞의 10개가 모두 최근 60초 안에 있어 0개가 통과해야 한다. 근사는 지난 칸의 10개를 "절반만 걸친다"고 계산해 5개를 더 통과시켰다(교차검토에서 지적받아 D를 더함).</li>
+<li><code>Retry-After</code>만큼 기다리면 다음 요청이 통과하는지는 네 방식 모두 시험(<code>test_retry_after_is_enough</code>)으로 확인한다. 처음에는 미끄러지는 칸 근사가 "이번 칸이 끝날 때"를 돌려줘서, 그때 보내도 다시 거절되는 것을 이 시험이 잡았다. 계산을 고친 뒤 통과한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 7. 카운터를 어디에 둘까</h3>
+<p>가: 서버 두 대가 요청 20개를 번갈아 받는다(고정 구간, 한도 10). 실제 서버 두 대를 띄운 것이 아니라, 한 프로세스 안에서 제한기 두 개에 요청을 번갈아 넣어 흉내 냈다.</p>
+<table>
+<thead>
+<tr>
+<th>저장소</th>
+<th>통과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>서버마다 메모리</td>
+<td>20</td>
+</tr>
+<tr>
+<td>PostgreSQL 한 곳</td>
+<td>10</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>서버마다 따로 세면 한도가 서버 수만큼 늘어난다. 서버를 늘리면 사용자 한도도 함께 늘어나는 셈이다.</li>
+</ul>
+<p>나: 32개 스레드가 같은 열쇠로 동시에 한 번씩 보낸다(한도 10). 경쟁 상태라 회차마다 다를 수 있다.</p>
+<table>
+<thead>
+<tr>
+<th>카운터</th>
+<th>1회차 통과</th>
+<th>2회차 통과</th>
+<th>3회차 통과</th>
+<th>3회차 뒤 DB에 남은 값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>읽고 따로 쓰기 (실험용 <code>NaivePgCounterStore</code>)</td>
+<td>24</td>
+<td>32</td>
+<td>32</td>
+<td>5</td>
+</tr>
+<tr>
+<td>한 문장으로 올리기 (<code>PgCounterStore</code>)</td>
+<td>10</td>
+<td>10</td>
+<td>10</td>
+<td>32</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>읽고 따로 쓰면 여러 요청이 같은 값을 읽고 각자 +1을 써서, 32번 셌는데 DB에는 5가 남았다. 한도 10에 24–32개가 통과했다.</li>
+<li>한 문장(<code>INSERT … ON CONFLICT … DO UPDATE … RETURNING</code>)으로 올리면 PostgreSQL이 같은 행의 수정을 차례로 처리해서 정확히 10개만 통과했다. 같은 내용을 시험(<code>test_concurrent_increments_are_not_lost</code>)이 고정한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 8. X-Forwarded-For 위조 (uvicorn, 고정 구간 10/60초)</h3>
+<p>클라이언트는 늘 127.0.0.1에서 바로 연결한다. 요청 30개마다 <code>X-Forwarded-For</code>의 첫 값을 6.6.6.0부터 6.6.6.29까지 바꿨다. <code>203.0.113.7</code>은 "프록시가 덧붙인 실제 클라이언트 주소" 역할이다. 열쇠는 서버가 실제로 쓴 값을 기록했다.</p>
+<p>uvicorn도 <code>X-Forwarded-For</code>를 읽는다. 기본 설정은 127.0.0.1을 믿는 프록시로 보고, 앱에 넘기기 전에 연결 상대 주소(<code>request.client</code>)를 이 헤더의 값으로 바꾼다. 그래서 uvicorn의 프록시 헤더 처리를 끈 서버(<code>--no-proxy-headers</code>)와 켠 서버(기본)를 따로 띄워 비교했다. 처음 실험은 이것을 끄지 않아 두 곳이 섞여 있었다(교차검토에서 지적받아 다시 함).</p>
+<table>
+<thead>
+<tr>
+<th>uvicorn 프록시 헤더 처리</th>
+<th>앱의 IP 정하는 방식</th>
+<th>보낸 <code>X-Forwarded-For</code></th>
+<th>통과</th>
+<th>서로 다른 열쇠 수</th>
+<th>첫 열쇠</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>끔</td>
+<td>peer (기본, 연결 상대)</td>
+<td><code>6.6.6.N, 203.0.113.7</code></td>
+<td>10</td>
+<td>1</td>
+<td>127.0.0.1</td>
+</tr>
+<tr>
+<td>끔</td>
+<td>leftmost (실험용, 맨 왼쪽 값)</td>
+<td><code>6.6.6.N, 203.0.113.7</code></td>
+<td>30</td>
+<td>30</td>
+<td>6.6.6.0</td>
+</tr>
+<tr>
+<td>끔</td>
+<td>trusted (127.0.0.1을 믿는 프록시로)</td>
+<td><code>6.6.6.N, 203.0.113.7</code></td>
+<td>10</td>
+<td>1</td>
+<td>203.0.113.7</td>
+</tr>
+<tr>
+<td>끔</td>
+<td>trusted (127.0.0.1을 믿는 프록시로)</td>
+<td><code>6.6.6.N</code></td>
+<td>30</td>
+<td>30</td>
+<td>6.6.6.0</td>
+</tr>
+<tr>
+<td>켬 (uvicorn 기본)</td>
+<td>peer</td>
+<td><code>6.6.6.N, 203.0.113.7</code></td>
+<td>10</td>
+<td>1</td>
+<td>203.0.113.7</td>
+</tr>
+<tr>
+<td>켬 (uvicorn 기본)</td>
+<td>peer</td>
+<td><code>6.6.6.N</code></td>
+<td>30</td>
+<td>30</td>
+<td>6.6.6.0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>맨 왼쪽 값은 클라이언트가 써 넣은 값이다. 그것을 믿으면 값을 바꿔 가며 제한을 피한다(30개 모두 통과).</li>
+<li>trusted 방식은 오른쪽부터 읽어 믿는 프록시가 아닌 첫 주소를 쓴다. 프록시가 실제로 주소를 덧붙이면 위조가 통하지 않는다(셋째 줄).</li>
+<li>넷째 줄: "믿는 프록시"로 정한 주소가 실제로는 주소를 덧붙이지 않으면(이 실험처럼 클라이언트가 바로 연결하면), 클라이언트가 쓴 값이 열쇠가 된다. 믿는 프록시 목록은 배포 구조와 정확히 맞아야 한다.</li>
+<li>다섯째, 여섯째 줄: uvicorn 기본 설정에서는 앱이 peer 방식이어도 앱이 보는 "연결 상대"가 이미 uvicorn이 헤더로 바꾼 값이다. 결과는 앱의 trusted 방식(셋째, 넷째 줄)과 같았다. 즉 클라이언트가 127.0.0.1에서 바로 연결할 수 있는 배포라면 uvicorn 기본 설정만으로도 위조가 통한다. 프록시 헤더는 uvicorn과 앱 중 한 곳에서만, 실제 배포 구조에 맞춰 믿어야 한다.</li>
+<li>peer 방식(uvicorn 처리 끔)은 프록시 뒤에서는 모든 사용자가 프록시 주소 하나로 묶인다. 이 실험에서는 30개 중 10개만 통과했는데, 실제로 서로 다른 사용자 30명이었다면 20명이 억울하게 막힌 것이다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 9. 요청 수 제한을 거치는 비용 (uvicorn, <code>GET /v2/books/1</code>)</h3>
+<p>한도를 넘지 않게 크게(10억) 잡고, 제한기를 바꿔 가며 응답 시간을 쟀다.</p>
+<table>
+<thead>
+<tr>
+<th>제한</th>
+<th>중앙값 ms (1 / 2 / 3회차)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>끔</td>
+<td>11.03 / 10.72 / 11.02</td>
+</tr>
+<tr>
+<td>토큰 버킷, 메모리</td>
+<td>12.78 / 11.86 / 11.78</td>
+</tr>
+<tr>
+<td>고정 구간, 메모리</td>
+<td>13.60 / 11.11 / 10.64</td>
+</tr>
+<tr>
+<td>고정 구간, PostgreSQL</td>
+<td>12.86 / 13.02 / 13.86</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>메모리 제한기는 "끔"보다 빠르기도 느리기도 했다(-0.38–2.57 ms). 이 측정의 흔들림(같은 설정의 회차 사이 최대 3 ms 안팎)과 구분되지 않는다.</li>
+<li>PostgreSQL 카운터는 세 회차 모두 같은 회차의 "끔"보다 중앙값이 1.83–2.84 ms 길었다. 다만 1회차에는 메모리 고정 구간(13.60 ms)이 PostgreSQL(12.86 ms)보다 느렸다. 앞선 실행(교차검토 반영 전)에서는 1.99–3.39 ms 길었다. 추측: 요청마다 DB에 쓰기가 한 번 더 드는 것이 차이의 대부분이다(쓰기 시간만 따로 재지는 않았다). 이 PC의 Docker PostgreSQL 기준이고, 다른 서버의 Redis와 비교하지는 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 10. 로그인 시도 제한 (uvicorn, 이메일마다 5분에 10번, argon2 기본 설정)</h3>
+<p>틀린 비밀번호로 같은 이메일에 12번 보내는 것을 3회차 했다(회차마다 카운터를 새로 만듦).</p>
+<table>
+<thead>
+<tr>
+<th>회차</th>
+<th>상태 코드</th>
+<th>401 응답 시간 중앙값 ms (n=10)</th>
+<th>429 응답 시간 ms (n=2)</th>
+<th>그 뒤 다른 이메일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>401 10번, 429 2번</td>
+<td>128.84</td>
+<td>8.79, 10.07</td>
+<td>401</td>
+</tr>
+<tr>
+<td>2</td>
+<td>401 10번, 429 2번</td>
+<td>106.15</td>
+<td>9.56, 9.69</td>
+<td>401</td>
+</tr>
+<tr>
+<td>3</td>
+<td>401 10번, 429 2번</td>
+<td>139.28</td>
+<td>11.39, 11.90</td>
+<td>401</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>11번째부터 429였다. 429는 비밀번호 해시를 계산하지 않아, 같은 회차끼리 중앙값으로 비교하면 401보다 약 11–15배 빨랐다(401 중앙값 106.15–139.28 ms, 429는 8.79–11.90 ms).</li>
+<li>같은 이메일만 막혔다. 다른 이메일의 로그인 시도는 401(틀린 비밀번호)로 정상 처리됐다.</li>
+<li>그래도 401 하나에 중앙값 약 106–139 ms가 든다(추측: 대부분 해시 계산. 해시만 따로 재지는 않았다). 공격자가 이메일을 바꿔 가며 보내면 이메일 열쇠로는 막지 못한다. 한 IP에서 보내면 모든 요청에 거는 IP 열쇠 제한(기본 <code>token_bucket:120/60</code>)이 속도를 늦춘다. 다만 이 제한도 120개를 몰아 보낸 뒤 초당 2개씩은 통과시키고, 여러 IP로 나눠 보내면 막지 못한다(이 조합은 실험하지 않았다).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 11. 외부 API 관찰 (2026-12-01, 인증 없는 GET만)</h3>
+<p>명령: <code>python external_check.py --out external_results.txt</code>. GitHub에 3번, Cloudflare에 1번 보냈다. 쓰기 요청과 인증은 하지 않았다.</p>
+<p><code>GET https://api.github.com/repos/python/cpython</code></p>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>보낸 조건 헤더</th>
+<th>상태 코드</th>
+<th>본문 바이트</th>
+<th>x-ratelimit-limit</th>
+<th>x-ratelimit-remaining</th>
+<th>x-ratelimit-used</th>
+<th>x-ratelimit-resource</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>없음</td>
+<td>200</td>
+<td>5,996</td>
+<td>60</td>
+<td>58</td>
+<td>2</td>
+<td>core</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>If-None-Match: (1번의 ETag)</code></td>
+<td>304</td>
+<td>0</td>
+<td>60</td>
+<td>57</td>
+<td>3</td>
+<td>core</td>
+</tr>
+<tr>
+<td>3</td>
+<td>같은 값 한 번 더</td>
+<td>304</td>
+<td>0</td>
+<td>60</td>
+<td>56</td>
+<td>4</td>
+<td>core</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>인증 없는 304는 남은 횟수를 줄였다(58 → 57 → 56). GitHub 문서는 "304가 나오고 Authorization 헤더로 제대로 인증한 요청이면" 기본 한도에 세지 않는다고 적는다. 이 관찰은 문서의 조건(인증)과 맞는다. 인증한 304가 정말 세지 않는지는 확인하지 않았다(인증 요청을 보내지 않았다).</li>
+<li>첫 요청의 응답에서 used가 2였다. 이 값은 첫 요청을 센 뒤의 값이므로, 그 전에 이미 1번이 쓰여 있었다. 같은 IP에서 한 시간 안에 보낸 다른 요청으로 보인다(추측).</li>
+<li>ETag는 약한 ETag(<code>W/"f26f…"</code>)였고, <code>Cache-Control: public, max-age=60, s-maxage=60</code>, <code>Last-Modified</code>도 함께 왔다.</li>
+<li><code>https://www.cloudflare.com/cdn-cgi/trace</code>는 200이었고, 요청 수 제한 헤더와 캐시 관련 헤더(<code>Cache-Control</code>, <code>ETag</code>, <code>cf-cache-status</code>)가 없었다. 이 주소 하나로 Cloudflare의 제한 방식을 말할 수는 없어서, 아래 "실제 API" 표에는 Cloudflare 대신 Stripe 문서를 적었다.</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max-age=N</code> (신선도)</td>
+<td>요청 수 자체가 준다(실험 2의 조건에서 120번 → 10번)</td>
+<td>최대 N초 동안 옛 내용을 본다(실험 2에서 최대 50초 관찰)</td>
+<td>조금 늦어도 되는 데이터(설정 목록, 공개 문서)</td>
+<td>직접 확인(실행, 실험 2)</td>
+</tr>
+<tr>
+<td><code>no-cache</code> + ETag (검증)</td>
+<td>낡지 않는다. 바뀌지 않으면 본문을 보내지 않는다</td>
+<td>요청 수는 그대로다. 서버는 304를 내기 위해 여전히 일한다</td>
+<td>늘 맞아야 하는 데이터(재고, 권수)</td>
+<td>직접 확인(실행, 실험 1, 2)</td>
+</tr>
+<tr>
+<td><code>Last-Modified</code>만</td>
+<td>만들기 쉽다(수정 시각 열)</td>
+<td>1초 안의 두 번째 수정을 놓친다</td>
+<td>ETag를 만들기 어려운 정적 파일</td>
+<td>직접 확인(실행, 실험 3). 문서(RFC 9110 8.8.2.2절)</td>
+</tr>
+<tr>
+<td>판 번호 ETag</td>
+<td>직렬화를 건너뛴다. <code>If-Match</code>에도 그대로 쓴다</td>
+<td>판 번호 열과 "고칠 때마다 올리기"가 필요하다. DB 조회는 그대로</td>
+<td>한 자원(책 한 권)</td>
+<td>직접 확인(실행, 실험 1, 5)</td>
+</tr>
+<tr>
+<td>본문 해시 ETag</td>
+<td>따로 관리할 것이 없고 정확하다</td>
+<td>304에도 조회, 직렬화, 해시를 다 한다</td>
+<td>목록처럼 판 번호를 정하기 어려운 응답</td>
+<td>직접 확인(실행, 실험 1, 4)</td>
+</tr>
+<tr>
+<td>요약 ETag</td>
+<td>304 때 조회와 직렬화를 크게 줄인다(중앙값 절반 정도)</td>
+<td>요약에 드러나지 않는 변화에 틀린 304</td>
+<td>요약이 모든 변화를 반영한다고 보장할 수 있을 때만</td>
+<td>직접 확인(실행, 실험 1, 4)</td>
+</tr>
+<tr>
+<td><code>If-Match</code> 받기 (선택)</td>
+<td>덮어쓰기를 막는다. 예전 앱도 그대로 쓴다</td>
+<td><code>If-Match</code>를 보내지 않는 앱은 여전히 덮어쓴다</td>
+<td>대부분의 고치기 API</td>
+<td>직접 확인(실행, 실험 5)</td>
+</tr>
+<tr>
+<td><code>If-Match</code> 필수 (428)</td>
+<td>ETag를 보내지 않는 고치기(PUT, PATCH)를 막는다</td>
+<td><code>If-Match</code>를 모르는 앱이 모두 깨진다. 지우기에는 걸지 않았다</td>
+<td>앱을 모두 고친 뒤, 또는 새 API</td>
+<td>직접 확인(실행, 실험 5)</td>
+</tr>
+<tr>
+<td>고정 구간</td>
+<td>가장 단순하다. 공유 저장소에서 한 문장으로 된다</td>
+<td>경계에서 한도의 두 배가 통과한다</td>
+<td>대충의 보호면 되는 곳, 로그인 시도처럼 긴 구간</td>
+<td>직접 확인(실행, 실험 6, 7)</td>
+</tr>
+<tr>
+<td>미끄러지는 기록</td>
+<td>정확하다</td>
+<td>열쇠마다 요청 시각을 한도만큼 저장한다</td>
+<td>한도가 작은 곳</td>
+<td>직접 확인(실행, 실험 6)</td>
+</tr>
+<tr>
+<td>미끄러지는 칸 근사</td>
+<td>숫자 두 개로 경계 문제를 거의 없앤다</td>
+<td>근사다. 덜 허용하기도(28 대 30, 다시 보낼 시간 36초 대 30초) 더 허용하기도(D에서 0 대신 5) 한다</td>
+<td>한도가 크고 정확도가 조금 덜 중요한 곳</td>
+<td>직접 확인(실행, 실험 6)</td>
+</tr>
+<tr>
+<td>토큰 버킷</td>
+<td>몰아 보내기 허용량과 평균 속도를 따로 정한다</td>
+<td>"60초에 N개"로 읽으면 틀린다(최대 19개 관찰). 공유 저장소에서는 읽고 계산하고 쓰기를 한 번에 해야 한다</td>
+<td>앱이 시작할 때 몰아 보내는 API</td>
+<td>직접 확인(실행, 실험 6). 사례(Stripe 블로그)</td>
+</tr>
+<tr>
+<td>서버마다 메모리 카운터</td>
+<td>빠르다. 저장소가 필요 없다</td>
+<td>서버 수만큼 한도가 늘어난다(실험 7은 한 프로세스 안의 흉내). 지난 열쇠를 지우지 않는다</td>
+<td>서버가 한 대이거나, 대략의 보호면 될 때</td>
+<td>직접 확인(실행, 실험 7, 9)</td>
+</tr>
+<tr>
+<td>공유 카운터 (PostgreSQL, 한 문장)</td>
+<td>서버가 늘어도 한도가 정확하다</td>
+<td>요청마다 DB 쓰기("끔"보다 중앙값 1.83–2.84 ms 늘어남), 지난 칸 정리</td>
+<td>서버 여러 대</td>
+<td>직접 확인(실행, 실험 7, 9)</td>
+</tr>
+<tr>
+<td>IP 열쇠 (연결 상대)</td>
+<td>위조할 수 없다</td>
+<td>프록시 뒤에서는 모두 한 열쇠</td>
+<td>프록시 없이 바로 받는 서버</td>
+<td>직접 확인(실행, 실험 8)</td>
+</tr>
+<tr>
+<td>IP 열쇠 (믿는 프록시 뒤의 <code>X-Forwarded-For</code>)</td>
+<td>프록시 뒤에서도 클라이언트를 구분한다</td>
+<td>믿는 프록시 목록이 실제 배포와 다르면 위조가 통한다. 앱 서버(uvicorn)도 같은 일을 하므로 어느 한 곳에서만 정해야 한다</td>
+<td>프록시 구조가 정해진 배포</td>
+<td>직접 확인(실행, 실험 8)</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 API는 어떻게 했나</h2>
+<table>
+<thead>
+<tr>
+<th>서비스</th>
+<th>선택한 방식</th>
+<th>내 결론과 같은가, 다르다면 왜인가</th>
+<th>출처</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub</td>
+<td>① 인증 없이 저장소 주소 하나(<code>/repos/python/cpython</code>)를 읽었을 때 응답에 <code>ETag</code>(약한), <code>Last-Modified</code>, <code>Cache-Control: public, max-age=60, s-maxage=60</code>이 왔다(다른 주소와 인증한 요청은 확인하지 않음) ② 문서: 인증 없는 요청은 IP마다 시간당 60번, 인증한 사용자의 기본 한도는 시간당 5,000번(앱 설치 토큰, Actions 등은 한도가 따로 있다) ③ <code>x-ratelimit-limit</code>, <code>-remaining</code>, <code>-used</code>, <code>-reset</code>, <code>-resource</code> 헤더 ④ 넘으면 403 또는 429, <code>retry-after</code>가 있으면 따르라고 적는다 ⑤ 문서: 인증한 조건부 요청이 304면 기본 한도(primary rate limit)에 세지 않는다</td>
+<td>① 공개 저장소 정보는 60초 낡아도 되는 데이터로 본 것이다. 이 예제의 기본(<code>no-cache</code>)보다 느슨하다. 추측: 요청이 매우 많아 신선도로 요청 수를 줄이는 편이 낫다고 본 것이다 ② 열쇠를 "인증하면 계정, 아니면 IP"로 나눈 것은 이 예제와 같다 ⑤ 이 예제는 304도 센다. 304도 서버가 조회를 하기 때문이다(실험 1). 추측: GitHub은 클라이언트가 조건부 요청을 쓰도록 이끌려고 세지 않는다. 문서도 "인증한 조건부 요청을 쓰라"를 모범 사례로 든다</td>
+<td>문서: GitHub "Rate limits for the REST API", "Best practices for using the REST API". 직접 확인(실행): <code>external_results.txt</code></td>
+</tr>
+<tr>
+<td>Stripe</td>
+<td>① 계정마다 초당 요청 수로 센다. 전체 한도는 실 모드 초당 100번, 테스트 모드 초당 25번이고, 이와 별도로 주소마다 한도가 있다(대부분 초당 25번) ② 넘으면 429와 <code>Stripe-Rate-Limited-Reason</code> 헤더(이유 값) ③ 클라이언트 쪽에서 토큰 버킷으로 속도를 조절하라고 권한다 ④ 같은 객체를 동시에 고쳐 잠금 대기가 길어지면(lock_timeout)도 429가 올 수 있다</td>
+<td>① 추측: 결제 API라 모든 요청이 인증되므로 IP 열쇠 없이 계정을 열쇠로 삼는다. 다만 문서가 계정 전체 말고 주소별 한도도 적으므로 열쇠가 계정 하나뿐인 것은 아니다 ② 넘은 이유를 헤더로 따로 알려 주는 점은 이 예제에 없다. 이 예제는 정책 이름(<code>default</code>, <code>login</code>)만 <code>RateLimit</code>과 본문 <code>policy</code>에 적는다 ④ 같은 객체를 동시에 고칠 때 429로 답하는 것은, 이 예제가 412로 답하는 것과 다르다. 다만 둘은 같은 상황이 아니다. Stripe의 429는 서버가 객체를 잡으려고 기다리다 시간이 다 된 것이고, 이 예제의 412는 클라이언트가 보낸 ETag가 지금 판과 다른 것이다. 추측: Stripe는 <code>If-Match</code>를 쓰지 않고 서버 안의 잠금으로 처리해서, 잠금 대기 시간 초과를 "잠시 뒤 다시 보내라"로 알린다</td>
+<td>문서: Stripe "Rate limits"</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 사례</h2>
+<ul>
+<li>Stripe, "Scaling your API with rate limiters"(2017-03-30, Paul Tarjan). Stripe가 운영하는 제한기 네 가지를 설명한다. ① 사용자마다 초당 N개로 막는 요청 수 제한(가장 중요하다고 적는다) ② 동시에 처리 중인 요청 수 제한(예: 동시에 20개) ③ 중요한 요청(결제 만들기)을 위해 용량을 남겨 두는 부하 버리기(예: 중요하지 않은 요청이 할당의 80%를 넘으면 503) ④ 작업자가 과부하일 때 우선순위 낮은 요청부터 버리는 마지막 방어선. 요청 수 제한은 토큰 버킷 방식이고 Redis로 만들었다. 글은 "요청 수 제한부터 만들고, 새 제한기는 먼저 막지 않고 기록만 하며(dark launch) 지켜보고, 끌 수 있게 만들고, 제한기 코드가 실패하면 요청을 통과시키라(fail open)"고 권한다. https://stripe.com/blog/rate-limiters</li>
+<li>이 예제와 비교: 이 예제는 ①과 로그인 시도 제한만 만들었다. 공유 카운터(PostgreSQL)가 실패하면 요청이 실패한다(fail open이 아니다). 연결 묶음이 바닥나면 5단계의 503 처리로 간다. 제한기 실패 때 통과시킬지는 정하지 않았다(아래 "아직 모르는 것").</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>질문 목록의 "1부를 마치면 할 수 있어야 하는 일"에는 이 단계에 딱 맞는 항목이 없다. 아래는 이 단계의 내용으로 정리한 확인 항목이다.</p>
+<ul>
+<li>[ ] 응답마다 <code>Cache-Control</code>을 무엇으로 줄지(<code>no-store</code>, <code>no-cache</code>, <code>max-age</code>, <code>private</code>) 데이터의 성격으로 이유를 말할 수 있다.</li>
+<li>[ ] <code>ETag</code>와 <code>If-None-Match</code>로 304를 내는 코드를 쓰고, 304가 무엇을 아끼고 무엇을 아끼지 못하는지 잴 수 있다.</li>
+<li>[ ] <code>If-Match</code>로 덮어쓰기를 막고, DB 행 잠금과 무엇이 다른지 설명할 수 있다.</li>
+<li>[ ] 요청 수 제한 방식을 고르고, 열쇠(회원, IP)와 카운터 위치(메모리, 공유 저장소)를 정하고, 429 응답을 설계할 수 있다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>실제 브라우저, 프록시, CDN이 이 서비스의 <code>no-cache</code>, <code>ETag</code>, <code>Vary</code>를 어떻게 다루는지. 이 단계는 흉내 낸 개인 캐시로만 봤다.</li>
+<li>공유 카운터가 실패할 때(DB가 느리거나 멈춤) 요청을 통과시킬지(fail open) 막을지(fail closed). Stripe 글은 통과를 권한다. 이 예제는 정하지 않았고, 지금은 실패가 그대로 오류가 된다.</li>
+<li>Redis 같은 메모리 저장소로 공유 카운터를 만들 때의 비용과, 토큰 버킷을 여러 서버가 함께 쓰는 방법(Lua 스크립트 등). 이 단계는 PostgreSQL 고정 구간만 해 봤다.</li>
+<li>지난 칸(<code>rate_counters</code>)을 언제 어떻게 지울지. <code>cleanup</code> 함수만 있고, 주기적으로 부르는 코드는 없다.</li>
+<li>로그인 제한의 열쇠를 이메일로 두면 남의 계정을 일부러 잠글 수 있다. IP와 이메일을 어떻게 섞을지, 보안 문자를 언제 띄울지는 다루지 않았다.</li>
+<li><code>RateLimit</code> 헤더 초안이 RFC가 되면 형식이 바뀔 수 있다. 바뀌면 이 예제의 헤더 형식도 고쳐야 한다.</li>
+<li>인증한 GitHub 요청의 304가 정말 한도에 세지 않는지(인증 요청을 보내지 않았다).</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>Q12: 바뀌지 않은 데이터를 다시 보내지 않는 방법은 둘이다. 신선도(<code>max-age</code>)는 요청 자체를 줄이지만(실험 2의 조건에서 120번 → 10번) 그동안 옛 내용을 본다(최대 50초). <code>no-cache</code>와 함께 쓴 검증(<code>ETag</code> + <code>If-None-Match</code> → 304)은 낡지 않지만 요청 수는 그대로이고 본문만 줄인다(목록 100권 13,326 바이트 → 0). 304가 서버 일을 줄이는 정도는 ETag를 만드는 법에 달렸다. 본문 해시는 조회와 직렬화를 다 한 뒤에야 비교할 수 있어 응답 시간이 200과 같았다. 판 번호는 직렬화만 건너뛴다. 목록 요약은 응답 시간을 절반으로 줄였지만 대여·반납처럼 요약에 드러나지 않는 변화에 틀린 304를 냈다. <code>Last-Modified</code>는 1초 안의 두 번째 수정을 놓쳤다. 이 예제는 로그인하지 않은 읽기에 <code>no-cache</code>와 강한 ETag(책은 판 번호, 목록은 본문 해시)를, 인증한 요청의 응답에 <code>no-store</code>를 준다. 같은 ETag는 고치기의 <code>If-Match</code>에도 써서, <code>If-Match</code>를 보낸 고치기에서는 행 잠금이 막지 못하는 "읽고 몇 초 뒤 고치기" 사이의 덮어쓰기를 412로 막는다.</p>
+<p>Q13: 지킬 수 있지만, 무엇을 열쇠로 세고 카운터를 어디에 두는지가 방식 고르기보다 더 크게 결과를 바꿨다. 열쇠는 "인증하면 회원, 아니면 IP"로 두고, IP는 연결 상대나 믿는 프록시가 덧붙인 값만 쓴다(맨 왼쪽 <code>X-Forwarded-For</code>를 믿으면 30개가 모두 통과했다). 서버가 여러 대면 카운터를 한 곳에 두고 한 문장으로 올린다(한 프로세스 안에서 서버 두 대를 흉내 내 따로 세면 한도 10에 20개가 통과했다. 따로, 32개 스레드가 PostgreSQL 카운터를 읽고 따로 쓰면 24–32개가 통과했다). 방식은 경계 문제가 있는 고정 구간보다 토큰 버킷이나 미끄러지는 칸 근사가 경계에 강하다. 다만 근사는 요청 모양에 따라 더 허용하기도 하고(실험 6의 D), 토큰 버킷은 "몰아 보내기 허용량"과 "평균 속도"로 읽어야 한다. 넘으면 가장 바깥에서 막아 처리 함수의 DB 조회와 해시 계산 전에 429 + <code>Retry-After</code> + problem 본문을 준다. 로그인 시도는 이메일마다 따로 세서 비밀번호 대입을 늦춘다. <code>RateLimit</code> 헤더는 아직 IETF 초안이라 형식이 바뀔 수 있다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li>RFC 9110, HTTP Semantics: 8.8절(검증자), 13장(조건부 요청), 15.4.5절(304): https://www.rfc-editor.org/rfc/rfc9110</li>
+<li>RFC 9111, HTTP Caching: 3.5절(Authorization), 4.2.2절(휴리스틱 신선도), 5.2절(Cache-Control): https://www.rfc-editor.org/rfc/rfc9111</li>
+<li>RFC 6585, Additional HTTP Status Codes (428, 429): https://www.rfc-editor.org/rfc/rfc6585</li>
+<li>RFC 9457, Problem Details for HTTP APIs: https://www.rfc-editor.org/rfc/rfc9457</li>
+<li>IETF 초안 draft-ietf-httpapi-ratelimit-headers-12, RateLimit header fields for HTTP: https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/</li>
+<li>GitHub Docs, Rate limits for the REST API: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api</li>
+<li>GitHub Docs, Best practices for using the REST API: https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api</li>
+<li>Stripe Docs, Rate limits: https://docs.stripe.com/rate-limits</li>
+<li>Stripe 블로그, Scaling your API with rate limiters (2017): https://stripe.com/blog/rate-limiters</li>
+<li>확인한 명령: 외부 관찰은 <code>python external_check.py --out external_results.txt</code>(인증 없는 GET 4번: GitHub 3번, Cloudflare 1번). RFC와 초안, 문서 원문은 위 주소를 내려받아 읽었다.</li>
+</ul>
+</main>
+</body>
+</html>

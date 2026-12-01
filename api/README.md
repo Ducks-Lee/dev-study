@@ -96,7 +96,7 @@ API를 설계하고 운영할 때 여러 방식 중 하나를 고르고, 그 이
 | 6 | [인증과 권한](06-auth.md) | 회원만 빌리고, 관리자만 책을 등록한다. 비밀번호를 안전하게 저장한다 | 정리 완료 |
 | 7 | [목록 나누기, 필터, 정렬](07-pagination.md) | 책이 1만 권이 된다 | 정리 완료 |
 | 8 | [문서화와 버전 관리](08-versioning.md) | 앱 개발자가 API를 쓰기 시작한다. 응답 형식을 바꿔야 한다 | 정리 완료 |
-| 9 | HTTP 캐시와 요청 수 제한 | 같은 목록 조회가 반복되고, 요청을 지나치게 보내는 사용자가 생긴다 | 시작 전 |
+| 9 | [HTTP 캐시와 요청 수 제한](09-cache-ratelimit.md) | 같은 목록 조회가 반복되고, 요청을 지나치게 보내는 사용자가 생긴다 | 정리 완료 |
 | 10 | 시간 제한, 재시도, 중복 요청 막기 | 연체료 결제를 외부 결제 서비스에 맡긴다 | 시작 전 |
 | 11 | 다른 API 방식과 비교 | 앱 화면 하나에 여러 데이터를 한 번에 보내야 한다 | 시작 전 |
 | 12 | 시험 정리와 로그 | 그동안 쌓은 시험의 빈 곳을 채운다. 오류 원인을 기록으로 추적해야 한다 | 시작 전 |
@@ -166,6 +166,8 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | `library_s07_test` | 7단계 시험과 실험(실험은 책 100만 권을 넣었다가 끝날 때 비운다) | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 | `library_s08` | 8단계 서버, `setup_db.py`. 8단계는 표 구조가 달라(마이그레이션 0005, 계정에 고정한 API 버전) DB를 따로 쓴다 | `BOOKS_DATABASE_URL`. 8단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s08` |
 | `library_s08_test` | 8단계 시험(날짜 방식의 계정 고정 시험). 실험은 DB를 쓰지 않는다 | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
+| `library_s09` | 9단계 서버, `setup_db.py`. 9단계는 표 구조가 달라(마이그레이션 0006, 책의 판 번호와 수정 시각, 요청 수 카운터 표) DB를 따로 쓴다 | `BOOKS_DATABASE_URL`. 9단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s09` |
+| `library_s09_test` | 9단계 시험과 실험(실험은 책을 100권까지 넣고, 요청 수 카운터 표를 비운다) | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 
 시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.
 
@@ -178,6 +180,7 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | 8062 | 6단계 서버를 직접 띄울 때 |
 | 8072 | 7단계 서버를 직접 띄울 때 |
 | 8073 | 8단계 서버를 직접 띄울 때 |
+| 8074 | 9단계 서버를 직접 띄울 때. 9단계 실험은 빈 포트를 골라 서버를 띄우므로 이 포트를 쓰지 않는다 |
 
 | 하려는 일 | 명령 (`api/lab` 폴더에서) |
 |---|---|
@@ -262,6 +265,19 @@ python -m pip install --user -r requirements.txt
 | 8 | 문서 대조, 버전 방식, 하위 호환, 폐지 예고 실험 (서버와 DB를 쓰지 않음, 몇 초) | `python experiment.py --out results.txt` |
 | 8 | 문서를 바꾼 뒤 고정 파일 다시 만들기 (`git diff`로 바뀐 곳을 검토한다) | `python dump_openapi.py` |
 | 8 | 외부 API 관찰 (인터넷 필요. GitHub과 Google에 인증 없는 GET 6번) | `python external_check.py --out external_results.txt` |
+| 9 | PostgreSQL 띄우기 (`api/lab` 폴더에서. 5단계와 같은 컨테이너. 아래 행부터는 단계 폴더에서) | `docker compose up -d` |
+| 9 | 서버용 DB(`library_s09`)를 만들고 표 구조를 최신으로 올리기 (접속 오류가 나면 몇 초 뒤 다시 실행) | `python setup_db.py` |
+| 9 | 실습용 주소 열기 (예제 데이터를 넣는 `/_debug/reset`을 쓰려면 필요하다. 실습할 때만 켠다) | `$env:BOOKS_DEBUG_ROUTES="1"` |
+| 9 | 요청 수 제한을 작게 정하기 (429를 직접 보려고. 기본은 `token_bucket:120/60`) | `$env:BOOKS_RATE_LIMIT="fixed:5/60"` |
+| 9 | 서버 실행 (8단계와 같은 환경 변수를 쓰고, 캐시와 요청 수 제한 설정을 더 읽는다. 목록은 `layered/main.py` 머리말. 버전 방식은 8단계의 `BOOKS_VERSIONING`을 그대로 읽고, 정하지 않으면 `path`다. 예제 회원으로 로그인해 고치기까지 해 보려면 6단계 행의 `BOOKS_SEED_PASSWORD`도 정한다) | `python -m uvicorn layered.main:app --port 8074 --http h11` |
+| 9 | 서버에 예제 데이터 넣기 (표를 비우고 책 4권과 예제 회원을 다시 넣음. 넣지 않으면 목록이 비어 있다) | `curl.exe -X POST http://127.0.0.1:8074/_debug/reset` |
+| 9 | 책 한 권 읽기 (응답의 `ETag` 값을 다음 행에 쓴다) | `curl.exe -i http://127.0.0.1:8074/v2/books/1` |
+| 9 | 같은 판이면 304 받기 (`v1-...`를 받은 `ETag` 값으로 바꾼다. 큰따옴표도 값의 일부라서 PowerShell 5.1에서는 작은따옴표 안에 `\"`로 쓴다. PowerShell 7.3 이상은 외부 명령에 인수를 넘기는 방식이 달라 이 따옴표가 그대로 맞는지 확인하지 않았다) | `curl.exe -i http://127.0.0.1:8074/v2/books/1 -H 'If-None-Match: \"v1-...\"'` |
+| 9 | 429 보기 (`fixed:5/60`으로 켰다면 한 60초 칸에 5번까지 200. 위 행들의 요청도 같은 칸에서 세므로, 서버를 켠 직후 바로 보내야 6번째부터 429다. 그렇지 않으면 더 일찍 429가 나온다) | `foreach ($i in 1..7) { curl.exe -s -o NUL -w "%{http_code}\n" http://127.0.0.1:8074/v2/books/1 }` |
+| 9 | 시험 실행 (PostgreSQL이 없으면 DB 시험은 건너뜀. 시험 전용 DB를 비움) | `python -W ignore -m unittest -v` |
+| 9 | 캐시와 요청 수 제한 실험 (빈 포트에 서버를 띄움, 약 3분. 시험 전용 DB를 비움. 결과 파일은 UTF-8로 쓴다. 화면에 한글이 깨지면 아래의 `PYTHONIOENCODING` 설정을 먼저 한다) | `python experiment.py --out results.txt` |
+| 9 | 문서를 바꾼 뒤 고정 파일 다시 만들기 | `python dump_openapi.py` |
+| 9 | 외부 API 관찰 (인터넷 필요. GitHub에 인증 없는 GET 3번, Cloudflare에 1번. 결과 파일을 먼저 쓰고 화면에 보여 준다) | `python external_check.py --out external_results.txt` |
 
 Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8"`을 실행한다.
 
@@ -277,18 +293,19 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 - 7단계 실험은 시험 전용 DB에 책 100만 권을 넣고 인덱스를 지웠다가 다시 만든다. 오류나 Ctrl+C로 멈춰도 끝에서 표를 비우고 인덱스를 다시 만들지만, 프로세스가 강제로 끝나면(작업 관리자에서 종료 등) 데이터나 지운 인덱스 상태가 남을 수 있다. 그때는 실험을 다시 실행한다(끝까지 돌면 표를 비우고 인덱스를 다시 만든다).
 - 7단계는 6단계와 표 구조가 달라(마이그레이션 0004, 책의 등록 시각과 정렬용 인덱스) DB를 따로 쓴다. 서버용은 `library_s07`, 시험과 실험용은 `library_s07_test`다. `GET /books`의 응답이 배열에서 객체(`{"items": [...]}`)로 바뀌었다. 커서 서명 키 `BOOKS_CURSOR_SECRET`(32바이트 이상)을 정하지 않으면 서버를 켤 때마다 새로 만들어서, 다시 켠 뒤에는 예전 커서가 422가 된다.
 - 8단계는 7단계와 표 구조가 달라(마이그레이션 0005, 회원의 `api_version` 열) DB를 따로 쓴다. 서버용은 `library_s08`, 시험용은 `library_s08_test`다. 버전 방식은 `BOOKS_VERSIONING`으로 고른다. path 방식(기본)에서 버전 없는 `/books`는 6단계와 같은 배열(모양 1)을 주고, 7단계의 객체 응답은 `/v2/books`로 옮겼다. 환경 변수 전체 목록은 `layered/main.py` 머리말에 있다.
+- 9단계는 8단계와 표 구조가 달라(마이그레이션 0006, 책의 `version`과 `updated_at` 열, `rate_counters` 표) DB를 따로 쓴다. 서버용은 `library_s09`, 시험과 실험용은 `library_s09_test`다. 서버는 요청 수 제한을 기본으로 켠다(`BOOKS_RATE_LIMIT=token_bucket:120/60`, 로그인은 이메일마다 `BOOKS_LOGIN_LIMIT=fixed:10/300`). 끄려면 `off`로 정한다. 캐시와 요청 수 제한 환경 변수는 틀린 값(빈 문자열 포함)이면 서버를 켤 때 멈춘다. 전체 목록은 `layered/main.py` 머리말에 있다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 
 ### 예제 코드의 계층 구조
 
-4단계부터 예제 코드를 계층으로 나눈다(`lab/s04_layers/layered/`). 5단계(`lab/s05_db_transactions/layered/`)는 같은 구조에 PostgreSQL 저장소와 파일 두 개를 더했다. 6단계(`lab/s06_auth/layered/`)는 인증 흐름(`auth_service.py`)과 비밀번호 해시(`passwords.py`), JWT(`jwt_codec.py`)를 더하고, 5단계의 동시성 비교용 파일(`retrying.py`, `reports.py`, `sqlite_repo.py`)은 가져오지 않았다. 7단계(`lab/s07_pagination/layered/`)는 6단계를 복사해 목록 나누기를 더했다. 커서 문자열 서명(`cursor_codec.py`, 인프라)을 새로 두고, 필터와 정렬과 커서 내용 검사는 도메인(`domain.py`)에 두었다. 8단계(`lab/s08_versioning/layered/`)는 7단계를 복사해 버전 관리를 더했다. 버전 해석과 폐지 예고(`versions.py`), 응답 모양 선언(`schemas.py`)은 모두 표현 계층이고, 규칙과 저장소는 버전과 관계없이 하나다. `main.py`는 조립 지점이라 저장소 구현(인프라)을 불러와 끼운다. 다른 표현 계층 파일은 인프라를 불러오지 않는다. 무엇을 고치려면 어느 파일을 보는지는 아래와 같다.
+4단계부터 예제 코드를 계층으로 나눈다(`lab/s04_layers/layered/`). 5단계(`lab/s05_db_transactions/layered/`)는 같은 구조에 PostgreSQL 저장소와 파일 두 개를 더했다. 6단계(`lab/s06_auth/layered/`)는 인증 흐름(`auth_service.py`)과 비밀번호 해시(`passwords.py`), JWT(`jwt_codec.py`)를 더하고, 5단계의 동시성 비교용 파일(`retrying.py`, `reports.py`, `sqlite_repo.py`)은 가져오지 않았다. 7단계(`lab/s07_pagination/layered/`)는 6단계를 복사해 목록 나누기를 더했다. 커서 문자열 서명(`cursor_codec.py`, 인프라)을 새로 두고, 필터와 정렬과 커서 내용 검사는 도메인(`domain.py`)에 두었다. 8단계(`lab/s08_versioning/layered/`)는 7단계를 복사해 버전 관리를 더했다. 버전 해석과 폐지 예고(`versions.py`), 응답 모양 선언(`schemas.py`)은 모두 표현 계층이고, 규칙과 저장소는 버전과 관계없이 하나다. 9단계(`lab/s09_cache_ratelimit/layered/`)는 8단계를 복사해 HTTP 캐시와 요청 수 제한을 더했다. ETag 읽기와 조건 확인(`http_cache.py`), 429 응답과 클라이언트 IP 정하기(`limits_http.py`), 설정 묶음(`http_policy.py`)은 표현 계층이다. 제한 방식 네 가지의 계산(`ratelimit.py`)은 도메인이고, 카운터 저장소(`counter_store.py`)는 인프라다. `main.py`는 조립 지점이라 저장소 구현(인프라)을 불러와 끼운다. 다른 표현 계층 파일은 인프라를 불러오지 않는다. 무엇을 고치려면 어느 파일을 보는지는 아래와 같다.
 
 | 계층 | 파일 | 하는 일 | 이런 변경이면 여기를 고친다 |
 |---|---|---|---|
-| 표현 | `api.py`, `main.py`, 공통 `problems.py` | 주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 `versions.py`(버전 헤더 해석, Deprecation·Sunset 값), `schemas.py`(문서에 적는 응답 모양과 오류, 예시) | 주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜 |
-| 응용 | `services.py`, 5단계의 `retrying.py`, `reports.py`, 6단계부터 `auth_service.py` | 작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기 | 작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT) |
-| 도메인 | `domain.py`, `ports.py` | 업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사 | 대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준 |
-| 인프라 | `sqlite_repo.py`, `memory_repo.py`, 5단계부터 `pg_repo.py`와 `migrations/`, 6단계부터 `passwords.py`, `jwt_codec.py`, 7단계부터 `cursor_codec.py`, 8단계는 마이그레이션 0005 | DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인 | 표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스 |
+| 표현 | `api.py`, `main.py`, 공통 `problems.py` | 주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 `versions.py`(버전 헤더 해석, Deprecation·Sunset 값), `schemas.py`(문서에 적는 응답 모양과 오류, 예시). 9단계부터 `http_cache.py`(ETag, 조건부 요청, Cache-Control 값), `limits_http.py`(429 응답, RateLimit 헤더, 클라이언트 IP), `http_policy.py`(캐시와 제한 설정) | 주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP) |
+| 응용 | `services.py`, 5단계의 `retrying.py`, `reports.py`, 6단계부터 `auth_service.py` | 작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장) | 작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT) |
+| 도메인 | `domain.py`, `ports.py` | 업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 `ratelimit.py`(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류 | 대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준 |
+| 인프라 | `sqlite_repo.py`, `memory_repo.py`, 5단계부터 `pg_repo.py`와 `migrations/`, 6단계부터 `passwords.py`, `jwt_codec.py`, 7단계부터 `cursor_codec.py`, 8단계는 마이그레이션 0005, 9단계부터 `counter_store.py`(메모리, PostgreSQL 카운터)와 마이그레이션 0006 | DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인 | 표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스 |
 
 의존 방향: 표현 → 응용 → 도메인. 인프라는 도메인의 약속(`ports.py`)을 구현한다. 도메인은 다른 계층을 가져다 쓰지 않는다. 비교용인 한 파일 구조(`mixed_app.py`)와 중간안(`thin/`)은 일부러 이 규칙을 따르지 않는다.
 

@@ -1,0 +1,19 @@
+# 외부 API 관찰 (2026-12-01 12:34 UTC)
+
+## GitHub: GET https://api.github.com/repos/python/cpython (인증 없음, 3번)
+| 순서 | 보낸 조건 헤더 | 상태 코드 | 본문 바이트 | x-ratelimit-limit | x-ratelimit-remaining | x-ratelimit-used | x-ratelimit-reset | x-ratelimit-resource |
+|---|---|---|---|---|---|---|---|---|
+| 1 | (없음) | 200 | 5,996 | 60 | 58 | 2 | 1796129668 | core |
+| 2 | If-None-Match: 첫 응답의 ETag | 304 | 0 | 60 | 57 | 3 | 1796129668 | core |
+| 3 | If-None-Match: 첫 응답의 ETag(한 번 더) | 304 | 0 | 60 | 56 | 4 | 1796129668 | core |
+
+캐시 관련 헤더
+| 순서 | etag | last-modified | cache-control | vary |
+|---|---|---|---|---|
+| 1 | W/"f26f7aaf75321091011ca69d0f9d151d698f4c50d082ceba242dee2eea82d6b6" | Tue, 01 Dec 2026 12:33:52 GMT | public, max-age=60, s-maxage=60 | Accept,Accept-Encoding, Accept, X-Requested-With |
+| 2 | W/"f26f7aaf75321091011ca69d0f9d151d698f4c50d082ceba242dee2eea82d6b6" | Tue, 01 Dec 2026 12:33:52 GMT | public, max-age=60, s-maxage=60 | Accept,Accept-Encoding, Accept, X-Requested-With |
+| 3 | W/"f26f7aaf75321091011ca69d0f9d151d698f4c50d082ceba242dee2eea82d6b6" | Tue, 01 Dec 2026 12:33:52 GMT | public, max-age=60, s-maxage=60 | Accept,Accept-Encoding, Accept, X-Requested-With |
+
+## Cloudflare: GET https://www.cloudflare.com/cdn-cgi/trace (인증 없음, 1번)
+상태 코드 200. 보인 헤더: (관련 헤더 없음)
+
