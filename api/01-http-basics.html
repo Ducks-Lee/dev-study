@@ -15,9 +15,9 @@
 <ul>
 <li>Q1. 응답만 보고, 요청이 성공했는지와 실패했다면 요청을 고쳐야 하는지 서버 문제인지를 알 수 있는가?</li>
 </ul>
-<h2>한 줄 답</h2>
+<h2>한 줄 답 (직접 쓰기)</h2>
 <blockquote>
-<p>응답을 받았다면 상태 코드의 첫 자리로 알 수 있다. 2xx는 성공, 4xx는 요청 쪽 문제, 5xx는 서버 쪽 문제다. 응답을 받지 못하면 알 수 없다. 표준 라이브러리로 직접 짠 서버는 코드에서 예외가 나자 응답을 한 글자도 보내지 않고 연결을 닫았고, 받는 쪽은 서버 버그인지 네트워크 문제인지 구분할 수 없었다.</p>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
 </blockquote>
 <h2>예제 서비스에 들어온 요구사항</h2>
 <ul>
@@ -158,6 +158,74 @@ def get_books() -&gt; list[dict]:
 </code></pre>
 <p>두 서버 모두 같은 데이터(<code>lab/s01_http_basics/books.py</code>)를 쓴다. 서버 코드에서 예외가 났을 때를 보려고 실험용 주소 <code>/boom</code>도 두 서버에 똑같이 넣었다. 데이터가 같아도 주소를 해석하는 방식은 다르다는 점이 9번 실험에서 드러났다.</p>
 </section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에, 두 서버가 각 요청에 어떤 상태 코드를 보낼지 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>보낸 요청</th>
+<th>A의 예상</th>
+<th>B의 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. <code>GET /books</code></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. <code>GET /authors</code> (없는 주소)</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. <code>POST /books</code></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. <code>HEAD /books</code></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. <code>Accept: application/xml</code>로 요청</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6. <code>GET /boom</code> (서버 코드에서 예외)</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7. <code>Host</code> 헤더 없는 HTTP/1.1 요청</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>8. <code>HELLO</code> (HTTP 형식이 아닌 글자)</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>9. <code>GET /books?view=all</code></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
 <h2>실험</h2>
 <ul>
 <li>환경: Windows 11, Python 3.14.6, FastAPI 0.162.2, Starlette 1.10.0, uvicorn 0.54.0, h11 0.16.0</li>
@@ -355,8 +423,8 @@ curl -s -i -X GET https://api.stripe.com/v1/charges
 <ul>
 <li>이 단계에서는 찾지 않았다. HTTP 규칙 위반이 장애로 이어진 사례는 12단계(로그)와 16단계(장애 실험)에서 함께 찾는다.</li>
 </ul>
-<h2>할 수 있어야 하는 일 확인</h2>
-<p>1부의 확인 목록 중 이 단계와 직접 관련된 항목은 첫 항목(요구사항을 받아 메서드와 상태 코드를 설계하기)의 채점 기준 ①이다. "메서드와 상태 코드가 RFC 9110의 의미와 맞는가"를 판단하는 기초로, 이 단계에서 아래를 구분할 수 있게 됐다.</p>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>1부의 확인 목록 중 이 단계와 직접 관련된 항목은 첫 항목(요구사항을 받아 메서드와 상태 코드를 설계하기)의 채점 기준 ①이다. "메서드와 상태 코드가 RFC 9110의 의미와 맞는가"를 판단하려면 아래를 구분할 수 있어야 한다. 각 항목을 문서를 보지 않고 설명할 수 있는지 스스로 확인해 본다.</p>
 <ul>
 <li>404(주소가 없다), 405(이 주소에서 이 메서드는 안 된다), 501(서버가 이 메서드를 구현하지 않았다)</li>
 <li>400(요청 형식이 잘못됐다)과 500(서버 코드 문제)</li>
@@ -370,6 +438,10 @@ curl -s -i -X GET https://api.stripe.com/v1/charges
 <li><code>Connection: close</code>를 빼고 연결 하나로 요청을 여러 번 보내는(keep-alive) 경우에 두 서버가 어떻게 다른지는 실험하지 않았다.</li>
 <li>uvicorn을 <code>httptools</code>라는 다른 해석기로 실행하면 7번, 8번의 응답이 달라지는지는 확인하지 않았다. 이번 실험은 <code>--http h11</code>로 해석기를 고정했다.</li>
 </ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>응답을 받았다면 상태 코드의 첫 자리로 알 수 있다. 2xx는 성공, 4xx는 요청 쪽 문제, 5xx는 서버 쪽 문제다. 응답을 받지 못하면 알 수 없다. 표준 라이브러리로 직접 짠 서버는 코드에서 예외가 나자 응답을 한 글자도 보내지 않고 연결을 닫았고, 받는 쪽은 서버 버그인지 네트워크 문제인지 구분할 수 없었다.</p>
+</blockquote>
 <h2>참고 자료</h2>
 <ul>
 <li><a href="https://www.rfc-editor.org/rfc/rfc9110">RFC 9110 HTTP Semantics</a>: 메서드, 상태 코드, 헤더의 뜻. 501과 405의 구분과 GET·HEAD 지원은 9.1절, HEAD는 9.3.2절, <code>Accept</code>를 무시할 수 있다는 규칙은 12.4.1절과 12.5.1절, 405와 <code>Allow</code>는 15.5.6절</li>
