@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4. 팩토리 메서드 (Factory Method) — 디자인 패턴 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">디자인 패턴 학습</a></nav>
+<h1>4. 팩토리 메서드 (Factory Method)</h1>
+<p>일의 흐름은 부모 클래스가 정하고, 그 흐름에서 쓸 객체를 "만드는 일"만 자식 클래스에 맡기는 패턴이다.</p>
+<h2>해결하는 고민</h2>
+<p>결제 처리 흐름은 결제 수단과 상관없이 항상 같다. 금액을 확인하고, 결제 수단 객체를 만들고, 결제하고, 기록한다.</p>
+<p>그런데 "어떤 결제 수단 객체를 만들지"가 흐름 한가운데의 <code>if</code> 문에 섞여 있다. 결제 수단이 늘 때마다 흐름 함수를 열어서 고쳐야 하고, 그러다 흐름 자체를 망가뜨릴 수 있다.</p>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>(직접 해 본 뒤 쓴다.)</p>
+</blockquote>
+<h2>1단계: 패턴 없이 짠 코드</h2>
+<ul>
+<li>파일: <code>code/p04_factory_method/step1_before.py</code></li>
+<li><code>process_payment(method, amount)</code> 함수가 흐름 중간에서 <code>if</code> 문으로 카드 객체나 계좌이체 객체를 직접 만든다.</li>
+<li>실행: 단원 폴더에서 <code>python step1_before.py</code></li>
+</ul>
+<h2>2단계: 요구사항 추가와 불편한 점</h2>
+<ul>
+<li>추가할 요구사항: <strong>간편결제</strong>를 추가한다. 결제하면 <code>간편결제 앱에 10000원 결제 요청</code>을 돌려준다. 기록 줄의 이름은 <code>easypay</code>이다.</li>
+<li>고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)</li>
+<li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
+</ul>
+<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다. 새로 더한 기능은 직접 실행해서 확인한다.</p>
+<h2>3단계: 패턴을 적용한 코드</h2>
+<p>먼저 직접 고쳐 본 뒤 <code>solution/</code> 폴더와 비교한다. 직접 짠 코드는 새 파일(예: <code>step3_mine.py</code>)에 두면 비교하기 쉽다. 풀이 테스트는 풀이 파일만 검사하므로, 직접 짠 코드는 직접 실행해서 확인한다.</p>
+<p>핵심은 "만드는 일을 하위 클래스에 맡긴다"이다. 단순히 <code>if</code> 문을 다른 함수로 옮기는 것과 무엇이 다른지 생각하면서 짠다.</p>
+<p><strong>구조</strong></p>
+<table>
+<thead>
+<tr>
+<th>역할</th>
+<th>하는 일</th>
+<th>내 코드에서 맡은 클래스나 함수</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>제품의 약속</td>
+<td>만들어지는 객체가 지켜야 할 메서드 모양을 정한다</td>
+<td></td>
+</tr>
+<tr>
+<td>구체적인 제품</td>
+<td>실제로 만들어지는 객체</td>
+<td></td>
+</tr>
+<tr>
+<td>흐름을 가진 부모 클래스 (Creator)</td>
+<td>흐름 전체를 가진다. 흐름 중 객체를 만드는 단계만 메서드(팩토리 메서드)로 따로 뺀다</td>
+<td></td>
+</tr>
+<tr>
+<td>만들 객체를 정하는 자식 클래스</td>
+<td>팩토리 메서드를 다시 정의해서 어떤 제품을 만들지 정한다</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>풀이는 부모의 팩토리 메서드를 추상 메서드로 비워 두었다. 이것은 이 예제의 선택이다. 부모가 기본으로 만들 객체를 정해 두고, 필요한 자식만 바꾸게 해도 같은 패턴이다.</p>
+<p><strong>Python답게 짠 모양</strong></p>
+<p>Python에서는 클래스 자체가 "부르면 객체를 만들어 주는 값"이다. 자식 클래스 대신 클래스(또는 만드는 함수)를 인자로 넘겨 본다. 다 짠 뒤 <code>solution/step3_pythonic.py</code>와 비교하고, 이렇게 바꾸면 무엇을 잃는지 생각해 본다. 힌트: 어떤 객체를 만들지 바꾸는 능력은 인자로 남는다. 사라지는 것은 자식 클래스가 메서드를 다시 정의해서 흐름의 일부를 바꾸는 구조다.</p>
+<h2>테스트</h2>
+<ul>
+<li>1단계: 단원 폴더(<code>code/p04_factory_method</code>)에서 <code>python -m unittest -v</code></li>
+<li>풀이: <code>solution</code> 폴더에서 <code>python -m unittest -v</code></li>
+<li>결과: (직접 실행한 뒤 통과한 테스트 수를 적는다.)</li>
+</ul>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>패턴 없이 (흐름 안의 <code>if</code> 문)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>패턴 적용 (자식 클래스가 만듦)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>Python답게 (만드는 함수를 넘김)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>(직접 해 본 뒤 채운다.)</p>
+<h2>쓰면 손해인 상황</h2>
+<ul>
+<li>(직접 해 본 뒤 쓴다.)</li>
+</ul>
+<h2>비슷한 패턴과의 차이</h2>
+<ul>
+<li>템플릿 메서드 패턴: (직접 해 본 뒤 쓴다. 힌트: 자식 클래스가 채우는 단계가 무엇인가)</li>
+<li>단순 팩토리 함수(이름으로 객체를 골라 만드는 함수): (직접 해 본 뒤 쓴다.)</li>
+<li>추상 팩토리 패턴: (직접 찾아본 뒤 쓴다.)</li>
+</ul>
+<h2>실제 코드에서 찾은 예</h2>
+<ul>
+<li>(직접 찾아 쓴다. 찾아볼 곳: Django 클래스 기반 뷰의 <code>get_form_class()</code>처럼, 흐름은 부모가 정하고 무엇을 만들지는 자식 클래스가 바꾸는 메서드)</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>(해결하면 지우고 위 칸에 반영한다.)</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li>Refactoring.Guru, 팩토리 메서드 패턴: https://refactoring.guru/ko/design-patterns/factory-method</li>
+<li>Python 공식 문서, <code>typing.Protocol</code>: https://docs.python.org/ko/3/library/typing.html#typing.Protocol</li>
+</ul>
+</main>
+</body>
+</html>

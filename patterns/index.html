@@ -23,6 +23,8 @@
 <li>얻은 것과 포기한 것을 적는다. 클래스와 파일이 늘어나는 것도 비용이다.</li>
 <li>이 패턴을 쓰면 오히려 손해인 상황을 적는다.</li>
 </ol>
+<p>3단계의 풀이는 단원 코드 폴더의 <code>solution/</code> 폴더에 따로 있다. 풀이는 먼저 직접 고쳐 본 뒤에 열어서 비교한다.</p>
+<p>2단계에서 1단계 코드를 고칠 때는 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과를 그대로 두고 기능만 더한다. 그래야 1단계 테스트가 계속 통과한다. 풀이 테스트는 풀이 파일만 검사하므로, 3단계에서 직접 짠 코드는 직접 실행해서 확인한다.</p>
 <p>모든 패턴을 마치면 나만의 패턴 선택 가이드를 쓴다.</p>
 <h2>정리하는 형식</h2>
 <p>새 주제를 시작할 때 <a href="_template.md">정리 틀</a>을 복사해서 <code>번호-주제.md</code>로 만든다.</p>
@@ -54,63 +56,63 @@
 </tr>
 <tr>
 <td>1</td>
-<td>전략 (Strategy)</td>
+<td><a href="01-strategy.html">전략 (Strategy)</a></td>
 <td>방식이 여러 개라서 <code>if</code> 문이 늘어난다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>2</td>
-<td>템플릿 메서드 (Template Method)</td>
+<td><a href="02-template-method.html">템플릿 메서드 (Template Method)</a></td>
 <td>큰 흐름은 같고 일부 단계만 다르다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>3</td>
-<td>옵저버 (Observer)</td>
+<td><a href="03-observer.html">옵저버 (Observer)</a></td>
 <td>변화를 여러 곳에 알려야 한다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>4</td>
-<td>팩토리 메서드 (Factory Method)</td>
+<td><a href="04-factory-method.html">팩토리 메서드 (Factory Method)</a></td>
 <td>큰 흐름은 같은데, 그 안에서 만들 객체의 종류는 하위 클래스마다 다르다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>5</td>
-<td>데코레이터 (Decorator)</td>
+<td><a href="05-decorator.html">데코레이터 (Decorator)</a></td>
 <td>기존 기능에 기능을 겹겹이 덧붙이고 싶다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>6</td>
-<td>어댑터 (Adapter)</td>
+<td><a href="06-adapter.html">어댑터 (Adapter)</a></td>
 <td>모양이 맞지 않는 외부 코드를 끼워 써야 한다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>7</td>
-<td>커맨드 (Command)</td>
+<td><a href="07-command.html">커맨드 (Command)</a></td>
 <td>요청을 저장하거나 취소(되돌리기)하고 싶다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>8</td>
-<td>상태 (State)</td>
+<td><a href="08-state.html">상태 (State)</a></td>
 <td>상태에 따라 같은 동작이 다르게 움직인다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>9</td>
-<td>싱글턴 (Singleton)</td>
+<td><a href="09-singleton.html">싱글턴 (Singleton)</a></td>
 <td>객체가 하나만 있어야 한다. 왜 자주 피하는지까지 본다</td>
-<td>시작 전</td>
+<td>학습 자료 준비됨</td>
 </tr>
 <tr>
 <td>마지막</td>
-<td>나만의 패턴 선택 가이드</td>
-<td></td>
-<td>시작 전</td>
+<td><a href="99-my-pattern-guide.html">나만의 패턴 선택 가이드</a></td>
+<td>1–9단원에서 정리한 판단을 한곳에 모은다</td>
+<td>빈 틀 준비됨</td>
 </tr>
 </tbody>
 </table>
@@ -137,8 +139,20 @@
 <td>주제 정리 틀</td>
 </tr>
 <tr>
-<td><code>code/p번호_주제/</code></td>
-<td>주제별 예제 코드와 테스트</td>
+<td><code>code/p번호_주제/step1_before.py</code></td>
+<td>패턴 없이 짠 코드 (1단계)</td>
+</tr>
+<tr>
+<td><code>code/p번호_주제/test_step1.py</code></td>
+<td>1단계 테스트. 요구사항을 추가해도 계속 통과해야 한다</td>
+</tr>
+<tr>
+<td><code>code/p번호_주제/solution/</code></td>
+<td>풀이: 클래스로 짠 패턴(<code>step3_pattern.py</code>), Python답게 짠 모양(<code>step3_pythonic.py</code>), 풀이 테스트(<code>test_solution.py</code>)</td>
+</tr>
+<tr>
+<td><code>code/p00_preparation/</code></td>
+<td>준비 단원 예제. 다른 단원과 파일 구성이 다르다</td>
 </tr>
 <tr>
 <td><code>tools/build_html.py</code></td>
@@ -148,7 +162,7 @@
 </table>
 <h2>예제 코드 실행 방법</h2>
 <p>예제 코드는 Python 3.14.6에서 확인했다. 따로 설치할 패키지는 없다. 테스트는 Python에 기본으로 들어 있는 <code>unittest</code>로 쓴다.</p>
-<p>명령은 해당 주제의 코드 폴더(예: <code>code/p00_preparation</code>)에서 실행한다. 다른 폴더에서 실행하면 테스트를 찾지 못해 0개가 실행된다.</p>
+<p>명령은 해당 주제의 코드 폴더(예: <code>code/p01_strategy</code>)에서 실행한다. 기본 명령(<code>python -m unittest -v</code>)을 다른 폴더에서 실행하면 테스트를 찾지 못해 0개가 실행된다. 단원 폴더에서 실행하면 1단계 테스트만 돌고, <code>solution</code> 폴더의 풀이 테스트는 돌지 않는다.</p>
 <table>
 <thead>
 <tr>
@@ -158,12 +172,20 @@
 </thead>
 <tbody>
 <tr>
-<td>예제 하나 실행</td>
-<td><code>python step1_if_chain.py</code></td>
+<td>1단계 예제 실행</td>
+<td>단원 폴더에서 <code>python step1_before.py</code></td>
 </tr>
 <tr>
-<td>테스트 전체 실행</td>
-<td><code>python -m unittest -v</code></td>
+<td>1단계 테스트 실행</td>
+<td>단원 폴더에서 <code>python -m unittest -v</code></td>
+</tr>
+<tr>
+<td>풀이 예제 실행</td>
+<td><code>solution</code> 폴더에서 <code>python step3_pattern.py</code> 또는 <code>python step3_pythonic.py</code></td>
+</tr>
+<tr>
+<td>풀이 테스트 실행</td>
+<td><code>solution</code> 폴더에서 <code>python -m unittest -v</code></td>
 </tr>
 </tbody>
 </table>

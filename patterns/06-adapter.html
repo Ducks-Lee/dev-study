@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6. 어댑터 (Adapter) — 디자인 패턴 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">디자인 패턴 학습</a></nav>
+<h1>6. 어댑터 (Adapter)</h1>
+<p>모양(사용법)이 맞지 않는 외부 코드를, 우리 코드가 원하는 모양으로 바꿔 주는 중간 객체를 두는 패턴이다. 여행용 변환 플러그와 같은 역할이다.</p>
+<h2>해결하는 고민</h2>
+<p>우리 앱은 섭씨 온도를 쓴다. 그런데 외부 날씨 서비스는 화씨 온도를 사전으로 돌려준다. 이 외부 코드는 우리가 고칠 수 없다.</p>
+<p>날씨를 쓰는 곳마다 외부 서비스의 사용법과 온도 변환 코드가 흩어져 있으면, 외부 서비스를 바꿀 때 그 코드를 모두 찾아 고쳐야 한다.</p>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>(직접 해 본 뒤 쓴다.)</p>
+</blockquote>
+<h2>1단계: 패턴 없이 짠 코드</h2>
+<ul>
+<li>파일: <code>code/p06_adapter/step1_before.py</code></li>
+<li>외부 서비스 코드: <code>code/p06_adapter/external_services.py</code> (외부 회사가 만들었다고 가정한 코드라서 고치지 않는다)</li>
+<li>대시보드 문구 함수와 난방 알림 함수가 각자 외부 서비스를 직접 부르고, 각자 화씨를 섭씨로 바꾼다.</li>
+<li>실행: 단원 폴더에서 <code>python step1_before.py</code></li>
+</ul>
+<h2>2단계: 요구사항 추가와 불편한 점</h2>
+<ul>
+<li>추가할 요구사항: 날씨 서비스를 <strong>KoreaSky</strong>로 바꾼다. KoreaSky는 사용법이 다르다. 먼저 도시 이름으로 도시 코드를 얻고(<code>code_of</code>), 도시 코드로 켈빈 온도를 얻는다(<code>kelvin</code>). 섭씨는 켈빈에서 273.15를 빼면 된다. 화면에 나오는 결과는 지금과 같아야 한다.</li>
+<li>고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)</li>
+<li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
+</ul>
+<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다. 새로 더한 기능은 직접 실행해서 확인한다.</p>
+<h2>3단계: 패턴을 적용한 코드</h2>
+<p>먼저 직접 고쳐 본 뒤 <code>solution/</code> 폴더와 비교한다. 직접 짠 코드는 새 파일(예: <code>step3_mine.py</code>)에 두면 비교하기 쉽다. 풀이 테스트는 풀이 파일만 검사하므로, 직접 짠 코드는 직접 실행해서 확인한다.</p>
+<p><strong>구조</strong></p>
+<table>
+<thead>
+<tr>
+<th>역할</th>
+<th>하는 일</th>
+<th>내 코드에서 맡은 클래스나 함수</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>우리 코드가 원하는 사용법 (타깃, Target)</td>
+<td>우리 코드가 원하는 모양(약속)을 정한다</td>
+<td></td>
+</tr>
+<tr>
+<td>외부 서비스 (어댑티, Adaptee)</td>
+<td>모양이 맞지 않는 외부 코드. 고치지 않는다</td>
+<td></td>
+</tr>
+<tr>
+<td>변환 플러그 (어댑터, Adapter)</td>
+<td>우리 약속을 지키면서, 안에서는 외부 서비스를 불러 모양을 바꿔 준다</td>
+<td></td>
+</tr>
+<tr>
+<td>날씨를 쓰는 코드 (클라이언트)</td>
+<td>우리 약속만 알고 쓴다. 외부 코드는 모른다</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>생각해 볼 것: 온도를 반올림하는 일은 변환 플러그와 화면 코드 중 어디에서 해야 하는가? 섭씨 5도 근처에서 난방 알림 결과가 1단계와 같아야 한다.</p>
+<p><strong>Python답게 짠 모양</strong></p>
+<p>우리 코드가 원하는 것이 메서드 하나뿐이라면, 어댑터 클래스 대신 외부 서비스를 감싸는 작은 함수를 만들어 넘겨 본다. 다 짠 뒤 <code>solution/step3_pythonic.py</code>와 비교한다.</p>
+<h2>테스트</h2>
+<ul>
+<li>1단계: 단원 폴더(<code>code/p06_adapter</code>)에서 <code>python -m unittest -v</code></li>
+<li>풀이: <code>solution</code> 폴더에서 <code>python -m unittest -v</code></li>
+<li>결과: (직접 실행한 뒤 통과한 테스트 수를 적는다.)</li>
+</ul>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>패턴 없이 (쓰는 곳마다 변환)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>패턴 적용 (어댑터 클래스)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>Python답게 (감싸는 함수)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>(직접 해 본 뒤 채운다.)</p>
+<h2>쓰면 손해인 상황</h2>
+<ul>
+<li>(직접 해 본 뒤 쓴다.)</li>
+</ul>
+<h2>비슷한 패턴과의 차이</h2>
+<ul>
+<li>데코레이터 패턴: (직접 해 본 뒤 쓴다.)</li>
+<li>퍼사드 패턴: (직접 찾아본 뒤 쓴다.)</li>
+<li>0단원의 의존성 역전 원칙: (어댑터가 이 원칙과 어떻게 이어지는지 직접 써 본다.)</li>
+</ul>
+<h2>실제 코드에서 찾은 예</h2>
+<ul>
+<li>(직접 찾아 쓴다. 찾아볼 곳: 여러 DB를 같은 방식으로 쓰게 해 주는 라이브러리의 "드라이버", 결제나 지도 같은 외부 API를 감싼 코드)</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>(해결하면 지우고 위 칸에 반영한다.)</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li>Refactoring.Guru, 어댑터 패턴: https://refactoring.guru/ko/design-patterns/adapter</li>
+<li>Python 공식 문서, <code>abc</code> 모듈: https://docs.python.org/ko/3/library/abc.html</li>
+</ul>
+</main>
+</body>
+</html>

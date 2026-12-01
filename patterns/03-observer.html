@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3. 옵저버 (Observer) — 디자인 패턴 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">디자인 패턴 학습</a></nav>
+<h1>3. 옵저버 (Observer)</h1>
+<p>어떤 객체의 상태가 바뀌면, 미리 구독해 둔 여러 객체에게 자동으로 알려 주는 패턴이다.</p>
+<h2>해결하는 고민</h2>
+<p>주문 상태가 바뀌면 고객 이메일, 재고 관리, 포인트 적립 세 곳에 알려야 한다.</p>
+<p>주문 클래스가 알릴 곳을 모두 직접 알고 하나씩 부르면, 알릴 곳이 늘거나 줄 때마다 주문 클래스를 고쳐야 한다. 주문 클래스가 이메일, 재고, 포인트 기능에 모두 묶여서 따로 테스트하기도 어렵다.</p>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>(직접 해 본 뒤 쓴다.)</p>
+</blockquote>
+<h2>1단계: 패턴 없이 짠 코드</h2>
+<ul>
+<li>파일: <code>code/p03_observer/step1_before.py</code></li>
+<li><code>Order.change_status()</code>가 상태를 바꾼 뒤 이메일, 재고, 포인트 함수를 직접 차례로 부른다.</li>
+<li>실행: 단원 폴더에서 <code>python step1_before.py</code></li>
+</ul>
+<h2>2단계: 요구사항 추가와 불편한 점</h2>
+<ul>
+<li>추가할 요구사항: <strong>관리자 메신저 알림</strong>을 추가한다. 이 예제는 실제로 알림을 보내지 않고, 알림 문구를 목록으로 돌려준다.</li>
+<li>주문이 "취소" 상태가 되면 목록에 <code>관리자 메신저: 주문 1번이 취소되었습니다.</code>를 넣는다.</li>
+<li>다른 상태일 때는 포인트 적립 알림과 같은 방식으로 <code>관리자 메신저: 주문 1번은 알릴 상태가 아님</code>을 넣는다.</li>
+<li>고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)</li>
+<li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
+</ul>
+<p>더 해 볼 것: 특정 주문만 포인트 적립 알림을 받지 않게 하려면 어떻게 해야 하는지 생각해 본다.</p>
+<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다. 새로 더한 기능은 직접 실행해서 확인한다.</p>
+<h2>3단계: 패턴을 적용한 코드</h2>
+<p>먼저 직접 고쳐 본 뒤 <code>solution/</code> 폴더와 비교한다. 직접 짠 코드는 새 파일(예: <code>step3_mine.py</code>)에 두면 비교하기 쉽다. 풀이 테스트는 풀이 파일만 검사하므로, 직접 짠 코드는 직접 실행해서 확인한다.</p>
+<p><strong>구조</strong></p>
+<table>
+<thead>
+<tr>
+<th>역할</th>
+<th>하는 일</th>
+<th>내 코드에서 맡은 클래스나 함수</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>알림을 보내는 쪽 (주체, Subject)</td>
+<td>구독자 목록을 가진다. 상태가 바뀌면 목록 전체에 알린다. 구독자가 무엇을 하는지는 모른다</td>
+<td></td>
+</tr>
+<tr>
+<td>구독 / 구독 취소</td>
+<td>구독자를 목록에 넣고 뺀다</td>
+<td></td>
+</tr>
+<tr>
+<td>알림을 받는 쪽의 약속 (옵저버)</td>
+<td>알림을 받는 메서드 모양을 정한다</td>
+<td></td>
+</tr>
+<tr>
+<td>알림을 받는 쪽 (구체적인 옵저버)</td>
+<td>알림을 받아 자기 일(이메일, 재고 등)을 한다</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Python답게 짠 모양</strong></p>
+<p>알림을 받는 쪽이 메서드 하나뿐이라면 클래스 대신 함수를 목록에 담아 본다. 다 짠 뒤 <code>solution/step3_pythonic.py</code>와 비교한다.</p>
+<h2>테스트</h2>
+<ul>
+<li>1단계: 단원 폴더(<code>code/p03_observer</code>)에서 <code>python -m unittest -v</code></li>
+<li>풀이: <code>solution</code> 폴더에서 <code>python -m unittest -v</code></li>
+<li>결과: (직접 실행한 뒤 통과한 테스트 수를 적는다.)</li>
+</ul>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>패턴 없이 (직접 호출)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>패턴 적용 (옵저버 클래스)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>Python답게 (함수 목록)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>(직접 해 본 뒤 채운다. 생각해 볼 것: ① 알림 순서 ② 한 구독자가 오류를 내면 나머지는 어떻게 되는가 ③ 같은 상태로 다시 바꾸면 또 알려야 하는가 ④ 알림을 받는 도중에 구독을 취소하면 어떻게 되는가)</p>
+<h2>쓰면 손해인 상황</h2>
+<ul>
+<li>(직접 해 본 뒤 쓴다.)</li>
+</ul>
+<h2>비슷한 패턴과의 차이</h2>
+<ul>
+<li>이벤트 발행과 구독(Pub/Sub, 메시지 큐): (직접 찾아본 뒤 쓴다.)</li>
+<li>커맨드 패턴: (7단원을 마친 뒤 쓴다.)</li>
+</ul>
+<h2>실제 코드에서 찾은 예</h2>
+<ul>
+<li>(직접 찾아 쓴다. 찾아볼 곳: 웹 프레임워크의 "신호(signal)"나 "이벤트 리스너" 기능, 화면 프로그램의 버튼 클릭 처리)</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>(해결하면 지우고 위 칸에 반영한다.)</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li>Refactoring.Guru, 옵저버 패턴: https://refactoring.guru/ko/design-patterns/observer</li>
+<li>Python 공식 문서, <code>collections.abc.Callable</code>: https://docs.python.org/ko/3/library/collections.abc.html#collections.abc.Callable</li>
+</ul>
+</main>
+</body>
+</html>

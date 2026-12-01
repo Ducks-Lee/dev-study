@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>9. 싱글턴 (Singleton) — 디자인 패턴 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">디자인 패턴 학습</a></nav>
+<h1>9. 싱글턴 (Singleton)</h1>
+<p>어떤 클래스의 객체가 프로그램 전체에서 하나만 만들어지게 하고, 어디서든 그 객체를 쓸 수 있게 하는 패턴이다.</p>
+<p>이 단원은 싱글턴을 만드는 법보다 "왜 자주 피하는지"와 "대신 무엇을 쓰는지"가 더 중요하다.</p>
+<h2>해결하는 고민</h2>
+<p>앱 설정(세금 비율)을 쓰는 곳이 주문 금액 계산과 영수증 출력 두 군데 있다. 두 곳이 각자 설정 객체를 새로 만들어서, 한쪽에서 설정을 바꿔도 다른 쪽은 옛날 값을 쓴다.</p>
+<p>설정처럼 "모두가 같은 것을 봐야 하는 객체"를 어떻게 하나로 맞출지가 고민이다.</p>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>(직접 해 본 뒤 쓴다.)</p>
+</blockquote>
+<h2>1단계: 패턴 없이 짠 코드</h2>
+<ul>
+<li>파일: <code>code/p09_singleton/step1_before.py</code></li>
+<li><code>OrderCalculator</code>와 <code>ReceiptPrinter</code>가 생성자에서 각자 <code>AppSettings()</code>를 만든다.</li>
+<li>실행: 단원 폴더에서 <code>python step1_before.py</code>. 세금 비율을 바꿨는데 영수증에는 반영되지 않는 것을 확인한다.</li>
+</ul>
+<h2>2단계: 요구사항 추가와 불편한 점</h2>
+<ul>
+<li>추가할 요구사항: <strong>설정을 한 곳에서 바꾸면 모든 곳에 반영</strong>되게 한다. 여기서 "모든 곳"은 한 프로그램(한 프로세스) 안에서 설정을 쓰는 곳이다. 여러 프로세스 사이에 설정을 맞추는 일은 이 단원에서 다루지 않는다.</li>
+<li>고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)</li>
+<li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
+</ul>
+<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다. 새로 더한 기능은 직접 실행해서 확인한다.</p>
+<h2>3단계: 패턴을 적용한 코드</h2>
+<p>먼저 직접 고쳐 본 뒤 <code>solution/</code> 폴더와 비교한다. 직접 짠 코드는 새 파일(예: <code>step3_mine.py</code>)에 두면 비교하기 쉽다. 풀이 테스트는 풀이 파일만 검사하므로, 직접 짠 코드는 직접 실행해서 확인한다.</p>
+<p>풀이 폴더에는 세 가지 방법이 있다. 셋을 모두 비교하는 것이 이 단원의 핵심이다.</p>
+<ol>
+<li>클래스로 짠 싱글턴: <code>solution/step3_pattern.py</code></li>
+<li>모듈 변수: <code>solution/app_config.py</code>와 <code>solution/step3_pythonic.py</code>의 방법 1</li>
+<li>넘겨주기(의존성 주입): <code>solution/step3_pythonic.py</code>의 방법 2</li>
+</ol>
+<p><strong>구조 (클래스로 짠 싱글턴)</strong></p>
+<table>
+<thead>
+<tr>
+<th>역할</th>
+<th>하는 일</th>
+<th>내 코드에서 맡은 클래스나 함수</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>하나뿐인 객체를 기억하는 곳</td>
+<td>처음 만든 객체를 클래스 변수에 저장한다</td>
+<td></td>
+</tr>
+<tr>
+<td>객체를 돌려주는 입구</td>
+<td>이미 만든 객체가 있으면 새로 만들지 않고 그것을 돌려준다</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<section class="card">
+<h3>싱글턴을 자주 피하는 이유</h3>
+<p>풀이 코드의 주석과 테스트로 아래 네 가지를 확인한다. 1–3번은 테스트로 볼 수 있고, 4번은 재현하기 어려워서 주석으로만 설명한다.</p>
+<ol>
+<li>전역 변수와 같다. 아무 곳에서나 값을 바꿀 수 있어서, 값이 언제 왜 바뀌었는지 추적하기 어렵다.</li>
+<li>테스트끼리 값이 섞인다. 한 테스트에서 바꾼 값이 다음 테스트에 남는다. 그래서 테스트마다 되돌리는 장치가 필요하다.</li>
+<li>의존 관계가 숨는다. 어떤 클래스가 설정에 의존한다는 사실이 생성자나 인자에 보이지 않는다.</li>
+<li>여러 스레드가 처음에 동시에 부르면 객체가 두 번 만들어질 수 있다. 막으려면 잠금이 필요하다.</li>
+</ol>
+</section>
+<section class="card">
+<h3>모듈 변수 방식의 한계</h3>
+<p>Python은 모듈을 처음 불러올 때 한 번만 실행한다. 그래서 모듈 안에 객체를 하나 만들어 두면 사실상 싱글턴처럼 쓸 수 있다. Python 공식 FAQ도 설정을 모듈로 공유하는 방법을 소개한다. 다만 한계가 있다.</p>
+<ul>
+<li>프로세스마다 따로다. 서버를 여러 프로세스로 띄우면 프로세스마다 객체가 하나씩 생긴다. 한 프로세스에서 바꾼 값은 다른 프로세스에 반영되지 않는다.</li>
+<li><code>importlib.reload()</code>로 모듈을 다시 불러오면 모듈이 다시 실행되어 새 객체가 만들어진다. 옛날 객체를 받아 둔 코드는 계속 옛날 객체를 쓴다.</li>
+<li>전역 변수라는 점은 클래스로 짠 싱글턴과 같다. 위 1번부터 3번까지의 문제가 그대로 있다.</li>
+</ul>
+</section>
+<h2>테스트</h2>
+<ul>
+<li>1단계: 단원 폴더(<code>code/p09_singleton</code>)에서 <code>python -m unittest -v</code></li>
+<li>풀이: <code>solution</code> 폴더에서 <code>python -m unittest -v</code></li>
+<li>결과: (직접 실행한 뒤 통과한 테스트 수를 적는다.)</li>
+</ul>
+<p>더 해 볼 것: <code>solution/test_solution.py</code>에서 <code>SingletonTest.setUp()</code>의 되돌리기 줄(<code>cls.AppSettings._reset_for_test()</code>)을 <code>pass</code>로 바꾸고 테스트를 실행해 본다. 줄을 그냥 지우면 함수 안이 비어서 문법 오류가 난다. 어떤 테스트가 실패하는지, 왜 실패하는지 적는다. <code>unittest</code>는 한 클래스 안의 테스트를 이름의 가나다(알파벳) 순서로 실행한다는 점을 참고한다. 다 본 뒤에는 원래 줄로 되돌린다.</p>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>패턴 없이 (각자 만듦)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>클래스로 짠 싱글턴</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>모듈 변수</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>넘겨주기 (의존성 주입)</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>(직접 해 본 뒤 채운다.)</p>
+<h2>쓰면 손해인 상황</h2>
+<ul>
+<li>(직접 해 본 뒤 쓴다.)</li>
+</ul>
+<h2>비슷한 패턴과의 차이</h2>
+<ul>
+<li>의존성 주입: (직접 해 본 뒤 쓴다.)</li>
+<li>팩토리 메서드 패턴: (직접 해 본 뒤 쓴다. 힌트: 둘 다 객체를 만드는 방법을 다룬다)</li>
+</ul>
+<h2>실제 코드에서 찾은 예</h2>
+<ul>
+<li>(직접 찾아 쓴다. 찾아볼 곳: Python의 <code>None</code>, <code>True</code>, <code>False</code>가 하나뿐인 객체인지 <code>is</code>로 확인해 본다. Python 표준 라이브러리 <code>logging.getLogger()</code>에 같은 이름을 두 번 넘겼을 때 같은 객체가 나오는지 확인해 본다.)</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>(해결하면 지우고 위 칸에 반영한다.)</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li>Refactoring.Guru, 싱글턴 패턴: https://refactoring.guru/ko/design-patterns/singleton</li>
+<li>Python 공식 문서, <code>__new__</code>: https://docs.python.org/ko/3/reference/datamodel.html#object.<strong>new</strong></li>
+<li>Python 공식 문서, <code>importlib.reload</code>: https://docs.python.org/ko/3/library/importlib.html#importlib.reload</li>
+<li>Python 공식 문서, 모듈 사이에서 전역 변수를 공유하는 방법: https://docs.python.org/ko/3/faq/programming.html#how-do-i-share-global-variables-across-modules</li>
+</ul>
+</main>
+</body>
+</html>
