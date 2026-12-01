@@ -8,7 +8,7 @@
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17.12   # 실험 수치를 재현하려고 버전을 고정
     environment:
       POSTGRES_USER: study
       POSTGRES_PASSWORD: study
