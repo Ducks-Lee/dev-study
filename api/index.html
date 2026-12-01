@@ -200,9 +200,9 @@
 </tr>
 <tr>
 <td>10</td>
-<td>시간 제한, 재시도, 중복 요청 막기</td>
+<td><a href="10-resilience.html">시간 제한, 재시도, 중복 요청 막기</a></td>
 <td>연체료 결제를 외부 결제 서비스에 맡긴다</td>
-<td>시작 전</td>
+<td>정리 완료</td>
 </tr>
 <tr>
 <td>11</td>
@@ -471,6 +471,16 @@
 <td>9단계 시험과 실험(실험은 책을 100권까지 넣고, 요청 수 카운터 표를 비운다)</td>
 <td>위와 같은 규칙(서버용 이름 뒤에 <code>_test</code>)</td>
 </tr>
+<tr>
+<td><code>library_s10</code></td>
+<td>10단계 서버, <code>setup_db.py</code>. 10단계는 표 구조가 달라(마이그레이션 0007, 0008: 결제 표, 멱등 키 표, 대여 기록 하나에 결제 하나) DB를 따로 쓴다</td>
+<td><code>BOOKS_DATABASE_URL</code>. 10단계 기본값은 <code>postgresql://api:api@127.0.0.1:5470/library_s10</code></td>
+</tr>
+<tr>
+<td><code>library_s10_test</code></td>
+<td>10단계 시험과 실험(결제 표와 멱등 키 표를 비운다)</td>
+<td>위와 같은 규칙(서버용 이름 뒤에 <code>_test</code>)</td>
+</tr>
 </tbody>
 </table>
 <p>시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.</p>
@@ -513,6 +523,14 @@
 <tr>
 <td>8074</td>
 <td>9단계 서버를 직접 띄울 때. 9단계 실험은 빈 포트를 골라 서버를 띄우므로 이 포트를 쓰지 않는다</td>
+</tr>
+<tr>
+<td>8075</td>
+<td>10단계 서버를 직접 띄울 때</td>
+</tr>
+<tr>
+<td>8175</td>
+<td>10단계 가짜 결제 서비스(<code>fake_payment_server.py</code>)를 직접 띄울 때. 10단계 서버의 기본 결제 서비스 주소다. 10단계 실험과 시험은 빈 포트를 골라 가짜 결제 서비스를 띄우므로 이 두 포트를 쓰지 않는다</td>
 </tr>
 </tbody>
 </table>
@@ -915,6 +933,106 @@
 <td>외부 API 관찰 (인터넷 필요. GitHub에 인증 없는 GET 3번, Cloudflare에 1번. 결과 파일을 먼저 쓰고 화면에 보여 준다)</td>
 <td><code>python external_check.py --out external_results.txt</code></td>
 </tr>
+<tr>
+<td>10</td>
+<td>PostgreSQL 띄우기 (<code>api/lab</code> 폴더에서. 5단계와 같은 컨테이너. 아래 행부터는 단계 폴더에서)</td>
+<td><code>docker compose up -d</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>서버용 DB(<code>library_s10</code>)를 만들고 표 구조를 최신으로 올리기 (접속 오류가 나면 몇 초 뒤 다시 실행)</td>
+<td><code>python setup_db.py</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>위 행이 "같은 대여 기록에 failed 가 아닌 결제가 둘 이상" 오류로 멈췄을 때 (앞선 실습의 결제가 남은 실습 DB에서만. 서버용 DB의 결제 기록을 지운 뒤 위 행을 다시 실행한다. 표 구조를 올리지 않은 채로는 서버가 "인덱스(마이그레이션 0008)가 없다"는 오류로 뜨지 않는다)</td>
+<td><code>docker compose -p api-lab -f ../docker-compose.yml exec -T postgres psql -U api -d library_s10 -c "TRUNCATE idempotency_keys, payments"</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>가짜 결제 서비스 띄우기 (터미널을 하나 더 열어 단계 폴더에서. 서버보다 먼저 띄운다. 실제 결제 서비스에는 보내지 않는다)</td>
+<td><code>python fake_payment_server.py --port 8175</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>실습용 주소 열기 (<code>/_debug/reset</code>, <code>/_debug/reconcile</code>을 쓰려면 필요하다. 실습할 때만 켠다)</td>
+<td><code>$env:BOOKS_DEBUG_ROUTES="1"</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>예제 회원 비밀번호 정하기 (6단계 행과 같다. 이 실습에서만 쓰는 값을 직접 정하고, 아래 행의 <code>practice-only-pw</code>도 같은 값으로 바꾼다)</td>
+<td><code>$env:BOOKS_SEED_PASSWORD="practice-only-pw"</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>서버 실행 (9단계와 같은 환경 변수를 쓰고, 결제 설정을 더 읽는다. 목록은 <code>layered/main.py</code> 머리말. 결제 설정이 틀리면(빈 문자열, 0, 음수 포함) 서버가 뜨지 않는다. <code>--no-proxy-headers</code>는 9단계와 같은 이유로 둔다)</td>
+<td><code>python -m uvicorn layered.main:app --port 8075 --http h11 --no-proxy-headers</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>서버에 예제 데이터 넣기 (표를 비우고 책 4권과 예제 회원을 다시 넣음. 결제 번호가 1부터 다시 시작하므로 가짜 결제 서비스도 다음 행으로 함께 비운다)</td>
+<td><code>curl.exe -X POST http://127.0.0.1:8075/_debug/reset</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>가짜 결제 서비스 비우기 (결제 기록과 장애 모드를 처음으로 되돌림)</td>
+<td><code>curl.exe -X POST http://127.0.0.1:8175/_control/reset</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>로그인 (응답의 <code>access_token</code> 값을 아래 행의 <code>&lt;토큰&gt;</code> 자리에 쓴다)</td>
+<td><code>curl.exe -s -X POST http://127.0.0.1:8075/v2/auth/login -H "Content-Type: application/json" -d '{\"email\":\"minjun@example.com\",\"password\":\"practice-only-pw\"}'</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>책 빌리기 (응답의 <code>id</code>가 대여 번호다. 처음이면 1)</td>
+<td><code>curl.exe -s -X POST http://127.0.0.1:8075/v2/rentals -H "Authorization: Bearer &lt;토큰&gt;" -H "Content-Type: application/json" -d '{\"book_id\":1}'</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>연체료 결제 (같은 명령을 한 번 더 보내면 같은 결제가 <code>Idempotent-Replayed: true</code>와 함께 온다. <code>amount</code>만 바꿔 보내면 422. <code>Idempotency-Key</code>만 바꿔 보내면 같은 연체료라 409 <code>payment-already-exists</code>와 이미 있는 결제의 <code>payment_url</code>이 온다)</td>
+<td><code>curl.exe -i -X POST http://127.0.0.1:8075/v2/payments -H "Authorization: Bearer &lt;토큰&gt;" -H "Idempotency-Key: try-1" -H "Content-Type: application/json" -d '{\"rental_id\":1,\"amount\":1500}'</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>다른 책 하나 더 빌리기 (연체료 하나에 결제 하나라서, 두 번째 결제 실습에는 대여 기록이 따로 필요하다. 처음부터 따라 했다면 대여 번호는 2)</td>
+<td><code>curl.exe -s -X POST http://127.0.0.1:8075/v2/rentals -H "Authorization: Bearer &lt;토큰&gt;" -H "Content-Type: application/json" -d '{\"book_id\":2}'</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>가짜 결제 서비스를 "결제하고 응답을 버림" 모드로 한 번만 바꾸기 (그다음 아래 행으로 대여 2를 결제하면, 첫 시도는 응답 없이 끊기고 같은 결제 서비스 키로 다시 보내 201, <code>attempts: 2</code>가 된다. 결제 서비스의 결제는 한 번이다. 202와 <code>status: unknown</code>을 보려면 서버를 켜기 전에 <code>$env:BOOKS_PAYMENT_RETRY="none:1"</code>로 재시도를 끈다)</td>
+<td><code>curl.exe -X POST http://127.0.0.1:8175/_control/config -d '{\"mode\":\"drop_after_charge\",\"fail_times\":1}'</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>두 번째 대여 기록 결제</td>
+<td><code>curl.exe -i -X POST http://127.0.0.1:8075/v2/payments -H "Authorization: Bearer &lt;토큰&gt;" -H "Idempotency-Key: try-2" -H "Content-Type: application/json" -d '{\"rental_id\":2,\"amount\":1500}'</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>대조 작업 한 번 돌리기 (<code>min_age=0</code>은 방금 만든 결제도 본다. 기본은 30초보다 오래된 결제만 본다. 재시도를 끄고 202를 받았다면 <code>succeeded: 1</code>이 나온다. 결제 서비스에서 찾지 못한 결제는 <code>not_found</code>로 세고 unknown으로 둔다. 금액이 다르면 <code>mismatched</code>로 세고 바꾸지 않는다)</td>
+<td><code>curl.exe -X POST "http://127.0.0.1:8075/_debug/reconcile?min_age=0"</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>시험 실행 (PostgreSQL이 없으면 DB 시험은 건너뜀. 시험 전용 DB를 비움)</td>
+<td><code>python -W ignore -m unittest -v</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>시간 제한, 재시도, 멱등 키 실험 (빈 포트에 서버와 가짜 결제 서비스를 띄움, 약 2분 10초. 시험 전용 DB를 비움. 결과 파일은 UTF-8로 쓴다)</td>
+<td><code>python experiment.py --out results.txt</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>대조 작업을 명령줄에서 한 번 돌리기 (서버와 같은 환경 변수를 읽는다. 30초보다 오래된 결제만 본다)</td>
+<td><code>python reconcile.py</code></td>
+</tr>
+<tr>
+<td>10</td>
+<td>문서를 바꾼 뒤 고정 파일 다시 만들기</td>
+<td><code>python dump_openapi.py</code></td>
+</tr>
 </tbody>
 </table>
 <p>Windows 터미널에서 한글이 깨지면 먼저 <code>$env:PYTHONIOENCODING="utf-8"</code>을 실행한다.</p>
@@ -932,12 +1050,15 @@
 <li>7단계는 6단계와 표 구조가 달라(마이그레이션 0004, 책의 등록 시각과 정렬용 인덱스) DB를 따로 쓴다. 서버용은 <code>library_s07</code>, 시험과 실험용은 <code>library_s07_test</code>다. <code>GET /books</code>의 응답이 배열에서 객체(<code>{"items": [...]}</code>)로 바뀌었다. 커서 서명 키 <code>BOOKS_CURSOR_SECRET</code>(32바이트 이상)을 정하지 않으면 서버를 켤 때마다 새로 만들어서, 다시 켠 뒤에는 예전 커서가 422가 된다.</li>
 <li>8단계는 7단계와 표 구조가 달라(마이그레이션 0005, 회원의 <code>api_version</code> 열) DB를 따로 쓴다. 서버용은 <code>library_s08</code>, 시험용은 <code>library_s08_test</code>다. 버전 방식은 <code>BOOKS_VERSIONING</code>으로 고른다. path 방식(기본)에서 버전 없는 <code>/books</code>는 6단계와 같은 배열(모양 1)을 주고, 7단계의 객체 응답은 <code>/v2/books</code>로 옮겼다. 환경 변수 전체 목록은 <code>layered/main.py</code> 머리말에 있다.</li>
 <li>9단계는 8단계와 표 구조가 달라(마이그레이션 0006, 책의 <code>version</code>과 <code>updated_at</code> 열, <code>rate_counters</code> 표) DB를 따로 쓴다. 서버용은 <code>library_s09</code>, 시험과 실험용은 <code>library_s09_test</code>다. 서버는 요청 수 제한을 기본으로 켠다(<code>BOOKS_RATE_LIMIT=token_bucket:120/60</code>, 로그인은 이메일마다 <code>BOOKS_LOGIN_LIMIT=fixed:10/300</code>). 끄려면 <code>off</code>로 정한다. 캐시와 요청 수 제한 환경 변수는 틀린 값(빈 문자열 포함)이면 서버를 켤 때 멈춘다. 전체 목록은 <code>layered/main.py</code> 머리말에 있다.</li>
+<li>10단계는 9단계와 표 구조가 달라(마이그레이션 0007의 <code>payments</code>와 <code>idempotency_keys</code> 표, 0008의 "대여 기록 하나에 결제 하나" 부분 고유 인덱스) DB를 따로 쓴다. 서버용은 <code>library_s10</code>, 시험과 실험용은 <code>library_s10_test</code>다. 결제 주소(<code>POST /v2/payments</code>)는 <code>Idempotency-Key</code> 헤더가 꼭 있어야 한다. 서버는 결제 서비스 주소(<code>BOOKS_PAYMENT_URL</code>, 기본 <code>http://127.0.0.1:8175</code>)로 결제를 보내므로, 가짜 결제 서비스를 먼저 띄운다. 띄우지 않으면 결제가 503(결제 서비스에 보내지 못함)으로 끝난다. 결제 설정 환경 변수 전체 목록은 <code>layered/main.py</code> 머리말에 있다.</li>
+<li>결제 서비스 주소는 내 컴퓨터(루프백, <code>127.0.0.1</code>)의 가짜 결제 서비스다. 실제 결제 서비스 주소를 넣지 않는다. 서버는 주소의 형식(http나 https, 호스트, 1–65535 포트)만 검사하고 어디인지는 막지 않는다. <code>HTTP_PROXY</code>나 <code>ALL_PROXY</code> 환경 변수가 있으면 httpx가 프록시로 보낼 수 있으니 <code>$env:NO_PROXY="127.0.0.1"</code>을 함께 둔다.</li>
+<li>위 표의 <code>-d '{\"book_id\":1}'</code>처럼 따옴표 앞에 <code>\</code>를 붙인 것은 Windows PowerShell 5.1 기준이다. PowerShell 7.3 이상은 외부 프로그램에 따옴표를 그대로 넘기므로 <code>-d '{"book_id":1}'</code>처럼 <code>\</code> 없이 쓴다.</li>
 <li>결과를 파일로 남길 때는 셸의 <code>&gt;</code> 대신 <code>--out</code>을 쓴다. Windows PowerShell 5.1에서 <code>&gt;</code>로 저장하면 파일이 UTF-16으로 저장될 수 있다.</li>
 </ul>
 </section>
 <section class="card">
 <h3>예제 코드의 계층 구조</h3>
-<p>4단계부터 예제 코드를 계층으로 나눈다(<code>lab/s04_layers/layered/</code>). 5단계(<code>lab/s05_db_transactions/layered/</code>)는 같은 구조에 PostgreSQL 저장소와 파일 두 개를 더했다. 6단계(<code>lab/s06_auth/layered/</code>)는 인증 흐름(<code>auth_service.py</code>)과 비밀번호 해시(<code>passwords.py</code>), JWT(<code>jwt_codec.py</code>)를 더하고, 5단계의 동시성 비교용 파일(<code>retrying.py</code>, <code>reports.py</code>, <code>sqlite_repo.py</code>)은 가져오지 않았다. 7단계(<code>lab/s07_pagination/layered/</code>)는 6단계를 복사해 목록 나누기를 더했다. 커서 문자열 서명(<code>cursor_codec.py</code>, 인프라)을 새로 두고, 필터와 정렬과 커서 내용 검사는 도메인(<code>domain.py</code>)에 두었다. 8단계(<code>lab/s08_versioning/layered/</code>)는 7단계를 복사해 버전 관리를 더했다. 버전 해석과 폐지 예고(<code>versions.py</code>), 응답 모양 선언(<code>schemas.py</code>)은 모두 표현 계층이고, 규칙과 저장소는 버전과 관계없이 하나다. 9단계(<code>lab/s09_cache_ratelimit/layered/</code>)는 8단계를 복사해 HTTP 캐시와 요청 수 제한을 더했다. ETag 읽기와 조건 확인(<code>http_cache.py</code>), 429 응답과 클라이언트 IP 정하기(<code>limits_http.py</code>), 설정 묶음(<code>http_policy.py</code>)은 표현 계층이다. 제한 방식 네 가지의 계산(<code>ratelimit.py</code>)은 도메인이고, 카운터 저장소(<code>counter_store.py</code>)는 인프라다. <code>main.py</code>는 조립 지점이라 저장소 구현(인프라)을 불러와 끼운다. 다른 표현 계층 파일은 인프라를 불러오지 않는다. 무엇을 고치려면 어느 파일을 보는지는 아래와 같다.</p>
+<p>4단계부터 예제 코드를 계층으로 나눈다(<code>lab/s04_layers/layered/</code>). 5단계(<code>lab/s05_db_transactions/layered/</code>)는 같은 구조에 PostgreSQL 저장소와 파일 두 개를 더했다. 6단계(<code>lab/s06_auth/layered/</code>)는 인증 흐름(<code>auth_service.py</code>)과 비밀번호 해시(<code>passwords.py</code>), JWT(<code>jwt_codec.py</code>)를 더하고, 5단계의 동시성 비교용 파일(<code>retrying.py</code>, <code>reports.py</code>, <code>sqlite_repo.py</code>)은 가져오지 않았다. 7단계(<code>lab/s07_pagination/layered/</code>)는 6단계를 복사해 목록 나누기를 더했다. 커서 문자열 서명(<code>cursor_codec.py</code>, 인프라)을 새로 두고, 필터와 정렬과 커서 내용 검사는 도메인(<code>domain.py</code>)에 두었다. 8단계(<code>lab/s08_versioning/layered/</code>)는 7단계를 복사해 버전 관리를 더했다. 버전 해석과 폐지 예고(<code>versions.py</code>), 응답 모양 선언(<code>schemas.py</code>)은 모두 표현 계층이고, 규칙과 저장소는 버전과 관계없이 하나다. 9단계(<code>lab/s09_cache_ratelimit/layered/</code>)는 8단계를 복사해 HTTP 캐시와 요청 수 제한을 더했다. ETag 읽기와 조건 확인(<code>http_cache.py</code>), 429 응답과 클라이언트 IP 정하기(<code>limits_http.py</code>), 설정 묶음(<code>http_policy.py</code>)은 표현 계층이다. 제한 방식 네 가지의 계산(<code>ratelimit.py</code>)은 도메인이고, 카운터 저장소(<code>counter_store.py</code>)는 인프라다. <code>main.py</code>는 조립 지점이라 저장소 구현(인프라)을 불러와 끼운다. 다른 표현 계층 파일은 인프라를 불러오지 않는다. 10단계(<code>lab/s10_resilience/layered/</code>)는 9단계를 복사해 연체료 결제를 더했다. 결제 흐름(멱등 키 확인, 재시도, 전체 마감, 대조 작업)은 응용 계층(<code>payment_service.py</code>)이다. 결제 상태 기계와 멱등 키 규칙(<code>payments.py</code>), 재시도 간격과 회로 차단기 계산(<code>resilience.py</code>)은 도메인이다. 결제 서비스 호출(<code>payment_gateway.py</code>, httpx)과 시험용 가짜(<code>memory_gateway.py</code>)는 인프라로, 도메인의 약속(<code>ports.PaymentGateway</code>)을 구현한다. 한 번의 HTTP 요청에 거는 시간 제한은 인프라가, 몇 번 다시 보낼지와 전체 마감은 응용 계층이 정한다. 무엇을 고치려면 어느 파일을 보는지는 아래와 같다.</p>
 <table>
 <thead>
 <tr>
@@ -951,26 +1072,26 @@
 <tr>
 <td>표현</td>
 <td><code>api.py</code>, <code>main.py</code>, 공통 <code>problems.py</code></td>
-<td>주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 <code>versions.py</code>(버전 헤더 해석, Deprecation·Sunset 값), <code>schemas.py</code>(문서에 적는 응답 모양과 오류, 예시). 9단계부터 <code>http_cache.py</code>(ETag, 조건부 요청, Cache-Control 값), <code>limits_http.py</code>(429 응답, RateLimit 헤더, 클라이언트 IP), <code>http_policy.py</code>(캐시와 제한 설정)</td>
-<td>주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP)</td>
+<td>주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 <code>versions.py</code>(버전 헤더 해석, Deprecation·Sunset 값), <code>schemas.py</code>(문서에 적는 응답 모양과 오류, 예시). 9단계부터 <code>http_cache.py</code>(ETag, 조건부 요청, Cache-Control 값), <code>limits_http.py</code>(429 응답, RateLimit 헤더, 클라이언트 IP), <code>http_policy.py</code>(캐시와 제한 설정). 10단계부터 결제 주소, <code>Idempotency-Key</code> 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(<code>main.py</code>), 명령줄 대조 작업(<code>reconcile.py</code>)</td>
+<td>주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP), 결제 상태마다 돌려줄 상태 코드, 시간 제한과 재시도 설정값</td>
 </tr>
 <tr>
 <td>응용</td>
-<td><code>services.py</code>, 5단계의 <code>retrying.py</code>, <code>reports.py</code>, 6단계부터 <code>auth_service.py</code></td>
-<td>작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장)</td>
-<td>작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT)</td>
+<td><code>services.py</code>, 5단계의 <code>retrying.py</code>, <code>reports.py</code>, 6단계부터 <code>auth_service.py</code>, 10단계부터 <code>payment_service.py</code></td>
+<td>작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업)</td>
+<td>작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT), 재시도를 어느 실패에 몇 번 할지, 외부 호출을 트랜잭션 밖에 둘지</td>
 </tr>
 <tr>
 <td>도메인</td>
 <td><code>domain.py</code>, <code>ports.py</code></td>
-<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류</td>
-<td>대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준</td>
+<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 <code>payments.py</code>(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), <code>resilience.py</code>(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(<code>ports.PaymentGateway</code>와 실패 종류)</td>
+<td>대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준, 결제 상태가 바뀔 수 있는 길, 재시도 간격 계산</td>
 </tr>
 <tr>
 <td>인프라</td>
-<td><code>sqlite_repo.py</code>, <code>memory_repo.py</code>, 5단계부터 <code>pg_repo.py</code>와 <code>migrations/</code>, 6단계부터 <code>passwords.py</code>, <code>jwt_codec.py</code>, 7단계부터 <code>cursor_codec.py</code>, 8단계는 마이그레이션 0005, 9단계부터 <code>counter_store.py</code>(메모리, PostgreSQL 카운터)와 마이그레이션 0006</td>
-<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인</td>
-<td>표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스</td>
+<td><code>sqlite_repo.py</code>, <code>memory_repo.py</code>, 5단계부터 <code>pg_repo.py</code>와 <code>migrations/</code>, 6단계부터 <code>passwords.py</code>, <code>jwt_codec.py</code>, 7단계부터 <code>cursor_codec.py</code>, 8단계는 마이그레이션 0005, 9단계부터 <code>counter_store.py</code>(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 <code>payment_gateway.py</code>(httpx로 결제 서비스 호출), <code>memory_gateway.py</code>(시험용 가짜 결제 서비스)와 마이그레이션 0007</td>
+<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(<code>ON CONFLICT DO NOTHING</code>), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기</td>
+<td>표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스, 결제 서비스 주소와 요청 모양, 상태 코드를 실패 종류로 나누는 규칙</td>
 </tr>
 </tbody>
 </table>
