@@ -6,6 +6,7 @@
 실행 (s05_db_transactions 폴더에서): python -m unittest test_reports -v
 """
 
+import threading
 import unittest
 
 from layered import reports
@@ -45,6 +46,52 @@ class ReportQueryCountTest(unittest.TestCase):
     def test_titles(self):
         rows, _ = self.count(reports.with_titles_join)
         self.assertEqual([r["title"] for r in rows], ["데이터 중심 애플리케이션 설계", "클린 아키텍처", "오브젝트"])
+
+    def test_book_deleted_during_report_still_has_title(self):
+        """대여 목록을 읽은 뒤 다른 요청이 그 책을 지워도, 조회는 시작할 때의 스냅숏을 보므로 제목이 나온다(500 없음)."""
+        with self.repo.transaction():
+            rental = self.repo.add_rental(2, 2)       # 회원 2번이 책 2번을 빌렸다가
+            self.repo.mark_returned(rental.id)        # 반납했다. 반납만 남은 책은 지울 수 있다
+        listed, deleted = threading.Event(), threading.Event()
+        original = self.repo.list_rentals_by_member
+
+        def list_then_wait(member_id):
+            rows = original(member_id)
+            listed.set()
+            deleted.wait(5)                           # 그 사이 다른 연결이 책 2번을 지운다
+            return rows
+
+        self.repo.list_rentals_by_member = list_then_wait
+        result = []
+        t = threading.Thread(target=lambda: result.extend(reports.with_titles_n_plus_1(self.repo, 2)))
+        t.start()
+        listed.wait(5)
+        other = PgRepository(lock_mode="none", pool_size=1)
+        self.addCleanup(other.close)
+        with other.transaction():
+            other.delete_book(2)
+        deleted.set()
+        t.join(10)
+        self.assertEqual([r["title"] for r in result], ["HTTP 완벽 가이드"])
+        with other.transaction():
+            self.assertIsNone(other.get_book(2))      # 실제로 지워졌다
+
+
+class MissingBookTest(unittest.TestCase):
+    """스냅숏이 없는 저장소에서 책이 사라졌다면 제목을 None 으로 두고 계속한다."""
+
+    def test_missing_title_is_none(self):
+        from contextlib import nullcontext
+
+        from layered.domain import Rental
+
+        class Repo:
+            def report_transaction(self): return nullcontext()
+            def list_rentals_by_member(self, member_id): return [Rental(1, 99, member_id, True)]
+            def get_book_title(self, book_id): return None
+            def list_rentals_with_titles(self, member_id): return []
+
+        self.assertEqual(reports.with_titles_n_plus_1(Repo(), 1)[0]["title"], None)
 
 
 if __name__ == "__main__":

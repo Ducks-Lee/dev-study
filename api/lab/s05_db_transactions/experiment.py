@@ -5,7 +5,8 @@
    ① 1권뿐인 책에 대여 요청 100개   ② 이미 2권을 빌린 회원이 다른 책 두 권을 동시에 대여
 3. N+1: 회원의 대여 목록(대여 N건)에 책 제목을 붙이는 두 구현의 쿼리 수와 걸린 시간
 
-준비: api/lab 에서 `docker compose up -d` 로 PostgreSQL(api-lab, 5433번 포트)을 띄운다.
+준비: api/lab 에서 `docker compose up -d` 로 PostgreSQL(api-lab, 5470번 포트)을 띄운다.
+DB: 서버용 DB(library)가 아니라 시험 전용 DB(library_test)를 쓴다. 없으면 pg_support 가 만든다. 실험은 그 DB의 표를 비운다.
 실행 (s05_db_transactions 폴더에서): python experiment.py --out results.txt
 걸리는 시간: 이 컴퓨터에서 약 1분 10초.
 """
@@ -126,14 +127,14 @@ def request(method: str, path: str, body: dict | None = None) -> tuple[int, dict
 
 
 def fire_http(bodies: list[dict]) -> list[int]:
-    barrier = threading.Barrier(len(bodies))
+    barrier = threading.Barrier(len(bodies), timeout=10)
     codes = [0] * len(bodies)
 
     def run(i, body):
-        barrier.wait()
         try:
+            barrier.wait()
             codes[i] = request("POST", "/rentals", body)[0]
-        except OSError:
+        except (OSError, threading.BrokenBarrierError):
             codes[i] = -1
 
     threads = [threading.Thread(target=run, args=(i, b)) for i, b in enumerate(bodies)]
@@ -149,8 +150,15 @@ def db_active(column: str, value: int) -> int:
         return conn.execute(f"SELECT count(*) FROM rentals WHERE {column} = %s AND NOT returned", (value,)).fetchone()[0]
 
 
+def reset_or_stop() -> None:
+    """예제 데이터를 다시 넣는다. 204 가 아니면 앞 시행의 데이터가 남았을 수 있으므로 이 시행을 재지 않고 멈춘다."""
+    status, body = request("POST", "/_debug/reset")
+    if status != 204:
+        raise RuntimeError(f"/_debug/reset 이 {status} 로 답했다. 이 시행은 재지 않는다: {body}")
+
+
 def same_book_http() -> tuple[int, Counter, float]:
-    request("POST", "/_debug/reset")
+    reset_or_stop()
     start = time.perf_counter()
     codes = fire_http([{"book_id": 2, "member_id": (i % 2) + 1} for i in range(100)])
     elapsed = time.perf_counter() - start
@@ -159,7 +167,7 @@ def same_book_http() -> tuple[int, Counter, float]:
 
 
 def member_limit_http() -> tuple[int, Counter, float]:
-    request("POST", "/_debug/reset")
+    reset_or_stop()
     for book_id in (1, 3):
         assert request("POST", "/rentals", {"book_id": book_id, "member_id": 1})[0] == 201
     start = time.perf_counter()
@@ -251,7 +259,7 @@ def main() -> int:
     parser.add_argument("--out", help="결과를 UTF-8 로 저장할 파일")
     args = parser.parse_args()
     if not PG_AVAILABLE:
-        print("PostgreSQL(api-lab, 5433번 포트)에 접속할 수 없다. api/lab 에서 docker compose up -d 를 먼저 실행한다")
+        print("PostgreSQL(api-lab, 5470번 포트)에 접속할 수 없다. api/lab 에서 docker compose up -d 를 먼저 실행한다")
         return 1
     if port_in_use(PORT):
         print(f"{PORT}번 포트를 이미 쓰고 있다. 직접 띄운 서버를 끄고 다시 실행한다")
@@ -261,6 +269,7 @@ def main() -> int:
     say("# 5단계 실험 결과")
     say(f"환경: {platform.system()} {platform.release()}, Python {platform.python_version()}, "
         f"PostgreSQL {pg_version}(Docker, 같은 컴퓨터), psycopg {psycopg.__version__}")
+    say(f"DB: {database_url().rsplit('/', 1)[-1]} (시험 전용 DB)")
     say()
     layer_diff()
     concurrency()

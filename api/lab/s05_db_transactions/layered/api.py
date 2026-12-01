@@ -14,6 +14,8 @@ from .services import LibraryService
 
 MAX_ID = 2**63 - 1
 ISBN_PATTERN = r"^\d{13}$"
+# 5단계 추가: PostgreSQL 의 text 는 NUL 문자(\u0000)를 저장하지 못해 DB 오류(500)가 났다. 요청 단계에서 422 로 막는다
+NO_NUL = r"^[^\x00]*$"
 
 BookId = Annotated[int, Path(ge=1, le=MAX_ID)]
 RentalId = Annotated[int, Path(ge=1, le=MAX_ID)]
@@ -22,16 +24,16 @@ MemberId = Annotated[int, Path(ge=1, le=MAX_ID)]
 
 class BookIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    title: str = Field(min_length=1, max_length=200)
-    author: str = Field(min_length=1, max_length=100)
+    title: str = Field(min_length=1, max_length=200, pattern=NO_NUL)
+    author: str = Field(min_length=1, max_length=100, pattern=NO_NUL)
     isbn: str = Field(pattern=ISBN_PATTERN)
     copies: int = Field(ge=0, le=100)
 
 
 class BookPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    title: str = Field(default=None, min_length=1, max_length=200)
-    author: str = Field(default=None, min_length=1, max_length=100)
+    title: str = Field(default=None, min_length=1, max_length=200, pattern=NO_NUL)
+    author: str = Field(default=None, min_length=1, max_length=100, pattern=NO_NUL)
     isbn: str = Field(default=None, pattern=ISBN_PATTERN)
     copies: int = Field(default=None, ge=0, le=100)
 

@@ -34,12 +34,12 @@ def make_service(lock_mode: str, revision: str, race_delay_ms: int = 0, pool_siz
 
 def fire_together(calls: list) -> list[str]:
     """calls 의 함수들을 스레드마다 하나씩, 같은 순간에 시작한다. 각 결과를 이름으로 돌려준다."""
-    barrier = threading.Barrier(len(calls))
+    barrier = threading.Barrier(len(calls), timeout=10)  # 스레드 하나가 멈춰도 시험 전체가 영원히 기다리지 않게
     results = [None] * len(calls)
 
     def run(i, call):
-        barrier.wait()
         try:
+            barrier.wait()
             call()
             results[i] = "성공"
         except RetryExhausted:

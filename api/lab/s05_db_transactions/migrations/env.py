@@ -9,7 +9,7 @@ import os
 from alembic import context
 from sqlalchemy import create_engine
 
-DEFAULT_URL = "postgresql://api:api@127.0.0.1:5433/library"
+DEFAULT_URL = "postgresql://api:api@127.0.0.1:5470/library"
 
 
 def sqlalchemy_url() -> str:

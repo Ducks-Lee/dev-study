@@ -7,7 +7,7 @@
 환경 변수로 구성을 고른다.
 - BOOKS_STORE:          pg(기본) / sqlite / memory
 - BOOKS_LOCK_MODE:      none / for_update(기본) / serializable   (pg 일 때만)
-- BOOKS_DATABASE_URL:   PostgreSQL 주소(기본: api-lab 의 5433번 포트)
+- BOOKS_DATABASE_URL:   PostgreSQL 주소(기본: api-lab 의 5470번 포트)
 - BOOKS_RACE_DELAY_MS:  실험용. 숫자를 읽은 뒤 저장 전에 기다리는 시간(기본 0)
 - BOOKS_POOL_SIZE:      연결 묶음의 최대 연결 수(기본 10)
 - BOOKS_POOL_TIMEOUT:   연결을 빌리려고 기다리는 최대 초(기본 30). 넘으면 503 + Retry-After
@@ -75,11 +75,19 @@ def set_service(service: LibraryService | None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """서버를 끌 때 연결 묶음을 닫는다. 연결 묶음은 첫 요청 때 만든다(get_service)."""
-    yield
-    repo = getattr(_service, "repo", None)
-    if hasattr(repo, "close"):
-        repo.close()
+    """서버를 끌 때 연결 묶음을 닫고, 만들어 둔 서비스도 비운다. 연결 묶음은 첫 요청 때 만든다(get_service).
+
+    서비스를 비우지 않으면, 같은 앱을 다시 시작했을 때(시험에서 TestClient 를 두 번 여는 경우 등) 닫힌 연결 묶음을 다시 쓴다.
+    """
+    global _service
+    try:
+        yield
+    finally:
+        with _build_lock:
+            repo = getattr(_service, "repo", None)
+            if hasattr(repo, "close"):
+                repo.close()
+            _service = None
 
 
 app = FastAPI(title="도서 대여 서비스 (5단계: PostgreSQL과 트랜잭션)", lifespan=lifespan)

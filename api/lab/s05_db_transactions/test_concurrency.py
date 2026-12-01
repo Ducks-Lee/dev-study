@@ -13,6 +13,7 @@
 실행 (s05_db_transactions 폴더에서): python -m unittest test_concurrency -v
 """
 
+import os
 import threading
 import time
 import unittest
@@ -20,7 +21,8 @@ import unittest
 import psycopg
 
 from concurrency import fire_together, make_service, member_limit_race, same_book_race
-from layered.pg_repo import database_url
+from layered.pg_repo import PgRepository, database_url
+from layered.services import LibraryService
 from pg_support import migrate, needs_pg
 
 # 마지막 항목은 서버 기본 설정(비관적 잠금 + 표 구조 0002)이다
@@ -72,7 +74,7 @@ class ConcurrencyTest(unittest.TestCase):
         svc.repo.reset()
         svc.rent(1, 1)
         svc.rent(3, 1)
-        both_counted = threading.Barrier(2)
+        both_counted = threading.Barrier(2, timeout=5)
         seen = []
 
         def rent(book_id):
@@ -94,7 +96,12 @@ class ConcurrencyTest(unittest.TestCase):
     def test_for_update_second_transaction_waits(self):
         """비관적 잠금: 첫 트랜잭션이 회원 행을 FOR UPDATE 로 쥐고 있는 동안, 두 번째 대여는 DB 안에서 잠금을 기다린다.
         첫 트랜잭션이 3권째를 저장하고 끝나면, 두 번째는 늘어난 수를 보고 한도 오류를 받는다."""
-        svc = self.service("for_update", "0001", delay=0)
+        migrate("0001", clear_first=True)
+        # 이 시험의 연결에만 이름(application_name)을 붙여, 잠금 대기를 셀 때 다른 연결을 세지 않게 한다
+        app_name = f"s05-lockwait-{os.getpid()}"
+        repo = PgRepository(url=f"{database_url()}?application_name={app_name}", lock_mode="for_update", pool_size=4)
+        self.addCleanup(repo.close)
+        svc = LibraryService(repo)
         svc.repo.reset()
         svc.rent(1, 1)
         svc.rent(3, 1)
@@ -113,7 +120,7 @@ class ConcurrencyTest(unittest.TestCase):
         second_result = []
         second = threading.Thread(target=lambda: second_result.extend(fire_together([lambda: svc.rent(4, 1)])))
         second.start()
-        waiting = self.wait_for_lock_waiter()
+        waiting = self.wait_for_lock_waiter(app_name)
         self.assertTrue(second.is_alive())       # 두 번째는 아직 끝나지 않았다
         release.set()
         first.join()
@@ -122,13 +129,14 @@ class ConcurrencyTest(unittest.TestCase):
         self.assertEqual(second_result, ["RentalLimitExceeded"])
 
     @staticmethod
-    def wait_for_lock_waiter(timeout: float = 3.0) -> int:
-        """pg_stat_activity 에서 행 잠금을 기다리는 연결(wait_event_type = 'Lock') 수를 본다."""
+    def wait_for_lock_waiter(app_name: str, timeout: float = 3.0) -> int:
+        """pg_stat_activity 에서 이 시험의 연결 중 행 잠금을 기다리는 것(wait_event_type = 'Lock')의 수를 본다."""
         deadline = time.monotonic() + timeout
         with psycopg.connect(database_url(), autocommit=True) as conn:
             while time.monotonic() < deadline:
                 n = conn.execute("SELECT count(*) FROM pg_stat_activity "
-                                 "WHERE datname = current_database() AND wait_event_type = 'Lock'").fetchone()[0]
+                                 "WHERE datname = current_database() AND application_name = %s "
+                                 "AND wait_event_type = 'Lock'", (app_name,)).fetchone()[0]
                 if n:
                     return n
                 time.sleep(0.02)

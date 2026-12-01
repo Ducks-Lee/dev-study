@@ -2,7 +2,9 @@
 #
 # DB 폴더(db/lab)의 실험 환경과 섞이지 않게 프로젝트 이름, 포트, 볼륨을 따로 쓴다.
 # - 프로젝트 이름: api-lab  (DB 폴더는 lab)
-# - 호스트 포트: 5433       (DB 폴더는 5432)
+# - 호스트 포트: 5470, 이 컴퓨터(127.0.0.1)에서만 접속 가능
+#   DB 폴더(db/lab)는 5432, 5433, 5440–5442, 5450–5452, 5460, 5461 을 쓴다
+# - DB: library(서버용), library_test(시험과 실험용. 시험이 처음 돌 때 자동으로 만든다)
 #
 # 명령은 api/lab 폴더에서 실행한다.
 #   시작:   docker compose up -d
@@ -20,7 +22,7 @@ services:
       POSTGRES_PASSWORD: api
       POSTGRES_DB: library
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5470:5432"   # 모든 네트워크가 아니라 이 컴퓨터에만 연다
     volumes:
       - apipgdata:/var/lib/postgresql/data
     healthcheck:

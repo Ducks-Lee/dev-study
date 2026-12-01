@@ -152,11 +152,20 @@ API를 설계하고 운영할 때 여러 방식 중 하나를 고르고, 그 이
 - 테이블 구조는 이때부터 DB 구조 변경 도구(마이그레이션 도구, 예: Alembic)로 관리한다. 23단계의 무중단 구조 변경도 이 도구로 실험한다.
 - DB 접속 코드는 4단계에서 나눈 DB 접근 계층 안에서만 바꾼다. 다른 계층이 바뀌지 않는지가 4단계 설계의 확인이 된다.
 
-5단계부터 쓰는 PostgreSQL은 `api/lab/docker-compose.yml`로 띄운다. DB 폴더의 실험용 PostgreSQL이 이 컴퓨터의 5432번 포트를 쓰므로, 겹치지 않도록 프로젝트 이름은 `api-lab`, 이 컴퓨터 쪽 포트는 5433번을 쓴다. 컨테이너 안에서 PostgreSQL은 기본 포트 5432번으로 돈다. 접속 주소는 `postgresql://api:api@127.0.0.1:5433/library`이고, 환경 변수 `BOOKS_DATABASE_URL`로 바꿀 수 있다. 이 환경 변수는 서버뿐 아니라 시험, 실험, 마이그레이션, `seed.py`가 모두 읽는다.
+5단계부터 쓰는 PostgreSQL은 `api/lab/docker-compose.yml`로 띄운다. DB 폴더의 실험 환경이 이 컴퓨터의 5432, 5433, 5440–5442, 5450–5452, 5460, 5461번 포트를 쓰므로, 겹치지 않도록 프로젝트 이름은 `api-lab`, 이 컴퓨터 쪽 포트는 5470번을 쓴다. 이 포트는 이 컴퓨터(127.0.0.1)에서만 접속할 수 있게 열었다. 컨테이너 안에서 PostgreSQL은 기본 포트 5432번으로 돈다.
+
+DB는 두 개를 쓴다.
+
+| DB | 쓰는 곳 | 주소를 정하는 환경 변수 |
+|---|---|---|
+| `library` | 서버, `seed.py`, 직접 실행하는 `alembic` | `BOOKS_DATABASE_URL`. 기본값은 `postgresql://api:api@127.0.0.1:5470/library` |
+| `library_test` | 시험, 실험(`experiment.py`, `pool_check.py`). 표를 비우고 표 구조를 오르내린다 | `BOOKS_TEST_DATABASE_URL`. 정하지 않으면 서버용 주소의 DB 이름 뒤에 `_test`를 붙인다. 없으면 시험이 처음 돌 때 자동으로 만든다 |
+
+시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.
 
 | 포트 | 쓰는 곳 |
 |---|---|
-| 5433 | 이 컴퓨터에서 api-lab PostgreSQL에 접속하는 포트 |
+| 5470 | 이 컴퓨터에서 api-lab PostgreSQL에 접속하는 포트 |
 | 5432 | 컨테이너 안의 PostgreSQL 포트. 이 컴퓨터의 5432번은 DB 폴더의 PostgreSQL이 쓴다 |
 | 8051 | 5단계 실험 스크립트가 띄우는 서버 |
 | 8052 | 5단계 서버를 직접 띄울 때 |
@@ -205,12 +214,12 @@ python -m pip install --user -r requirements.txt
 | 4 | 시험 실행 | `python -m unittest -v` |
 | 4 | 세 구조 비교 실험 (서버를 띄우지 않음) | `python experiment.py --out results.txt` |
 | 5 | PostgreSQL 띄우기 (`api/lab` 폴더에서. 아래 행부터는 단계 폴더에서) | `docker compose up -d` |
-| 5 | 표 구조를 최신으로 올리기 | `python -m alembic upgrade head` |
-| 5 | 예제 데이터 넣기 (표를 비우고 다시 넣음) | `python seed.py` |
+| 5 | 서버용 DB의 표 구조를 최신으로 올리기 | `python -m alembic upgrade head` |
+| 5 | 서버용 DB에 예제 데이터 넣기 (표를 비우고 다시 넣음) | `python seed.py` |
 | 5 | 서버 실행 (기본: 비관적 잠금) | `python -m uvicorn layered.main:app --port 8052 --http h11` |
-| 5 | 시험 실행 (PostgreSQL이 없으면 DB 시험은 건너뜀. DB를 비움) | `python -W ignore -m unittest -v` |
-| 5 | 동시 대여와 N+1 실험 (8051번 포트를 씀, 약 1분 10초. DB를 비움) | `python experiment.py --out results.txt` |
-| 5 | 연결 묶음 크기 확인 (서버를 띄우지 않음. DB를 비움) | `python pool_check.py --out pool_results.txt` |
+| 5 | 시험 실행 (PostgreSQL이 없으면 DB 시험은 건너뜀. 시험 전용 DB를 비움) | `python -W ignore -m unittest -v` |
+| 5 | 동시 대여와 N+1 실험 (8051번 포트를 씀, 약 1분 10초. 시험 전용 DB를 비움) | `python experiment.py --out results.txt` |
+| 5 | 연결 묶음 크기 확인 (서버를 띄우지 않음. 시험 전용 DB를 비움) | `python pool_check.py --out pool_results.txt` |
 
 Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8"`을 실행한다.
 
@@ -219,7 +228,7 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 - 서버에 직접 요청을 보낼 때 PowerShell에서는 `curl` 대신 `curl.exe`를 쓴다. PowerShell 5.1의 `curl`은 다른 명령(`Invoke-WebRequest`)의 별칭이다. 예: `curl.exe -i http://127.0.0.1:8022/books/abc`
 - 4단계의 세 서버도 `BOOKS_DB`를 읽고, 시작할 때 표를 지우고 예제 데이터를 다시 넣는다. 지켜야 할 파일을 가리키지 않는다. 설정하지 않으면 실행할 때마다 메모리 DB를 새로 만들고, 서버를 끄면 데이터가 사라진다.
 - 4단계 실험은 규칙 변경 패치를 적용하려고 `git` 명령(`git apply`)을 쓴다. `git`이 설치되어 있어야 하고, 패치는 시스템 임시 폴더에 코드를 복사해서 적용하므로 저장소의 파일은 바뀌지 않는다.
-- 5단계 서버는 환경 변수 `BOOKS_STORE`(`pg` 기본, `sqlite`, `memory`), `BOOKS_LOCK_MODE`(`for_update` 기본, `none`, `serializable`), `BOOKS_DATABASE_URL`, `BOOKS_POOL_SIZE`(연결 묶음의 최대 연결 수, 기본 10), `BOOKS_POOL_TIMEOUT`(연결을 기다리는 최대 초, 기본 30. 넘으면 503)을 읽는다. 회원별 대여 목록(`GET /members/{id}/rentals`)은 `pg`에서만 되고, 다른 저장소에서는 501로 답한다. 서버는 시작할 때 데이터를 건드리지 않는다. 예제 데이터는 `python seed.py`로 넣고, 실행 중인 서버에서는 `POST /_debug/reset`이 같은 일을 한다. 시험과 실험은 표 구조를 오르내리고 데이터를 비우므로, api-lab처럼 이 예제만 쓰는 DB에서만 돌린다. 끝나면 표 구조는 최신(0002)으로 돌아오지만 데이터는 비거나 실험 데이터가 남는다. 그래서 순서는 "시험·실험 → `python seed.py` → 서버 실행"이다.
+- 5단계 서버는 환경 변수 `BOOKS_STORE`(`pg` 기본, `sqlite`, `memory`), `BOOKS_LOCK_MODE`(`for_update` 기본, `none`, `serializable`), `BOOKS_DATABASE_URL`, `BOOKS_POOL_SIZE`(연결 묶음의 최대 연결 수, 기본 10), `BOOKS_POOL_TIMEOUT`(연결을 기다리는 최대 초, 기본 30. 넘으면 503)을 읽는다. 회원별 대여 목록(`GET /members/{id}/rentals`)은 `pg`에서만 되고, 다른 저장소에서는 501로 답한다. 서버는 시작할 때 데이터를 건드리지 않는다. 예제 데이터는 `python seed.py`로 넣고, 실행 중인 서버에서는 `POST /_debug/reset`이 같은 일을 한다. 시험과 실험은 서버용 DB(`library`)가 아니라 시험 전용 DB(`library_test`)에서 표를 비우고 표 구조를 오르내린다. 그래서 시험을 돌려도 서버의 데이터는 그대로다. 서버를 처음 쓸 때만 `python -m alembic upgrade head`와 `python seed.py`를 실행한다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 
 ### 예제 코드의 계층 구조

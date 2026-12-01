@@ -29,7 +29,7 @@ from psycopg_pool import ConnectionPool
 from .domain import (Book, BookHasActiveRentals, CopiesBelowRented, DuplicateIsbn, Member, NoCopiesLeft,
                      Rental, RentalLimitExceeded, MAX_ACTIVE_RENTALS)
 
-DEFAULT_URL = "postgresql://api:api@127.0.0.1:5433/library"
+DEFAULT_URL = "postgresql://api:api@127.0.0.1:5470/library"
 LOCK_MODES = ("none", "for_update", "serializable")
 
 # 예제 데이터. 4단계 SqliteRepository 와 같다. 데이터는 옮기지 않고 reset() 이 새로 넣는다.
@@ -79,8 +79,17 @@ class PgRepository:
         self.pool.close()
 
     # --- 트랜잭션 ---
-    @contextmanager
     def transaction(self):
+        """쓰기 흐름용 트랜잭션. 격리 수준은 lock_mode 를 따른다(serializable 이면 SERIALIZABLE, 아니면 DB 기본값)."""
+        return self._transaction("SERIALIZABLE" if self.lock_mode == "serializable" else None)
+
+    def report_transaction(self):
+        """조회 화면용 트랜잭션: REPEATABLE READ, READ ONLY. 트랜잭션이 시작할 때의 모습(스냅숏)을 끝까지 본다.
+        그래서 대여 목록을 읽은 뒤 다른 요청이 책을 지워도, 같은 트랜잭션 안에서는 그 책이 보인다. 행은 잠그지 않는다."""
+        return self._transaction("REPEATABLE READ, READ ONLY")
+
+    @contextmanager
+    def _transaction(self, isolation: str | None):
         # 이미 열린 트랜잭션 안이면 새 트랜잭션을 열지 않고 같은 연결을 그대로 쓴다(저장점도 만들지 않는다).
         # 그래서 안쪽에서 난 예외는 바깥 트랜잭션 전체를 취소시키고, 재시도는 가장 바깥 트랜잭션 단위로만 의미가 있다.
         if getattr(self.local, "conn", None) is not None:
@@ -90,8 +99,8 @@ class PgRepository:
             self.local.conn = conn
             try:
                 with conn.transaction():  # BEGIN … 예외 없이 끝나면 COMMIT, 예외면 ROLLBACK
-                    if self.lock_mode == "serializable":
-                        self._q("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                    if isolation:  # BEGIN, COMMIT 처럼 쿼리 수(query_count)에는 넣지 않는다
+                        conn.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation}")
                     yield
             finally:
                 self.local.conn = None
@@ -191,7 +200,11 @@ class PgRepository:
     def mark_returned(self, rental_id: int) -> None:
         self._q("UPDATE rentals SET returned = TRUE WHERE id = %s AND NOT returned", (rental_id,))
 
-    # --- 조회 화면용(reports.py 가 쓴다. N+1 실험) ---
+    # --- 조회 화면용(reports.py 가 쓴다. N+1 실험). 모두 잠그지 않는다 ---
+    def get_book_title(self, book_id: int) -> str | None:
+        row = self._q("SELECT title FROM books WHERE id = %s", (book_id,)).fetchone()
+        return None if row is None else row["title"]
+
     def list_rentals_by_member(self, member_id: int) -> list[Rental]:
         rows = self._q("SELECT id, book_id, member_id, returned FROM rentals WHERE member_id = %s ORDER BY id",
                        (member_id,))

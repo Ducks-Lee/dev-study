@@ -4,8 +4,10 @@
 """
 
 import logging
+import os
 import threading
 import unittest
+import unittest.mock
 
 import psycopg
 from fastapi.testclient import TestClient
@@ -26,6 +28,46 @@ def client_for(test: unittest.TestCase, service: LibraryService) -> TestClient:
     layered_main.set_service(service)
     test.addCleanup(layered_main.set_service, None)
     return TestClient(layered_main.app)
+
+
+class NulCharacterTest(unittest.TestCase):
+    """제목과 저자에 NUL 문자가 있으면 DB까지 가지 않고 422 로 막는다(PostgreSQL text 는 NUL 을 저장하지 못한다)."""
+
+    def test_nul_in_title_or_author_is_422(self):
+        c = client_for(self, LibraryService(MemoryRepository()))
+        book = {"title": "리팩터링", "author": "마틴 파울러", "isbn": ISBN, "copies": 1}
+        cases = [("POST", "/books", {**book, "title": "리팩" + chr(0) + "터링"}),
+                 ("PUT", "/books/1", {**book, "author": "마틴" + chr(0)}),
+                 ("PATCH", "/books/1", {"title": chr(0)})]
+        for method, path, body in cases:
+            with self.subTest(method=method):
+                res = c.request(method, path, json=body)
+                self.assertEqual(res.status_code, 422)
+                self.assertTrue(res.json()["type"].endswith("/validation-error"))
+
+
+class AppRestartTest(unittest.TestCase):
+    """같은 앱을 두 번 시작해도(TestClient 를 두 번 엶) 두 번째에 닫힌 연결 묶음을 다시 쓰지 않는다."""
+
+    def run_twice(self):
+        layered_main.set_service(None)
+        self.addCleanup(layered_main.set_service, None)
+        statuses = []
+        for _ in range(2):
+            with TestClient(layered_main.app) as c:
+                statuses.append(c.get("/books").status_code)
+            self.assertIsNone(layered_main._service)   # 끌 때 서비스를 비웠다
+        return statuses
+
+    def test_memory_store(self):
+        with unittest.mock.patch.dict(os.environ, {"BOOKS_STORE": "memory"}):
+            self.assertEqual(self.run_twice(), [200, 200])
+
+    @needs_pg
+    def test_postgres_store(self):
+        migrate("head", clear_first=True)
+        with unittest.mock.patch.dict(os.environ, {"BOOKS_STORE": "pg"}):
+            self.assertEqual(self.run_twice(), [200, 200])
 
 
 class ReportOnlyOnPostgresTest(unittest.TestCase):
@@ -108,7 +150,7 @@ class PgEdgeCaseTest(unittest.TestCase):
     def test_same_isbn_registered_concurrently_is_409_not_500(self):
         """두 트랜잭션이 모두 "ISBN이 비어 있다"고 읽은 뒤 저장하게 시점을 맞춘다. 늦은 쪽은 UNIQUE 에 걸려 DuplicateIsbn 이 된다."""
         repo = self.make_repo(lock_mode="none")
-        both_checked = threading.Barrier(2)
+        both_checked = threading.Barrier(2, timeout=5)
         results = [None, None]
 
         def register(i):
