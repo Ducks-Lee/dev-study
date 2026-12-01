@@ -1,0 +1,151 @@
+/* DB 학습 자료 공통 스타일 — 읽기 편한 글폭, 넉넉한 줄간격, 밝은/어두운 화면 모두 지원 */
+
+:root {
+  --bg: #fbfaf7;
+  --surface: #ffffff;
+  --text: #24292f;
+  --muted: #5f6b76;
+  --line: #e3e0d8;
+  --accent: #2f6f8f;
+  --accent-soft: #e6f0f5;
+  --empty: #9aa4ad;
+  --code-bg: #f3f1ec;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17191c;
+    --surface: #1f2226;
+    --text: #e6e8ea;
+    --muted: #a3acb5;
+    --line: #33383e;
+    --accent: #7fb8d6;
+    --accent-soft: #23323b;
+    --empty: #6c757d;
+    --code-bg: #262a2f;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  font-size: 17px;
+  line-height: 1.8;
+  word-break: keep-all;
+}
+
+main {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 48px 24px 96px;
+}
+
+nav.top {
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 32px;
+}
+nav.top a { color: var(--accent); text-decoration: none; }
+
+h1 { font-size: 30px; line-height: 1.35; margin: 0 0 12px; }
+h2 {
+  font-size: 22px;
+  margin: 56px 0 16px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+h3 { font-size: 18px; margin: 32px 0 8px; }
+
+p { margin: 0 0 16px; }
+.lead { font-size: 18px; color: var(--muted); }
+
+ul, ol { padding-left: 1.4em; margin: 0 0 16px; }
+li { margin-bottom: 6px; }
+
+a { color: var(--accent); }
+
+code {
+  background: var(--code-bg);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: "D2Coding", "JetBrains Mono", Consolas, monospace;
+  font-size: 0.9em;
+}
+pre {
+  background: var(--code-bg);
+  padding: 16px;
+  border-radius: 8px;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+pre code { background: none; padding: 0; }
+
+/* 핵심 한 줄 상자 (md의 > 인용문) */
+blockquote,
+.callout {
+  background: var(--accent-soft);
+  border-left: 4px solid var(--accent);
+  padding: 14px 18px;
+  border-radius: 6px;
+  margin: 24px 0;
+}
+blockquote p:last-child,
+.callout p:last-child { margin-bottom: 0; }
+blockquote { margin-left: 0; margin-right: 0; }
+
+/* md의 ### 구간 → 카드 */
+section.card h3 { margin: 0 0 8px; font-size: 17px; line-height: 1.5; }
+section.card p { font-size: 15px; color: var(--muted); }
+section.card ul, section.card ol { font-size: 15px; margin-bottom: 0; }
+section.card em { color: var(--empty); }
+
+/* 질문 카드 */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px 22px;
+  margin: 0 0 14px;
+}
+.card .qid {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+.card .question { font-weight: 600; margin-bottom: 10px; }
+.card dl { margin: 0; font-size: 15px; }
+.card dt { color: var(--muted); font-size: 13px; margin-top: 8px; }
+.card dd { margin: 0; }
+.empty { color: var(--empty); font-style: italic; }
+
+/* 표 */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0 0 24px;
+  font-size: 15px;
+}
+th, td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+
+.status {
+  display: inline-block;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.status.done { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
