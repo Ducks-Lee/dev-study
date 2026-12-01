@@ -1,0 +1,11 @@
+# Codex 교차검토 요청 메모 (학습 자료가 아님)
+crosscheck_*.md
+
+# 파이썬 캐시
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 가상 환경
+.venv/
+venv/
