@@ -131,6 +131,40 @@ services:
       - replstandby2:/var/lib/postgresql/data
       - ./repl:/lab/repl:ro
 
+  # 9단계: 샤딩 실험용 서버 3대. 평소에는 뜨지 않는다. 데이터는 실험 스크립트(09_distributed.py)가 만들고 지운다.
+  # 시작: docker compose --profile dist up -d pg-shard1 pg-shard2 pg-shard3
+  # 종료와 초기화: python py/09_distributed.py teardown
+  # max_prepared_transactions: 여러 샤드에 걸친 트랜잭션(2단계 커밋) 실험에 필요하다. 기본값 0이면 PREPARE TRANSACTION 이 안 된다.
+  pg-shard1: &shard
+    image: postgres:17.12
+    profiles: ["dist"]
+    cpus: 1.0                # 서버 한 대의 한계를 같은 조건으로 재려고 CPU를 1개로 묶는다
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=60",
+              "-c", "max_prepared_transactions=20"]
+    ports:
+      - "5450:5432"
+    volumes:
+      - shard1:/var/lib/postgresql/data
+
+  pg-shard2:
+    <<: *shard
+    ports:
+      - "5451:5432"
+    volumes:
+      - shard2:/var/lib/postgresql/data
+
+  pg-shard3:
+    <<: *shard
+    ports:
+      - "5452:5432"
+    volumes:
+      - shard3:/var/lib/postgresql/data
+
 volumes:
   pgdata:
   pgarchive:
@@ -142,3 +176,6 @@ volumes:
   replprimary:
   replstandby1:
   replstandby2:
+  shard1:
+  shard2:
+  shard3:
