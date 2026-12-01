@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3. 입력 검증과 오류 응답 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>3. 입력 검증과 오류 응답</h1>
+<p>1부(기본 설계)의 세 번째 단계다. 잘못된 요청이 왔을 때 서버가 어떤 상태 코드와 어떤 모양의 본문으로 답해야, API를 쓰는 사람이 무엇을 고치면 되는지 알 수 있는지를 본다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q4. 잘못된 요청이 들어왔을 때, 쓰는 사람이 무엇을 고치면 되는지 알 수 있는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 잘못된 값이 들어오면 이유를 알려 준다.</li>
+<li>지금 코드에서 불편한 점:</li>
+<li>1단계에서 본 것처럼 오류 응답의 모양이 제각각이다. FastAPI의 404와 405는 JSON이었지만 500과 uvicorn이 보내는 400은 일반 글자였다.</li>
+<li>2단계에서 찾은 규칙의 빈틈 두 가지가 남아 있다. ① 대여 중인 책의 권수를 줄이면 남은 권수가 음수가 됐다. ② 대여 중인 책을 지우면 대여 기록만 남았다.</li>
+<li>FastAPI가 잘못된 요청에 어떤 상태 코드를 보내는지, 그것이 표준의 뜻에 맞는지 따져 본 적이 없다.</li>
+</ul>
+<p>이번 단계부터 데이터를 SQLite(Python 표준 라이브러리 <code>sqlite3</code>)에 둔다. DB 제약조건(CHECK, UNIQUE 등)도 검증의 한 층이기 때문이다.</p>
+<ul>
+<li>기본값은 메모리 DB(<code>:memory:</code>)다. DB 파일이 남지 않고, 서버를 켤 때마다 처음 데이터 3권에서 시작한다.</li>
+<li>환경 변수 <code>BOOKS_DB</code>에 파일 경로를 주면 파일에 저장한다. 다만 저장소는 시작할 때 표를 지우고 다시 만든다. 그래서 파일을 써도 서버를 다시 켜면 데이터가 처음 상태로 돌아간다. 같은 파일을 가리킨 채로 시험이나 실험을 돌리면 그 파일의 데이터도 지워진다.</li>
+<li>실험 스크립트는 바깥 셸의 <code>BOOKS_DB</code>와 <code>BOOKS_DEBUG</code>를 지우고 서버를 띄운다. 시험은 지우지 않으므로, 시험을 돌릴 때는 두 환경 변수를 설정하지 않는다.</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>잘못된 요청에 쓰는 상태 코드</h3>
+<table>
+<thead>
+<tr>
+<th>코드</th>
+<th>뜻(RFC 9110)</th>
+<th>이 단계의 예</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>400 Bad Request</td>
+<td>요청 쪽 잘못이라 처리할 수 없다. 예로 요청 문법이 틀린 경우를 든다(15.5.1절)</td>
+<td>본문이 JSON 문법에 맞지 않는다</td>
+</tr>
+<tr>
+<td>415 Unsupported Media Type</td>
+<td>이 메서드로 이 자원에 보낸 본문의 형식을 받지 않는다. <code>Content-Type</code>이나 <code>Content-Encoding</code>을 보고, 또는 본문을 직접 보고 판단할 수 있다(15.5.16절)</td>
+<td>JSON을 받는 주소에 <code>text/plain</code>으로 보냈다</td>
+</tr>
+<tr>
+<td>422 Unprocessable Content</td>
+<td>본문의 형식을 이해하고 문법도 맞는데, 담긴 내용을 처리할 수 없다(15.5.21절)</td>
+<td>JSON은 맞지만 <code>copies</code>가 음수다</td>
+</tr>
+<tr>
+<td>409 Conflict</td>
+<td>요청이 대상 자원의 지금 상태와 충돌한다. 사용자가 충돌을 풀고 다시 보낼 수 있는 경우에 쓴다. 충돌의 원인을 알 수 있는 정보를 담는 것을 권한다(SHOULD, 15.5.10절)</td>
+<td>이미 등록된 ISBN이다. 대여 중이라 권수를 줄일 수 없다</td>
+</tr>
+</tbody>
+</table>
+<p>422의 정의는 "문법이 맞다"를 전제로 한다. 그래서 JSON 문법 자체가 틀린 요청에는 422보다 400이 표준의 뜻에 맞다. (근거: 문서)</p>
+</section>
+<section class="card">
+<h3>RFC 9457 Problem Details: 오류 응답의 표준 모양</h3>
+<p>RFC 9457은 HTTP API의 오류 본문 모양을 정한다. Content-Type은 <code>application/problem+json</code>이다.</p>
+<table>
+<thead>
+<tr>
+<th>필드</th>
+<th>뜻</th>
+<th>표준이 정한 점</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>type</code></td>
+<td>문제의 종류를 나타내는 URI</td>
+<td>없으면 <code>about:blank</code>로 본다. 가능하면 절대 URI를 쓰기를 권한다(3.1.1절)</td>
+</tr>
+<tr>
+<td><code>title</code></td>
+<td>문제 종류의 짧은 이름</td>
+<td>같은 종류면 바꾸지 않기를 권한다. 사용자 언어에 맞춰 번역하는 것은 된다(3.1.3절). <code>type</code>이 <code>about:blank</code>면 상태 코드의 표준 설명("Not Found" 등)과 같게 쓰기를 권한다(4.2.1절)</td>
+</tr>
+<tr>
+<td><code>status</code></td>
+<td>HTTP 상태 코드</td>
+<td>넣는다면 실제 응답의 상태 코드와 같아야 한다(3.1.2절)</td>
+</tr>
+<tr>
+<td><code>detail</code></td>
+<td>이번에 난 문제의 설명</td>
+<td>디버깅 정보가 아니라, 사용자가 문제를 고치는 데 도움이 되는 내용이어야 한다(3.1.4절)</td>
+</tr>
+<tr>
+<td><code>instance</code></td>
+<td>이번 문제 <strong>발생 건</strong>을 가리키는 URI</td>
+<td>같은 종류의 문제라도 발생할 때마다 구분하는 값이다(3.1.5절)</td>
+</tr>
+<tr>
+<td>확장 필드</td>
+<td>문제 종류마다 더하는 필드</td>
+<td>받는 쪽은 모르는 확장 필드를 무시해야 한다(3.2절). 3절에는 필드별 검증 오류를 담는 <code>errors</code>(각 항목에 <code>detail</code>과 <code>pointer</code>) 예시가 있다</td>
+</tr>
+</tbody>
+</table>
+<p>모든 필드는 선택이다. 이 예제가 다섯 필드를 모두 넣는 것은 이 앱의 규칙이다. RFC 9457은 오류 응답에 스택 트레이스 같은 구현 내부 정보를 드러내지 말라고 경고한다(5절). (근거: 문서)</p>
+</section>
+<section class="card">
+<h3>검증의 세 층</h3>
+<table>
+<thead>
+<tr>
+<th>층</th>
+<th>무엇을 막나</th>
+<th>이 예제의 위치</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 요청 모양(형식) 검증</td>
+<td>타입, 필수 여부, 길이, 범위, 모르는 필드</td>
+<td><code>routes.py</code>의 Pydantic 모델과 주소 값 선언</td>
+</tr>
+<tr>
+<td>② 업무 규칙 검증</td>
+<td>다른 데이터를 봐야 알 수 있는 규칙. 예: 대여 중인 권수보다 적게 줄이기</td>
+<td><code>store.py</code>의 메서드</td>
+</tr>
+<tr>
+<td>③ DB 제약조건</td>
+<td>앞의 두 층을 빠져나간 잘못된 데이터가 저장되는 것</td>
+<td><code>store.py</code>의 표 정의(NOT NULL, CHECK, UNIQUE, FOREIGN KEY)</td>
+</tr>
+</tbody>
+</table>
+</section>
+<h2>비교한 방식</h2>
+<p>두 방식은 주소, 요청 모양, 업무 규칙, 저장소 코드를 함께 쓴다(<code>routes.py</code>, <code>store.py</code>). 다른 것은 <strong>오류 응답 설계</strong>다. 본문 모양만이 아니라 일부 오류의 상태 코드 정책도 다르다(실험 1, 2, 13번). 그래서 이 비교는 "FastAPI 기본 설계"와 "이 예제가 정한 RFC 9457 설계"의 비교다. RFC 9457을 쓴다고 상태 코드가 저절로 400이나 415로 바뀌는 것은 아니다.</p>
+<p>2단계에서 고친 405의 <code>Allow</code> 헤더는 두 방식 모두에 똑같이 넣었다. 실험에서는 각 방식이 별도 프로세스로 돌고, 각자 자기 메모리 DB를 쓴다.</p>
+<section class="card">
+<h3>방식 A: FastAPI 기본 오류 형식</h3>
+<ul>
+<li>파일: <code>lab/s03_validation_errors/default_app.py</code></li>
+<li>검증 오류는 FastAPI 기본값 그대로 둔다. 422와 <code>{"detail": [ {type, loc, msg, input, ...} ]}</code>이다.</li>
+<li>업무 규칙 위반은 FastAPI 문서가 보여 주는 <code>HTTPException</code>과 같은 모양 <code>{"detail": "문장"}</code>으로 보낸다.</li>
+<li>예상하지 못한 예외는 기본값 그대로 둔다.</li>
+<li>A-debug는 A와 같은 앱을 <code>debug=True</code>로만 바꿔 띄운 것이다. 500 실험에서만 따로 비교한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 B: RFC 9457 Problem Details로 통일</h3>
+<ul>
+<li>파일: <code>lab/s03_validation_errors/problem_app.py</code></li>
+<li>앱이 받은 요청의 오류를 <code>application/problem+json</code>으로 보낸다. 상태 코드는 이 앱에서 아래처럼 정했다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>상황</th>
+<th>상태 코드</th>
+<th><code>type</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>본문이 있는데 FastAPI가 JSON으로 해석하지 않음</td>
+<td>415</td>
+<td><code>.../unsupported-media-type</code></td>
+</tr>
+<tr>
+<td>JSON 문법 오류, UTF-8이 아니어서 읽을 수 없음</td>
+<td>400</td>
+<td><code>.../malformed-json</code></td>
+</tr>
+<tr>
+<td>주소의 번호만 틀림(숫자가 아님, 1 미만, SQLite 정수 범위 밖)</td>
+<td>404</td>
+<td><code>about:blank</code></td>
+</tr>
+<tr>
+<td>그 밖의 값 오류</td>
+<td>422</td>
+<td><code>.../validation-error</code>, 필드별 오류를 <code>errors</code>에 담음</td>
+</tr>
+<tr>
+<td>그 번호의 자원이 없음</td>
+<td>404</td>
+<td><code>about:blank</code></td>
+</tr>
+<tr>
+<td>지금 상태와 충돌</td>
+<td>409</td>
+<td>충돌 종류마다 따로 (예: <code>.../duplicate-isbn</code>)</td>
+</tr>
+<tr>
+<td>예상하지 못한 오류</td>
+<td>500</td>
+<td><code>about:blank</code>. 원인은 서버 기록에만 남긴다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>검증 오류를 판단하는 순서는 415 → 400 → 404 → 422다. 한 요청에 문제가 여러 개면 먼저 걸린 하나의 종류로 답한다. 예: <code>PUT /books/abc</code>에 <code>{}</code>를 보내면 주소와 본문이 모두 틀려서 "주소만 틀림"이 아니므로 422가 되고, <code>errors</code>에 둘 다 담긴다.</li>
+<li><code>instance</code>에는 오류가 날 때마다 새로 만든 <code>urn:uuid:...</code> 값을 넣는다. 500일 때는 같은 값을 서버 기록에도 남겨서, 사용자가 이 값을 알려 주면 기록에서 원인을 찾을 수 있게 했다.</li>
+<li><code>type</code>의 앞부분은 <code>https://example.com/problems/</code>이다. <code>example.com</code>은 문서의 예시용으로 예약된 도메인이라 그 주소에 설명 문서가 있다는 보장이 없다. 실제 서비스라면 그 주소에서 문제 설명 문서가 열리게 한다(RFC 9457 3.1.1절).</li>
+</ul>
+<p>검증 오류 응답은 이런 모양이다(실험 6번. <code>instance</code> 값은 실행마다 달라진다).</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;https://example.com/problems/validation-error&quot;,
+  &quot;title&quot;: &quot;요청 값이 올바르지 않습니다&quot;,
+  &quot;status&quot;: 422,
+  &quot;detail&quot;: &quot;요청 값 2개가 규칙에 맞지 않습니다. errors 를 보고 고치세요&quot;,
+  &quot;instance&quot;: &quot;urn:uuid:...&quot;,
+  &quot;errors&quot;: [
+    {&quot;detail&quot;: &quot;1글자 이상이어야 합니다&quot;, &quot;code&quot;: &quot;string_too_short&quot;, &quot;pointer&quot;: &quot;#/title&quot;},
+    {&quot;detail&quot;: &quot;0 이상이어야 합니다&quot;, &quot;code&quot;: &quot;greater_than_equal&quot;, &quot;pointer&quot;: &quot;#/copies&quot;}
+  ]
+}
+</code></pre>
+<p><code>errors</code>의 모양(<code>detail</code>과 <code>pointer</code>)은 RFC 9457 3절의 검증 오류 예시를 따랐다. <code>pointer</code>는 JSON 본문에서 문제가 된 필드의 위치를 JSON 포인터(RFC 6901)로 적은 것이다. 필드 이름의 <code>~</code>는 <code>~0</code>, <code>/</code>는 <code>~1</code>로 바꾸고, 공백 같은 글자는 퍼센트 인코딩한다. 예: 필드 이름 <code>a/b~c %</code> → <code>#/a~1b~0c%20%25</code>. <code>code</code>는 프로그램이 오류 종류를 구분하라고 이 앱이 더한 필드다.</p>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에, 두 방식이 각 요청에 어떤 상태 코드를 보낼지 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>보낸 요청</th>
+<th>A의 예상</th>
+<th>B의 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. JSON 문법 오류</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. 본문 형식이 <code>text/plain</code></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. <code>copies</code>에 "두 권"</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. <code>copies</code>에 "2" (숫자 모양 글자)</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. <code>author</code> 없음</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6. <code>copies</code> -1, 빈 제목</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7. 모르는 필드 <code>copise</code></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>8. 대여 중인데 권수를 0으로</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>9. 대여 중인 책 삭제</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>10. 남은 권수 없는 책 대여</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>11. 이미 있는 ISBN으로 등록</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>12. 없는 책 조회</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>13. <code>/books/abc</code> 조회</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>14. <code>POST /books/1</code></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>15. 회원 이름 60자로 대여</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>16. 서버 코드에서 예외</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>17. <code>Host</code> 헤더 없는 요청</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>18. HTTP 형식이 아닌 글자</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Windows 11, Python 3.14.6, FastAPI 0.162.2, Starlette 1.10.0, Pydantic 2.13.4, uvicorn 0.54.0(<code>--http h11</code>, h11 0.16.0, 작업 프로세스 1개), httpx 0.28.1, SQLite 3.53.2</li>
+<li>방법: 서버 세 개(A, B, A-debug)를 띄우고 같은 요청을 보낸다. A-debug는 500 실험(15, 16번)에서만 쓴다. 서버를 띄운 뒤 OpenAPI 문서의 제목으로 내가 띄운 앱이 맞는지 확인한다. 실험마다 먼저 데이터를 처음 상태로 되돌리고, 준비 요청(예: 먼저 대여하기)이 있으면 보낸 뒤 마지막 요청의 응답만 기록한다. 17–18번은 socket으로 HTTP 원문을 보낸다.</li>
+<li>범위:</li>
+<li>요청은 한 번에 하나씩 보냈다. 여러 요청이 동시에 같은 데이터를 바꾸는 경우는 5단계에서 본다.</li>
+<li>응답에 내부 정보가 있는지는 정해 둔 표지 글자(<code>Traceback</code>, <code>sqlite</code>, <code>INSERT INTO</code>, 예외 이름 등)가 <strong>응답 본문</strong>에 있는지로만 확인했다. 결과 파일에는 본문의 앞 260글자만 남는다.</li>
+<li>이 단계는 걸린 시간을 비교 대상으로 삼지 않아서 재지 않았다.</li>
+<li>18개 실험 밖의 경계 입력(빈 배열 본문, 나눠 보내는 본문, 아주 큰 번호 등)은 자동 시험으로 확인했다. 아래 "교차검토에서 찾은 500" 절에 있다.</li>
+<li>실행한 명령 (<code>lab/s03_validation_errors</code> 폴더에서):</li>
+</ul>
+<pre><code>python experiment.py --out results.txt
+python -m unittest -v
+</code></pre>
+<ul>
+<li>원본 출력: <code>lab/s03_validation_errors/results.txt</code></li>
+<li>시험: 49개 모두 통과(저장소 12개, 방식 A 8개, 방식 B 29개)</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>보낸 요청</th>
+<th>A. 기본 형식</th>
+<th>B. RFC 9457</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. JSON 문법 오류</td>
+<td>422, <code>json_invalid</code></td>
+<td>400, <code>malformed-json</code>, 해석이 멈춘 위치 <code>position: 14</code></td>
+</tr>
+<tr>
+<td>2. 본문 형식이 <code>text/plain</code></td>
+<td>422, <code>model_attributes_type</code>, 보낸 본문을 그대로 되돌려 줌</td>
+<td>415, <code>unsupported-media-type</code></td>
+</tr>
+<tr>
+<td>3. <code>copies</code>에 "두 권"</td>
+<td>422, 영어 문장, 보낸 값 "두 권"을 되돌려 줌</td>
+<td>422, "정수여야 합니다", <code>pointer: #/copies</code></td>
+</tr>
+<tr>
+<td>4. <code>copies</code>에 "2"</td>
+<td>201, 정수 2로 바꿔 저장</td>
+<td>201, 정수 2로 바꿔 저장</td>
+</tr>
+<tr>
+<td>5. <code>author</code> 없음</td>
+<td>422, 보낸 본문 전체를 되돌려 줌</td>
+<td>422, "꼭 보내야 하는 값입니다", <code>pointer: #/author</code></td>
+</tr>
+<tr>
+<td>6. <code>copies</code> -1, 빈 제목</td>
+<td>422, 오류 2개</td>
+<td>422, 오류 2개</td>
+</tr>
+<tr>
+<td>7. 모르는 필드 <code>copise</code></td>
+<td>422, <code>extra_forbidden</code></td>
+<td>422, "이 API가 모르는 필드입니다..."</td>
+</tr>
+<tr>
+<td>8. 대여 중인데 권수를 0으로</td>
+<td>409, <code>{"detail": "책 2번은 1권이 대여 중이라..."}</code></td>
+<td>409, <code>copies-below-rented</code>, <code>rented: 1</code>, <code>requested: 0</code></td>
+</tr>
+<tr>
+<td>9. 대여 중인 책 삭제</td>
+<td>409</td>
+<td>409, <code>book-has-active-rentals</code>, <code>rented: 1</code></td>
+</tr>
+<tr>
+<td>10. 남은 권수 없는 책 대여</td>
+<td>409</td>
+<td>409, <code>no-copies-left</code>, <code>available: 0</code></td>
+</tr>
+<tr>
+<td>11. 이미 있는 ISBN</td>
+<td>409</td>
+<td>409, <code>duplicate-isbn</code>, <code>existing_id: 1</code></td>
+</tr>
+<tr>
+<td>12. 없는 책</td>
+<td>404</td>
+<td>404, <code>about:blank</code>, <code>id: 999</code></td>
+</tr>
+<tr>
+<td>13. <code>/books/abc</code></td>
+<td>422, <code>int_parsing</code></td>
+<td>404, <code>about:blank</code></td>
+</tr>
+<tr>
+<td>14. <code>POST /books/1</code></td>
+<td>405, <code>Allow: DELETE, GET, PATCH, PUT</code></td>
+<td>405, 같은 <code>Allow</code></td>
+</tr>
+<tr>
+<td>15. 회원 이름 60자</td>
+<td>500, 일반 글자</td>
+<td>500, <code>about:blank</code></td>
+</tr>
+<tr>
+<td>16. 서버 코드에서 예외</td>
+<td>500, 일반 글자</td>
+<td>500, <code>about:blank</code></td>
+</tr>
+<tr>
+<td>17. <code>Host</code> 헤더 없는 요청</td>
+<td>400, 일반 글자</td>
+<td>400, 일반 글자 (A와 같음)</td>
+</tr>
+<tr>
+<td>18. HTTP 형식이 아닌 글자</td>
+<td>400, 일반 글자</td>
+<td>400, 일반 글자 (A와 같음)</td>
+</tr>
+</tbody>
+</table>
+<p>A-debug는 15, 16번에 500과 함께 스택 트레이스를 보냈다. 15번 본문에는 SQL 문(<code>INSERT INTO rentals ...</code>), 예외 이름(<code>IntegrityError</code>), 실패한 제약조건(<code>CHECK constraint failed: length(member) BETWEEN 1 AND 50</code>), 서버의 파일 경로가 들어 있었다.</p>
+<h2>결과 해석</h2>
+<p>근거 종류 중 "직접 확인"은 셋으로 나눠 적는다. "실행"은 실험에서 응답을 직접 본 것, "시험"은 자동 시험으로 확인한 것, "소스"는 라이브러리나 이 예제의 소스 코드를 읽어서 확인한 것이다.</p>
+<section class="card">
+<h3>1. JSON 문법 오류: 400이 표준의 뜻에 맞다</h3>
+<p>FastAPI 기본값은 JSON 문법 오류에 422를 보냈다. (근거: 직접 확인(실행)) 그런데 422의 정의는 "문법은 맞지만 내용을 처리할 수 없다"이고, 400의 정의는 문법이 틀린 요청을 예로 든다. 그래서 B는 400을 보내게 했다. (근거: 문서)</p>
+<p>B가 알려 주는 <code>position: 14</code>는 Python <code>json</code> 모듈이 주는 위치로, 맨 앞 글자를 0으로 센다. 보낸 본문 <code>{"title": "x",</code>는 14글자라서, 이 예에서는 입력이 끝난 자리에서 해석이 멈췄다는 뜻이다. (근거: 직접 확인(실행), 문서)</p>
+<p>GitHub 문서도 잘못된 JSON에는 400을, 값 검증 실패에는 422를 보낸다고 설명한다. (근거: 문서. 아래 "실제 API" 절)</p>
+</section>
+<section class="card">
+<h3>2. 본문 형식이 JSON이 아님: 415로 구분할 수 있다</h3>
+<p>FastAPI 기본값은 <code>text/plain</code>으로 보낸 본문을 해석하지 않은 채 검증에 넘겨서 "객체가 아니다"라는 422를 보냈다. 받는 쪽에는 <code>Content-Type</code> 헤더를 고치라는 정보가 없다. (근거: 직접 확인(실행))</p>
+<p>B는 FastAPI와 같은 기준으로 415를 판단한다. FastAPI는 본문이 비어 있지 않고 <code>Content-Type</code>이 <code>application/json</code>이나 <code>application/...+json</code>일 때만 본문을 JSON으로 해석하고, 그 밖에는 원래 바이트를 그대로 검증에 넘긴다. 그래서 B는 검증 오류에 담긴 본문이 바이트이면 415로 답한다. (근거: 직접 확인(소스, 시험)) 이 기준으로 <code>text/plain</code>, <code>Content-Type</code> 없음, <code>text/problem+json</code>, 길이를 알리지 않고 나눠 보내는 본문(chunked)이 모두 415가 되고, <code>application/vnd.books+json</code>은 정상으로 처리되는 것을 시험으로 확인했다.</p>
+<p>처음에는 <code>Content-Length</code> 헤더와 <code>Content-Type</code>의 끝 글자로 판단했다. 그러자 나눠 보내는 본문과 <code>text/problem+json</code>이 415를 건너뛰고 500이 됐다(교차검토에서 재현). 라이브러리가 실제로 쓰는 기준과 내 판단 기준이 다르면 틈이 생긴다는 예다.</p>
+</section>
+<section class="card">
+<h3>3. 값 검증 오류: 두 방식 모두 422지만 읽기 쉬움과 안전함이 다르다</h3>
+<ul>
+<li>두 방식 모두 오류가 여러 개면 한 번에 모두 알려 줬다(6번은 2개). (근거: 직접 확인(실행))</li>
+<li>A는 Pydantic의 영어 문장을 그대로 보낸다. B는 오류 종류(<code>code</code>)마다 한국어 문장으로 바꾸고, 필드 위치를 <code>pointer</code>로 알려 준다. (근거: 직접 확인(실행))</li>
+<li>A는 사용자가 보낸 값(<code>input</code>)을 응답에 되돌려 준다. 5번(필수 필드 누락)에서는 보낸 본문 전체를 되돌려 줬다. 비밀번호나 카드 번호 같은 필드가 있는 API라면 그 값이 응답과, 응답을 기록하는 곳(로그 등)에 다시 남는다. B는 <code>input</code>을 담지 않는다. (근거: 직접 확인(실행). 위험에 대한 설명은 추측)</li>
+</ul>
+</section>
+<section class="card">
+<h3>4. 숫자 모양 글자 "2": 기본값은 받아들인다</h3>
+<p>두 방식 모두 <code>"copies": "2"</code>를 정수 2로 바꿔 저장했다(201). (근거: 직접 확인(실행)) Pydantic의 기본(느슨한) 모드는 숫자로 읽을 수 있는 글자 <code>"2"</code>와 소수 부분이 0인 실수 <code>2.0</code>을 정수 2로 바꾼다. <code>2.5</code>처럼 소수 부분이 있으면 거절한다. 모델에 <code>strict=True</code>를 주면 <code>"2"</code>와 <code>2.0</code>도 <code>int_type</code> 오류로 거절한다. (근거: 직접 확인(실행). <code>2.5</code> 거절과 <code>strict=True</code> 동작은 별도 확인 스크립트로 확인)</p>
+<p>이 앱은 기본값을 그대로 뒀다. 엄격하게 하면 잘못 보낸 타입을 일찍 발견하지만, 숫자를 글자로 보내는 기존 사용자가 있으면 그 사용자가 깨진다. (근거: 추측)</p>
+</section>
+<section class="card">
+<h3>5. 업무 규칙 위반: 409와 고치는 데 필요한 값</h3>
+<p>8–11번은 요청의 모양은 맞지만 지금 데이터의 상태와 충돌한다. RFC 9110은 이때 409를 쓰고, 사용자가 충돌의 원인을 알 수 있는 정보를 담기를 권한다. (근거: 문서)</p>
+<ul>
+<li>A는 문장 하나만 보낸다. 사람은 읽을 수 있지만, 프로그램이 "몇 권이 대여 중인지"를 알려면 문장을 해석해야 한다.</li>
+<li>B는 문장(<code>detail</code>)과 함께 <code>rented: 1</code>, <code>requested: 0</code> 같은 값을 확장 필드로 보낸다. RFC 9457은 받는 쪽이 <code>detail</code>을 해석하지 말고 확장 필드를 쓰라고 권한다(3.1.4절). (근거: 직접 확인(실행), 문서)</li>
+</ul>
+<p>2단계의 빈틈 두 가지는 이 규칙으로 막혔다. 권수를 줄이면 409로 거절되고 권수는 그대로였다(8번). 대여 중인 책을 지우면 409로 거절됐다(9번). (근거: 직접 확인(실행, 시험))</p>
+<p>이 검사는 "먼저 읽고 판단한 뒤 쓴다"는 순서다. 저장소는 한 프로세스 안에서 같은 저장소 객체를 쓰는 DB 작업을 잠금 하나로 하나씩 처리한다. 그래서 이 구조에서는 두 요청이 검사를 동시에 통과하지 않는다. (근거: 직접 확인(소스)) 동시 요청을 실제로 보내 확인하지는 않았고, 서버 프로세스가 여러 개면 잠금이 서로 닿지 않는다. 동시성은 5단계에서 다룬다.</p>
+</section>
+<section class="card">
+<h3>6. 주소의 번호: 숫자가 아니거나 너무 크면</h3>
+<p><code>/books/abc</code>에 A는 422를, B는 404를 보냈다. (근거: 직접 확인(실행)) FastAPI는 주소의 값도 요청 값으로 보고 검증하기 때문에 422가 된다. B가 404를 고른 이유는 "그런 주소의 자원은 없다"가 사용자에게 더 정확한 설명이라고 봤기 때문이다. 이것은 이 앱의 선택이고, 표준이 정한 답은 아니다. (근거: 추측)</p>
+<p>처음 코드는 <code>/books/9223372036854775808</code>에 두 방식 모두 500을 보냈다(교차검토에서 재현). Python 정수는 크기 제한이 없어 검증을 통과했지만, SQLite 정수는 8바이트(최대 2의 63제곱 빼기 1)라서 DB에 넘기는 순간 <code>OverflowError</code>가 났다. 그래서 주소의 번호와 본문의 <code>book_id</code>를 1 이상, 2의 63제곱 빼기 1 이하로 선언했다. 지금은 이 주소에 A는 422, B는 404로 답한다. (근거: 직접 확인(시험))</p>
+</section>
+<section class="card">
+<h3>7. 405: include_router 를 쓰면 2단계 방식이 깨졌다</h3>
+<p>처음에는 A와 B 모두 405의 <code>Allow</code>에 GET만 들어갔다. 2단계에서 고친 방식은 <code>app.router.routes</code>를 한 줄로 훑어 경로를 찾는데, 이번에는 경로를 <code>APIRouter</code>에 모은 뒤 <code>include_router</code>로 넣었다. FastAPI 0.162.2는 이렇게 넣은 경로들을 묶음 객체(<code>_IncludedRouter</code>) 하나로 넣어서, 한 줄로 훑으면 개별 경로가 보이지 않았다. (근거: 직접 확인(실행, 소스))</p>
+<p>묶음 객체 안의 원래 경로(<code>original_router</code>)까지 펼쳐서 훑도록 고친 뒤에는 <code>Allow: DELETE, GET, PATCH, PUT</code>이 나왔다(14번). 이 고침에는 두 가지 한계가 있다. (근거: 직접 확인(실행, 소스))</p>
+<ul>
+<li>FastAPI 내부 속성에 기대고 있어서, FastAPI 버전이 바뀌면 다시 깨질 수 있다. 시험(<code>test_405_lists_all_methods</code>)이 그때 알려 준다.</li>
+<li>경로를 접두어(prefix) 없이 넣은 이 앱에서만 맞는다. 접두어를 붙여 넣으면 원래 경로와 실제 주소가 달라져서 이 방식으로는 찾지 못한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>8. DB만 막는 규칙: 데이터는 지켰지만 사용자는 이유를 모른다</h3>
+<p>회원 이름 길이(50자 이하)는 일부러 DB의 CHECK 제약조건에만 두고 앱의 검증에는 넣지 않았다. 60자 이름으로 대여하자 DB가 저장을 막았다. 데이터는 지켜졌다. 그러나 앱이 DB 오류를 업무 오류로 바꾸지 않아서 두 방식 모두 500을 보냈다(15번). (근거: 직접 확인(실행))</p>
+<p>받는 쪽은 500을 서버 문제로 읽는다. 이름을 줄이면 된다는 것을 알 수 없고, 같은 요청을 다시 보내도 결과는 같다. 그래서 사용자가 지킬 수 있는 규칙은 앱의 검증 층(①이나 ②)에서도 검사해서 4xx로 알려 주고, DB 제약조건은 마지막 안전장치로 두는 편이 낫다. (근거: 추측)</p>
+</section>
+<section class="card">
+<h3>9. 500의 내용: 개발용 설정은 내부를 드러낸다</h3>
+<ul>
+<li>15, 16번에서 A와 B의 500 본문에는 정해 둔 내부 정보 표지 글자가 없었다. A는 <code>Internal Server Error</code> 한 줄, B는 사용자가 할 일과 <code>instance</code> 값을 알려 주는 문장이었다. (근거: 직접 확인(실행))</li>
+<li>A-debug는 스택 트레이스를 보냈다. 15번에는 SQL 문, 표와 제약조건 이름, 서버 파일 경로가 들어 있었다. FastAPI(Starlette)는 <code>debug=True</code>이면 예외 내용을 응답으로 보낸다. 개발할 때는 편하지만 운영 서버에 켜 두면 RFC 9457 5절이 경고하는 정보 노출이 된다. (근거: 직접 확인(실행), 문서)</li>
+<li>B는 원인을 응답 대신 서버 기록에 <code>instance</code> 값과 함께 남긴다(<code>log.exception</code>). 실험은 서버의 기록 출력을 버리고 시험은 기록을 꺼 두므로, 이 부분의 근거는 코드다. (근거: 직접 확인(소스)) 오류 원인을 추적하는 일은 12단계(로그)에서 다룬다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>10. B로도 통일되지 않는 응답</h3>
+<p>B가 같은 모양으로 바꿀 수 있는 것은 "앱이 받아서 오류 처리기까지 간 요청"이다. 아래는 그 밖이다. (근거: 직접 확인(실행, 시험))</p>
+<ul>
+<li>17–18번: uvicorn이 HTTP 글자를 해석하다 실패해서 앱에 넘기기 전에 보낸 400이다. A와 B 모두 <code>text/plain</code>이었다. 앱의 예외 처리기로는 바꿀 수 없다.</li>
+<li>HEAD 요청: <code>HEAD /books/1</code>은 405였고 본문이 비어 있었다. HEAD 응답에는 본문이 없으므로 Content-Type이 <code>application/problem+json</code>이어도 받는 쪽은 RFC 9457 본문을 볼 수 없다.</li>
+<li>UTF-8이 아닌 본문: FastAPI는 JSON 오류가 아니라 일반 400(<code>There was an error parsing the body</code>)으로 처리한다. B는 이 400을 따로 골라 <code>malformed-json</code>으로 바꿨다. 이렇게 라이브러리가 어디서 어떤 예외를 내는지 하나씩 알아야 통일할 수 있다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>11. 교차검토에서 찾은 500: 오류 처리기도 오류를 낸다</h3>
+<p>처음 코드는 18개 실험을 모두 기대대로 통과했지만, 교차검토에서 실험 밖의 입력 네 가지가 500이 되는 것이 재현됐다. 모두 고치고 자동 시험으로 고정했다. (근거: 직접 확인(시험))</p>
+<table>
+<thead>
+<tr>
+<th>입력</th>
+<th>원인</th>
+<th>고친 뒤 B의 응답</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>본문 <code>[]</code> (JSON 배열)</td>
+<td>오류 문장 번역표의 <code>{ ... }</code>가 문자열 치환 자리로 읽혀 <code>KeyError</code></td>
+<td>422, <code>pointer: #</code></td>
+</tr>
+<tr>
+<td><code>text/plain</code> 본문을 나눠 보내기(chunked)</td>
+<td>415 판단이 <code>Content-Length</code> 헤더에 기대고 있었음</td>
+<td>415</td>
+</tr>
+<tr>
+<td><code>Content-Type: text/problem+json</code></td>
+<td>415 판단 기준이 FastAPI와 달랐음</td>
+<td>415</td>
+</tr>
+<tr>
+<td><code>/books/9223372036854775808</code></td>
+<td>SQLite 정수 범위를 넘는 번호</td>
+<td>404</td>
+</tr>
+</tbody>
+</table>
+<p>오류 응답을 만드는 코드가 예외를 내면 사용자는 원래 오류(4xx) 대신 500을 받는다. 정상 입력보다 경계 입력(빈 값, 배열, 아주 큰 수, 드문 헤더)을 시험해야 이런 틈이 보인다. (근거: 추측)</p>
+</section>
+<h2>검증 위치 정리</h2>
+<p>이 예제의 규칙을 어느 층에서 막는지와, 그 층만 있을 때 사용자가 받는 응답을 정리했다. 응답은 B 기준이다.</p>
+<table>
+<thead>
+<tr>
+<th>규칙</th>
+<th>① 요청 모양</th>
+<th>② 업무 규칙</th>
+<th>③ DB 제약조건</th>
+<th>사용자가 받는 응답</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>제목 1–200글자</td>
+<td>검사</td>
+<td></td>
+<td>CHECK</td>
+<td>422</td>
+</tr>
+<tr>
+<td>권수는 0–100인 정수</td>
+<td>검사</td>
+<td></td>
+<td>CHECK(0 이상만. 정수인지는 보장하지 않음)</td>
+<td>422</td>
+</tr>
+<tr>
+<td>ISBN 13자리 숫자</td>
+<td>검사</td>
+<td></td>
+<td></td>
+<td>422</td>
+</tr>
+<tr>
+<td>책·대여 번호는 1 이상, SQLite 정수 범위 안</td>
+<td>검사</td>
+<td></td>
+<td></td>
+<td>404(주소), 422(본문)</td>
+</tr>
+<tr>
+<td>ISBN 중복 금지</td>
+<td></td>
+<td>검사</td>
+<td>UNIQUE</td>
+<td>409</td>
+</tr>
+<tr>
+<td>대여 중인 권수보다 적게 줄이기 금지</td>
+<td></td>
+<td>검사</td>
+<td></td>
+<td>409</td>
+</tr>
+<tr>
+<td>대여 중인 책 삭제 금지</td>
+<td></td>
+<td>검사</td>
+<td>FOREIGN KEY(이력 포함)</td>
+<td>409</td>
+</tr>
+<tr>
+<td>회원 이름 50글자 이하</td>
+<td>(일부러 뺌)</td>
+<td></td>
+<td>CHECK</td>
+<td>500</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>①은 다른 데이터를 보지 않고 요청만 보고 판단할 수 있는 규칙을 맡는다.</li>
+<li>②는 다른 데이터를 봐야 판단할 수 있는 규칙을 맡는다.</li>
+<li>③은 앞의 두 층에 실수가 있어도 잘못된 데이터가 저장되지 않게 막는다. 시험(<code>test_store.py</code>)에서 앱의 검증을 거치지 않고 DB에 바로 넣어 CHECK, NOT NULL, UNIQUE, FOREIGN KEY가 각각 막는 것을 확인했다. 반대로 <code>copies</code>에 <code>2.5</code>를 바로 넣으면 SQLite는 그대로 저장했다. SQLite는 열 타입이 <code>INTEGER</code>여도 실수를 저장할 수 있어서, 이 표의 CHECK는 정수까지 보장하지 않는다. (근거: 직접 확인(시험))</li>
+</ul>
+<p>ISBN 중복은 ②와 ③ 두 곳에서 막는다. ②만 있으면 동시에 들어온 두 요청이 모두 "중복 아님"으로 판단할 수 있고, ③만 있으면 15번처럼 500이 된다. 두 요청이 동시에 오는 경우는 5단계에서 실험한다. (근거: 추측)</p>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. FastAPI 기본 형식</td>
+<td>① 코드를 쓰지 않아도 된다<br>② 검증 오류를 필드별로 한 번에 알려 준다<br>③ OpenAPI 문서의 422 설명이 실제 응답과 맞는다</td>
+<td>① 오류마다 모양이 다르다. 검증 오류의 <code>detail</code>은 목록, 업무 오류는 문자열, 500은 일반 글자다<br>② 실험한 JSON 문법 오류와 본문 형식 오류도 422라서 원인을 구분하기 어렵다<br>③ 보낸 값을 응답에 되돌려 준다</td>
+<td>내부 도구, 빠른 시제품</td>
+<td>직접 확인(실행)</td>
+</tr>
+<tr>
+<td>B. RFC 9457로 통일</td>
+<td>① 실험한 오류 중 앱이 받은 요청의 오류가 같은 모양이다<br>② 400, 415, 422, 409로 원인을 구분한다<br>③ 고치는 데 필요한 값을 확장 필드로 준다<br>④ 표준 형식이라 문서와 도구를 함께 쓸 수 있다</td>
+<td>① 앱 파일이 37줄(A)에서 183줄로 늘었다. 빈 줄과 주석을 빼면 26줄에서 132줄이다<br>② 오류 문장 번역표와 판단 순서를 관리해야 하고, 처리기 자체의 버그가 500이 된다(11번)<br>③ uvicorn이 먼저 보내는 400, HEAD 응답은 통일되지 않는다<br>④ OpenAPI 문서에는 422가 여전히 FastAPI 기본 모양(<code>HTTPValidationError</code>, <code>application/json</code>)으로 나온다. 문서로 클라이언트 코드를 만드는 사람에게는 실제 응답과 다르게 보인다</td>
+<td>외부 개발자가 쓰는 API</td>
+<td>직접 확인(실행, 시험), 문서</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 API는 어떻게 했나</h2>
+<p>공개 API와 문서를 인증 정보 없이 읽어서 확인했다(2026-12-01). 실행한 명령은 아래와 같다. Windows PowerShell에서는 <code>curl</code>이 다른 명령의 별칭이라 <code>curl.exe</code>로 실행한다.</p>
+<pre><code>curl.exe -s -i &quot;https://api.github.com/search/repositories&quot;
+curl.exe -s -i &quot;https://api.github.com/search/repositories?q=fastapi&amp;per_page=abc&quot;
+curl.exe -s &quot;https://docs.github.com/api/article/body?pathname=/en/rest/using-the-rest-api/troubleshooting-the-rest-api&quot;
+curl.exe -s -L &quot;https://docs.stripe.com/api/errors.md&quot;
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>서비스</th>
+<th>확인한 것</th>
+<th>내 결론과 같은가, 다르다면 왜인가</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub</td>
+<td>① 필수 값 <code>q</code> 없이 검색: 422, <code>{"message": "Validation Failed", "errors": [{"resource": "Search", "field": "q", "code": "missing"}], "documentation_url": "...", "status": "422"}</code><br>② 문서: 잘못된 JSON은 400, 값 검증 실패는 422, <code>errors[].code</code>는 <code>missing_field</code>, <code>invalid</code>, <code>already_exists</code> 등<br>③ <code>per_page=abc</code>: 200</td>
+<td>① 필드별 오류 목록과 종류 코드를 주는 점은 B와 같다. Content-Type은 <code>application/json</code>이라 RFC 9457 형식은 아니다. 본문의 <code>status</code>는 숫자가 아니라 글자 <code>"422"</code>였다<br>② JSON 문법 오류에 400을 쓰는 점은 B와 같다. 중복(<code>already_exists</code>)은 409가 아니라 422 안의 코드로 알린다<br>③ 오류로 거절하지 않았다. 값을 무시했는지 기본값으로 바꿨는지는 정상 값을 보낸 응답과 비교하지 않아서 모른다. 추측: 목록 조회의 선택 값은 너그럽게 받는 쪽을 골랐을 수 있다</td>
+</tr>
+<tr>
+<td>Stripe</td>
+<td>문서: 필수 값 누락 같은 잘못된 요청은 400, 값은 맞지만 요청이 실패하면 402, 같은 중복 방지 키를 다른 요청에 다시 쓰는 등 충돌은 409. 오류 본문은 <code>error</code> 객체에 <code>type</code>을 담고, <code>code</code>, <code>message</code>, <code>param</code>(문제 된 값의 이름), <code>doc_url</code>은 해당할 때만 담는다(값이 없을 수 있음)</td>
+<td>문제 된 값의 이름(<code>param</code>)은 B의 <code>pointer</code>와 역할이 같다. <code>doc_url</code>은 실제 설명 문서로 안내한다. B의 <code>type</code> URI는 예시 주소라서 아직 그렇게 하지 못한다. 문서의 상태 코드 요약표에는 422가 없다. 다만 요약표만으로 Stripe가 422를 전혀 쓰지 않는다고 결론 낼 수는 없다. 추측: 422가 오래전부터(RFC 4918, WebDAV 표준) 있었지만 일반 HTTP 표준(RFC 9110)에 들어온 것은 2022년이라, 그전에 정한 형식을 유지하는 것일 수 있다</td>
+</tr>
+</tbody>
+</table>
+<p>두 서비스 모두 RFC 9457 형식은 쓰지 않았지만, 공통으로 ① 프로그램이 읽을 오류 종류 코드 ② 사람이 읽을 문장 ③ 설명 문서 주소를 준다. B는 ①과 ②를 <code>code</code>(또는 <code>type</code>)와 <code>detail</code>로 준다. ③은 <code>type</code> URI가 그 역할을 할 수 있지만, 이 예제에서는 예시 주소라 실제 문서가 없다.</p>
+<h2>실제 사례</h2>
+<ul>
+<li>이 단계에서는 찾지 않았다. 오류 응답에 내부 정보가 노출된 사례는 13단계(API 보안)에서 함께 찾는다.</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>1부의 확인 목록 중 이 단계와 직접 관련된 항목은 첫 항목(요구사항을 받아 API를 설계하기)의 채점 기준 ③ "오류 응답 형식이 통일됐는가"다. 아래를 문서를 보지 않고 설명할 수 있는지 스스로 확인해 본다.</p>
+<ul>
+<li>JSON 문법 오류, 본문 형식 오류, 값 오류, 상태 충돌에 각각 어떤 상태 코드를 쓰고 왜 그런지</li>
+<li>오류 응답에 꼭 들어가야 할 것(프로그램이 읽을 종류, 사람이 읽을 설명, 고치는 데 필요한 값)과 들어가면 안 되는 것(내부 정보, 보낸 비밀 값)</li>
+<li>어떤 규칙을 요청 모양 검증, 업무 규칙 검증, DB 제약조건 중 어디에 두는지</li>
+<li>오류 형식을 앱에서 통일해도 통일되지 않는 응답이 무엇인지</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>동시에 들어온 두 요청이 업무 규칙 검사를 모두 통과하는 경우. 5단계(PostgreSQL, 트랜잭션)에서 실험한다.</li>
+<li>DB 제약조건 오류(<code>IntegrityError</code>)를 종류별로 업무 오류로 바꾸는 방법. 제약조건 이름을 보고 바꾸는 방법이 있다고 알고 있지만 해 보지 않았다.</li>
+<li>B의 실제 오류 응답을 OpenAPI 문서에도 선언하는 방법. FastAPI의 경로별 <code>responses</code> 설정으로 할 수 있다고 알고 있지만 해 보지 않았다. 8단계(문서화)에서 다룬다.</li>
+<li>오류 문장을 사용자의 언어(<code>Accept-Language</code>)에 맞춰 바꾸는 방법. RFC 9457은 <code>title</code>을 번역해도 된다고 하지만(3.1.3절) 구현하지 않았다.</li>
+<li>매우 큰 본문(413 Content Too Large)에 두 방식이 어떻게 답하는지 확인하지 않았다.</li>
+<li>uvicorn이 먼저 보내는 400의 모양을 바꾸는 방법. 앞에 다른 서버(프록시)를 두는 방법이 있다고 알고 있지만 15단계(배포)에서 확인한다.</li>
+<li>대여 이력이 있는 책을 지울 때, 이 예제는 반납이 끝난 대여 기록을 함께 지운다. 이력을 남기면서 책을 지우는 방법(지운 표시만 하기 등)은 다루지 않았다.</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>그렇게 만들 수 있지만 FastAPI 기본값으로는 부족하다. 이번에 확인한 FastAPI 기본값은 JSON 문법 오류, 본문 형식 오류, 값 오류를 모두 422로 보냈고, 오류마다 본문 모양이 달랐다(검증 오류는 목록, 업무 오류는 문장, 500은 일반 글자). 상태 코드로 원인 종류를 나누고(400 문법, 415 형식, 422 값, 409 지금 상태와 충돌), 앱이 받은 요청의 오류를 한 모양(RFC 9457)으로 보내면서 고칠 위치(<code>pointer</code>)와 고치는 데 필요한 값을 담아야 쓰는 사람이 무엇을 고칠지 안다. 사용자가 지킬 수 있는 규칙을 DB 제약조건에만 두면 데이터는 지켜져도 사용자는 500만 받는다. 또 uvicorn이 앱보다 먼저 보내는 400처럼 앱이 바꿀 수 없는 응답이 남는다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9110">RFC 9110 HTTP Semantics</a>: 400은 15.5.1절, 409는 15.5.10절, 415는 15.5.16절, 422는 15.5.21절</li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9457">RFC 9457 Problem Details for HTTP APIs</a>: 필드 정의는 3.1절, 확장 필드는 3.2절, 검증 오류 예시는 3절, <code>about:blank</code>는 4.2.1절, 보안 주의는 5절</li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6901">RFC 6901 JSON Pointer</a>: <code>~0</code>, <code>~1</code> 바꿔 쓰기는 3절, URI 조각으로 쓰기는 6절</li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc4918">RFC 4918 WebDAV</a>: 422가 처음 정의된 곳(11.2절)</li>
+<li><a href="https://fastapi.tiangolo.com/tutorial/handling-errors/">FastAPI 문서: Handling Errors</a></li>
+<li><a href="https://docs.pydantic.dev/latest/concepts/strict_mode/">Pydantic 문서: Strict Mode</a>, <a href="https://docs.pydantic.dev/latest/concepts/conversion_table/">Conversion Table</a></li>
+<li><a href="https://www.sqlite.org/datatype3.html">SQLite 문서: Datatypes</a>: 열 타입 친화성</li>
+<li><a href="https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api">GitHub REST API 문제 해결 문서</a></li>
+<li><a href="https://docs.stripe.com/api/errors">Stripe API Errors 문서</a></li>
+</ul>
+</main>
+</body>
+</html>

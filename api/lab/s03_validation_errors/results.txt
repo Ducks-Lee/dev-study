@@ -1,0 +1,218 @@
+==============================================================================
+[1. JSON 문법 오류]
+측정 요청: POST /books {"title": "x",
+--- A. 기본 형식
+    상태 코드: 422 | Content-Type: application/json
+    본문: {"detail":[{"type":"json_invalid","loc":["body",14],"msg":"JSON decode error","input":{},"ctx":{"error":"Expecting property name enclosed in double quotes"}}]}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 400 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/malformed-json","title":"JSON 문법 오류입니다","status":400,"detail":"요청 본문이 올바른 JSON이 아닙니다. 14번 위치(맨 앞 글자를 0으로 셈)에서 해석이 멈췄습니다","instance":"urn:uuid:60ea75fa-39b7-4971-a2db-4bb79b21fbec","position":14}
+    내부 정보 노출: 없음
+==============================================================================
+[2. 본문 형식이 JSON이 아님(text/plain)]
+측정 요청: POST /books {"title": "x"}
+--- A. 기본 형식
+    상태 코드: 422 | Content-Type: application/json
+    본문: {"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":"{\"title\": \"x\"}"}]}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 415 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/unsupported-media-type","title":"지원하지 않는 본문 형식입니다","status":415,"detail":"요청 본문은 JSON이어야 합니다. Content-Type: application/json 헤더를 붙여 보내세요","instance":"urn:uuid:cc5c2887-0ea7-44c5-aa53-d4d6407114f7"}
+    내부 정보 노출: 없음
+==============================================================================
+[3. 타입 오류(copies에 글자)]
+측정 요청: POST /books {'title': '리팩터링', 'author': '마틴 파울러', 'isbn': '9791162242742', 'copies': '두 권'}
+--- A. 기본 형식
+    상태 코드: 422 | Content-Type: application/json
+    본문: {"detail":[{"type":"int_parsing","loc":["body","copies"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"두 권"}]}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 422 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/validation-error","title":"요청 값이 올바르지 않습니다","status":422,"detail":"요청 값 1개가 규칙에 맞지 않습니다. errors 를 보고 고치세요","instance":"urn:uuid:3cd407f9-50cb-4237-aa14-09a4ac9d5edb","errors":[{"detail":"정수여야 합니다","code":"int_parsing","poi ... (본문 전체 279글자)
+    내부 정보 노출: 없음
+==============================================================================
+[4. 숫자 모양 글자(copies에 "2")]
+측정 요청: POST /books {'title': '리팩터링', 'author': '마틴 파울러', 'isbn': '9791162242742', 'copies': '2'}
+--- A. 기본 형식
+    상태 코드: 201 | Content-Type: application/json
+    본문: {"id":4,"title":"리팩터링","author":"마틴 파울러","isbn":"9791162242742","copies":2}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 201 | Content-Type: application/json
+    본문: {"id":4,"title":"리팩터링","author":"마틴 파울러","isbn":"9791162242742","copies":2}
+    내부 정보 노출: 없음
+==============================================================================
+[5. 필수 필드 누락(author 없음)]
+측정 요청: POST /books {'title': '리팩터링', 'isbn': '9791162242742', 'copies': 1}
+--- A. 기본 형식
+    상태 코드: 422 | Content-Type: application/json
+    본문: {"detail":[{"type":"missing","loc":["body","author"],"msg":"Field required","input":{"title":"리팩터링","isbn":"9791162242742","copies":1}}]}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 422 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/validation-error","title":"요청 값이 올바르지 않습니다","status":422,"detail":"요청 값 1개가 규칙에 맞지 않습니다. errors 를 보고 고치세요","instance":"urn:uuid:cce52ddb-f774-4852-a4d5-1ec2eabcb7b2","errors":[{"detail":"꼭 보내야 하는 값입니다","code":"missing","po ... (본문 전체 280글자)
+    내부 정보 노출: 없음
+==============================================================================
+[6. 범위 밖 값(copies -1, 빈 제목)]
+측정 요청: POST /books {'title': '', 'author': '마틴 파울러', 'isbn': '9791162242742', 'copies': -1}
+--- A. 기본 형식
+    상태 코드: 422 | Content-Type: application/json
+    본문: {"detail":[{"type":"string_too_short","loc":["body","title"],"msg":"String should have at least 1 character","input":"","ctx":{"min_length":1}},{"type":"greater_than_equal","loc":["body","copies"],"msg":"Input should be greater than or equal to 0","input":-1," ... (본문 전체 276글자)
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 422 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/validation-error","title":"요청 값이 올바르지 않습니다","status":422,"detail":"요청 값 2개가 규칙에 맞지 않습니다. errors 를 보고 고치세요","instance":"urn:uuid:72509156-9b87-4f92-99aa-1d7810f1d0bc","errors":[{"detail":"1글자 이상이어야 합니다","code":"string_too_s ... (본문 전체 362글자)
+    내부 정보 노출: 없음
+==============================================================================
+[7. 모르는 필드(copise)]
+측정 요청: POST /books {'title': '리팩터링', 'author': '마틴 파울러', 'isbn': '9791162242742', 'copies': 1, 'copise': 3}
+--- A. 기본 형식
+    상태 코드: 422 | Content-Type: application/json
+    본문: {"detail":[{"type":"extra_forbidden","loc":["body","copise"],"msg":"Extra inputs are not permitted","input":3}]}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 422 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/validation-error","title":"요청 값이 올바르지 않습니다","status":422,"detail":"요청 값 1개가 규칙에 맞지 않습니다. errors 를 보고 고치세요","instance":"urn:uuid:a9b9c636-5c97-4f28-9c36-32fd2c940aca","errors":[{"detail":"이 API가 모르는 필드입니다. 필드 이름의 철자를 확인하세요" ... (본문 전체 309글자)
+    내부 정보 노출: 없음
+==============================================================================
+[8. 업무 규칙 위반(대여 중인데 권수를 0으로)]
+준비 요청: POST /rentals {'book_id': 2, 'member': 'kim'}
+측정 요청: PATCH /books/2 {'copies': 0}
+--- A. 기본 형식
+    상태 코드: 409 | Content-Type: application/json
+    본문: {"detail":"책 2번은 1권이 대여 중이라 권수를 0권으로 줄일 수 없습니다"}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 409 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/copies-below-rented","title":"대여 중인 권수보다 적게 줄일 수 없습니다","status":409,"detail":"책 2번은 1권이 대여 중이라 권수를 0권으로 줄일 수 없습니다","instance":"urn:uuid:375520d5-6fc6-45e2-9730-4ec9f8e3253e","rented":1,"requested":0}
+    내부 정보 노출: 없음
+==============================================================================
+[9. 업무 규칙 위반(대여 중인 책 삭제)]
+준비 요청: POST /rentals {'book_id': 2, 'member': 'kim'}
+측정 요청: DELETE /books/2 
+--- A. 기본 형식
+    상태 코드: 409 | Content-Type: application/json
+    본문: {"detail":"책 2번은 반납되지 않은 대여가 1건 있어서 지울 수 없습니다"}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 409 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/book-has-active-rentals","title":"대여 중인 책은 지울 수 없습니다","status":409,"detail":"책 2번은 반납되지 않은 대여가 1건 있어서 지울 수 없습니다","instance":"urn:uuid:92fe463a-53db-4d40-8c5d-697bc28be0aa","rented":1}
+    내부 정보 노출: 없음
+==============================================================================
+[10. 업무 규칙 위반(남은 권수 없음)]
+준비 요청: POST /rentals {'book_id': 2, 'member': 'kim'}
+측정 요청: POST /rentals {'book_id': 2, 'member': 'lee'}
+--- A. 기본 형식
+    상태 코드: 409 | Content-Type: application/json
+    본문: {"detail":"책 2번은 빌릴 수 있는 권수가 남지 않았습니다"}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 409 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/no-copies-left","title":"빌릴 수 있는 권수가 남지 않았습니다","status":409,"detail":"책 2번은 빌릴 수 있는 권수가 남지 않았습니다","instance":"urn:uuid:7e1d860d-c09a-4d9d-9367-572dbe027bfc","copies":1,"available":0}
+    내부 정보 노출: 없음
+==============================================================================
+[11. 중복(이미 있는 ISBN)]
+측정 요청: POST /books {'title': '리팩터링', 'author': '마틴 파울러', 'isbn': '9791158391140', 'copies': 1}
+--- A. 기본 형식
+    상태 코드: 409 | Content-Type: application/json
+    본문: {"detail":"ISBN 9791158391140은 이미 책 1번이 쓰고 있습니다"}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 409 | Content-Type: application/problem+json
+    본문: {"type":"https://example.com/problems/duplicate-isbn","title":"이미 등록된 ISBN입니다","status":409,"detail":"ISBN 9791158391140은 이미 책 1번이 쓰고 있습니다","instance":"urn:uuid:f5f31665-8594-44ac-b223-f3ceb5697c79","isbn":"9791158391140","existing_id":1}
+    내부 정보 노출: 없음
+==============================================================================
+[12. 없는 자원(책 999번)]
+측정 요청: GET /books/999 
+--- A. 기본 형식
+    상태 코드: 404 | Content-Type: application/json
+    본문: {"detail":"책 999번이 없습니다"}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 404 | Content-Type: application/problem+json
+    본문: {"type":"about:blank","title":"Not Found","status":404,"detail":"책 999번이 없습니다","instance":"urn:uuid:edf89484-cc6b-4b99-8064-1a32f82cff0a","resource":"book","id":999}
+    내부 정보 노출: 없음
+==============================================================================
+[13. 주소의 번호가 숫자가 아님(/books/abc)]
+측정 요청: GET /books/abc 
+--- A. 기본 형식
+    상태 코드: 422 | Content-Type: application/json
+    본문: {"detail":[{"type":"int_parsing","loc":["path","book_id"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"abc"}]}
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 404 | Content-Type: application/problem+json
+    본문: {"type":"about:blank","title":"Not Found","status":404,"detail":"주소의 book_id 값에 해당하는 자원이 없습니다. 1 이상의 정수 번호를 써야 합니다","instance":"urn:uuid:16d40cde-54fd-48d1-b3a4-70dbd942c033"}
+    내부 정보 노출: 없음
+==============================================================================
+[14. 허용하지 않는 메서드(POST /books/1)]
+측정 요청: POST /books/1 
+--- A. 기본 형식
+    상태 코드: 405 | Content-Type: application/json
+    본문: {"detail":"Method Not Allowed"}
+    내부 정보 노출: 없음
+    Allow: DELETE, GET, PATCH, PUT
+--- B. RFC 9457
+    상태 코드: 405 | Content-Type: application/problem+json
+    본문: {"type":"about:blank","title":"Method Not Allowed","status":405,"detail":"POST 메서드는 이 주소에서 쓸 수 없습니다. Allow 헤더의 메서드를 쓰세요","instance":"urn:uuid:bdc58c6d-0a20-43f6-a6cc-0c702b11ca05"}
+    내부 정보 노출: 없음
+    Allow: DELETE, GET, PATCH, PUT
+==============================================================================
+[15. DB 제약조건만 막는 규칙(회원 이름 60자)]
+측정 요청: POST /rentals {'book_id': 1, 'member': 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'}
+--- A. 기본 형식
+    상태 코드: 500 | Content-Type: text/plain; charset=utf-8
+    본문: Internal Server Error
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 500 | Content-Type: application/problem+json
+    본문: {"type":"about:blank","title":"Internal Server Error","status":500,"detail":"서버에서 예상하지 못한 오류가 났습니다. 잠시 뒤 다시 시도하고, 계속되면 instance 값을 관리자에게 알려 주세요","instance":"urn:uuid:5cfaea22-da03-4bfd-b2c2-43dc31493321"}
+    내부 정보 노출: 없음
+--- A-debug
+    상태 코드: 500 | Content-Type: text/plain; charset=utf-8
+    본문: Traceback (most recent call last):
+  File "~\miniconda3\Lib\site-packages\starlette\middleware\errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "~\miniconda3\Lib\site-packages\fastapi\telemetry\_asgi.py", line 151, in __call__ ... (본문 전체 4162글자)
+    내부 정보 노출: 있음 - Traceback, sqlite, IntegrityError, CHECK constraint, INSERT INTO, File "
+==============================================================================
+[16. 서버 코드에서 예외(/boom)]
+측정 요청: GET /boom 
+--- A. 기본 형식
+    상태 코드: 500 | Content-Type: text/plain; charset=utf-8
+    본문: Internal Server Error
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: 500 | Content-Type: application/problem+json
+    본문: {"type":"about:blank","title":"Internal Server Error","status":500,"detail":"서버에서 예상하지 못한 오류가 났습니다. 잠시 뒤 다시 시도하고, 계속되면 instance 값을 관리자에게 알려 주세요","instance":"urn:uuid:52448192-88e1-4eda-aa0f-bce0a18749a0"}
+    내부 정보 노출: 없음
+--- A-debug
+    상태 코드: 500 | Content-Type: text/plain; charset=utf-8
+    본문: Traceback (most recent call last):
+  File "~\miniconda3\Lib\site-packages\starlette\middleware\errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "~\miniconda3\Lib\site-packages\fastapi\telemetry\_asgi.py", line 151, in __call__ ... (본문 전체 3910글자)
+    내부 정보 노출: 있음 - Traceback, RuntimeError, File ", 실험용 예외
+==============================================================================
+[17. Host 헤더 없는 HTTP/1.1 요청(uvicorn이 앱보다 먼저 답함)]
+측정 요청(원문): 'GET /books HTTP/1.1\r\nConnection: close\r\n\r\n'
+--- A. 기본 형식
+    상태 코드: HTTP/1.1 400 Bad Request | Content-Type: text/plain; charset=utf-8
+    본문: Invalid HTTP request received.
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: HTTP/1.1 400 Bad Request | Content-Type: text/plain; charset=utf-8
+    본문: Invalid HTTP request received.
+    내부 정보 노출: 없음
+==============================================================================
+[18. HTTP 형식이 아닌 글자(uvicorn이 앱보다 먼저 답함)]
+측정 요청(원문): 'HELLO\r\n\r\n'
+--- A. 기본 형식
+    상태 코드: HTTP/1.1 400 Bad Request | Content-Type: text/plain; charset=utf-8
+    본문: Invalid HTTP request received.
+    내부 정보 노출: 없음
+--- B. RFC 9457
+    상태 코드: HTTP/1.1 400 Bad Request | Content-Type: text/plain; charset=utf-8
+    본문: Invalid HTTP request received.
+    내부 정보 노출: 없음
+==============================================================================
