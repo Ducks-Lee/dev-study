@@ -79,6 +79,58 @@ services:
       - olapdata:/olapdata          # CSV, Parquet, DuckDB 파일 (git에 들어가지 않음)
       - ./py:/lab/py:ro
 
+  # 8단계: 스트리밍 복제 실험용 서버 3대(주 서버 1, 대기 서버 2). 평소에는 뜨지 않는다.
+  # 기존 postgres 서비스와는 데이터가 따로다. 실험 스크립트(08_replication.py)가 만들고 지운다.
+  # 시작: docker compose --profile repl up -d pg-primary pg-standby1 pg-standby2
+  # 종료와 초기화: python py/08_replication.py teardown
+  pg-primary:
+    image: postgres:17.12
+    profiles: ["repl"]
+    cap_add: ["NET_ADMIN"]   # 실험 5에서 tc 로 대기 서버 쪽 네트워크 지연을 넣으려고
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=10",
+              "-c", "max_replication_slots=10", "-c", "hot_standby=on",
+              "-c", "wal_log_hints=on",
+              "-c", "cluster_name=primary"]
+    ports:
+      - "5440:5432"
+    volumes:
+      - replprimary:/var/lib/postgresql/data
+      - ./repl/primary-init.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
+
+  pg-standby1:
+    image: postgres:17.12
+    profiles: ["repl"]
+    entrypoint: ["bash", "/lab/repl/standby-entrypoint.sh"]
+    cap_add: ["NET_ADMIN"]   # 실험 3에서 tc 로 네트워크 지연을 넣으려고
+    environment:
+      PRIMARY_HOST: pg-primary
+      SLOT: standby1
+      NAME: standby1
+    ports:
+      - "5441:5432"
+    volumes:
+      - replstandby1:/var/lib/postgresql/data
+      - ./repl:/lab/repl:ro
+
+  pg-standby2:
+    image: postgres:17.12
+    profiles: ["repl"]
+    entrypoint: ["bash", "/lab/repl/standby-entrypoint.sh"]
+    cap_add: ["NET_ADMIN"]   # 실험 3에서 tc 로 네트워크 지연을 넣으려고
+    environment:
+      PRIMARY_HOST: pg-primary
+      SLOT: standby2
+      NAME: standby2
+    ports:
+      - "5442:5432"
+    volumes:
+      - replstandby2:/var/lib/postgresql/data
+      - ./repl:/lab/repl:ro
+
 volumes:
   pgdata:
   pgarchive:
@@ -87,3 +139,6 @@ volumes:
   mongodata:
   neo4jdata:
   olapdata:
+  replprimary:
+  replstandby1:
+  replstandby2:

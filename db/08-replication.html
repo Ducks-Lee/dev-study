@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>8. 복제와 고가용성 — DB 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">DB 학습</a></nav>
+<h1>8. 복제와 고가용성</h1>
+<p>주 서버의 변경을 다른 서버로 계속 옮겨 두는 복제를 학습한다. 복제본에서 읽을 때 옛 값이 보이는 문제와, 주 서버가 죽었을 때 다른 서버로 넘기는 장애 조치(페일오버)가 여기서 나온다.</p>
+<blockquote>
+<p>실험 환경: PostgreSQL 17.12 서버 세 대(주 서버 1대, 대기 서버 2대)를 같은 Docker 가상 머신 안에서 돌렸다. <code>docker info</code> 기준으로 CPU 16개, 메모리 15.4 GiB가 보인다. 세 서버는 같은 가상 머신의 CPU와 디스크를 나눠 쓰고, 같은 Docker 네트워크로 연결된다. 서버 사이 왕복 시간은 따로 재지 않았다.</p>
+<p>실험 스크립트: <code>lab/py/08_replication.py</code>, 대기 서버 시작 스크립트: <code>lab/repl/standby-entrypoint.sh</code></p>
+<p>시간은 모두 컨테이너 밖의 Python 프로그램이 잰 값이다. 서버 안에서만 걸린 시간이 아니라, 요청을 보내고 응답을 받기까지의 시간이다.</p>
+<p>주의: 스크립트는 실험마다 복제 서버 세 대의 데이터를 지우고 새로 만든다. 기존 <code>postgres</code> 서비스(포트 5432)는 건드리지 않는다.</p>
+</blockquote>
+<h2>이 주제가 답하는 질문</h2>
+<ul>
+<li>Q8. 내가 방금 쓴 값을 내가 바로 다시 읽으면, 반드시 새 값이 보여야 하는가?</li>
+<li>Q9. 다른 사용자도 새 값을 즉시 봐야 하는가?</li>
+<li>Q10. 복제본이 몇 초 전의 값을 돌려줘도 괜찮은가?</li>
+<li>Q18. 서비스가 얼마 동안 멈춰도 되는가? (5단계 답에 장애 조치 부분을 더한다)</li>
+</ul>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>비동기 복제본은 쓴 직후 거의 항상 옛 값을 돌려줬다(500번 중 493–499번). 동기 <code>on</code>으로도 드물게 옛 값이 보였다(1,500번 중 2번). 쓴 위치(LSN)까지 기다리거나 <code>remote_apply</code>를 쓰자 0번이었다(직접 측정).</p>
+<p>장애 조치에서 비동기는 대기 서버와 끊긴 동안의 커밋을 잃었다(2초 끊김에 1,865–2,012건). 동기 <code>on</code>은 응답받은 커밋을 잃지 않는 대신, 끊긴 동안 커밋이 멈췄다(직접 측정).</p>
+<p>승격 명령은 같은 컴퓨터, 쓰기 부하 없음 조건에서 0.3초 안에 끝났다(직접 측정). 실제 멈춤 시간은 주 서버의 죽음을 판단하는 시간과 애플리케이션이 옮기는 시간이 더 크게 좌우할 것으로 본다(추측, 재지 않음).</p>
+</blockquote>
+<h2>구조 설명</h2>
+<section class="card">
+<h3>1. 스트리밍 복제: 주 서버의 WAL을 대기 서버가 그대로 재생한다</h3>
+<p>5단계에서 본 WAL(선기록 로그)은 "무엇을 어떻게 바꿨는지"를 순서대로 적은 기록이다. 스트리밍 복제는 이 기록을 다른 서버로 계속 보내서, 그 서버가 같은 변경을 똑같이 재생하게 하는 방식이다.</p>
+<ul>
+<li><strong>주 서버(primary)</strong>: 쓰기를 받는 서버. WAL을 만들고 대기 서버에 보낸다(<code>walsender</code> 프로세스).</li>
+<li><strong>대기 서버(standby)</strong>: WAL을 받아(<code>walreceiver</code>) 디스크에 쓰고, 재생해서 데이터에 반영한다. 재생하는 동안에도 읽기 질의는 받을 수 있다(<code>hot_standby</code>). 쓰기는 받지 않는다.</li>
+<li>대기 서버를 처음 만들 때는 주 서버의 기본 백업(<code>pg_basebackup</code>)을 받고, 그 뒤부터 WAL을 이어 받는다.</li>
+</ul>
+<p>WAL 한 조각이 대기 서버에 반영되기까지는 네 단계를 거친다. 주 서버의 <code>pg_stat_replication</code> 뷰에서 단계별 위치를 볼 수 있다.</p>
+<ol>
+<li>보냄(<code>sent_lsn</code>): 주 서버가 네트워크로 보냈다.</li>
+<li>받아 씀(<code>write_lsn</code>): 대기 서버가 받아서 운영체제에 넘겼다. 대기 서버의 운영체제가 죽거나 전원이 나가면 잃을 수 있다.</li>
+<li>디스크 기록(<code>flush_lsn</code>): 대기 서버가 디스크에 확실히 썼다.</li>
+<li>재생(<code>replay_lsn</code>): 대기 서버가 데이터에 반영했다. <strong>이때부터 대기 서버에서 읽으면 새 값이 보인다.</strong></li>
+</ol>
+</section>
+<section class="card">
+<h3>2. 복제 슬롯: 대기 서버가 아직 받지 않은 WAL을 지우지 않는다</h3>
+<p>주 서버는 오래된 WAL 파일을 지우거나 재사용한다. 대기 서버가 잠시 끊긴 사이에 필요한 WAL이 지워지면, 그 대기 서버는 다시 따라잡지 못하고 처음부터 다시 만들어야 한다.</p>
+<p>복제 슬롯은 "이 대기 서버가 여기까지 받았다"는 위치를 주 서버에 기록해 두고, 그 뒤의 WAL을 지우지 않게 한다.</p>
+<ul>
+<li>장점: 대기 서버가 오래 끊겨도 다시 붙으면 이어서 따라잡는다.</li>
+<li>위험: 대기 서버가 죽은 채로 방치되면 주 서버에 WAL이 계속 쌓인다(실험 4). 그대로 두면 디스크가 찰 수 있다. 상한을 두는 설정(<code>max_slot_wal_keep_size</code>)이 있다(공식 문서 근거).</li>
+</ul>
+</section>
+<section class="card">
+<h3>3. 비동기 복제와 동기 복제</h3>
+<p>주 서버가 커밋 응답을 언제 보내느냐로 나뉜다. 주 서버의 <code>synchronous_standby_names</code>(어느 대기 서버를 기다릴지)와 <code>synchronous_commit</code>(어느 단계까지 기다릴지)으로 정한다.</p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>커밋 응답 전에 기다리는 것</th>
+<th>주 서버가 갑자기 죽었을 때</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>동기 대기 서버 지정 없음(이번 실험의 "비동기", <code>on</code>) 또는 <code>local</code></td>
+<td>주 서버 자신의 디스크 기록만</td>
+<td>대기 서버에 아직 안 간 커밋을 잃을 수 있다</td>
+</tr>
+<tr>
+<td><code>remote_write</code></td>
+<td>① 주 서버의 디스크 기록<br>② 대기 서버가 받아서 운영체제에 넘김</td>
+<td>대기 서버의 PostgreSQL만 죽으면 남는다. 대기 서버의 운영체제가 죽으면 잃을 수 있다</td>
+</tr>
+<tr>
+<td><code>on</code> (동기 대기 서버가 있을 때)</td>
+<td>① 주 서버의 디스크 기록<br>② 대기 서버의 디스크 기록</td>
+<td>응답받은 커밋은 응답한 대기 서버의 디스크에 있다</td>
+</tr>
+<tr>
+<td><code>remote_apply</code></td>
+<td>① 주 서버의 디스크 기록<br>② 대기 서버의 재생</td>
+<td>위와 같다. 그리고 응답한 대기 서버에서 새로 시작한 읽기에는 새 값이 보인다</td>
+</tr>
+</tbody>
+</table>
+<p><code>off</code>는 주 서버 자신의 디스크 기록도 기다리지 않는다. 이번 실험에서는 쓰지 않았다. 표의 내용은 공식 문서 근거다.</p>
+<p><code>synchronous_standby_names</code>는 기다릴 대기 서버를 고른다.</p>
+<ul>
+<li><code>FIRST 1 (standby1)</code>: standby1 하나를 반드시 기다린다. standby1이 죽으면 동기 확인을 요구하는 커밋이 멈춘다(실험 4). <code>local</code>로 커밋하는 세션은 기다리지 않는다. 목록에 서버를 더 적으면(<code>FIRST 1 (standby1, standby2)</code>) 다음 서버가 대신 동기 대기 서버가 된다(공식 문서 근거).</li>
+<li><code>ANY 1 (standby1, standby2)</code>: 둘 중 아무나 하나가 응답하면 된다. 하나가 죽어도 계속된다(실험 4). 대신 커밋마다 어느 서버가 응답했는지 다를 수 있어서, 뒤처진 서버를 승격하면 다른 서버만 확인한 커밋을 잃을 수 있다(공식 문서 근거와 추론).</li>
+</ul>
+</section>
+<section class="card">
+<h3>4. 복제본 읽기와 일관성</h3>
+<p>대기 서버에서 읽기를 받으면 주 서버의 읽기 부하를 나눌 수 있다. 대신 대기 서버는 주 서버보다 조금 늦게 변경을 재생하므로, 옛 값을 돌려줄 수 있다.</p>
+<p>이 문제는 보장하는 범위에 따라 이름이 다르다.</p>
+<ul>
+<li><strong>자기 쓰기 읽기(read-your-writes)</strong>: 내가 쓴 값은 내가 바로 다시 읽을 때 보여야 한다(Q8).<ul>
+<li>방법 ① 쓴 사용자의 읽기는 한동안 주 서버로 보낸다.</li>
+<li>방법 ② 쓴 직후의 WAL 위치(LSN)를 기억했다가, 대기 서버가 그 위치까지 재생한 것을 확인한 뒤 읽는다(실험 2).</li>
+<li>방법 ③ <code>remote_apply</code>로 커밋이 대기 서버의 재생을 기다리게 한다. 단, 새 값이 보장되는 곳은 <strong>그 커밋에 응답한 대기 서버</strong>이고, 그 서버에서 <strong>커밋 뒤에 새로 시작한 읽기</strong>다. 이번 실험처럼 standby1만 기다리면 standby2는 뒤처질 수 있다. 이미 열려 있던 <code>REPEATABLE READ</code> 트랜잭션은 옛 스냅샷을 계속 읽는다.</li>
+<li>방법 ①은 "한동안"이 실제 복제 지연보다 짧으면 깨진다. 실험 1처럼 지연은 가끔 몇 초까지 튄다.</li>
+</ul>
+</li>
+<li><strong>다른 사용자도 즉시 봄</strong>: 누가 읽든 커밋된 최신 값이 보여야 한다(Q9). 주 서버에서 읽거나, 읽기를 받는 모든 대기 서버의 재생을 기다려야 한다.</li>
+<li><strong>최종 일관성</strong>: 잠시 옛 값이 보여도 결국 새 값이 보이면 된다(Q10). 비동기 복제본 읽기가 여기에 해당한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>5. 장애 조치(페일오버)와 두 주 서버 문제</h3>
+<p>주 서버가 죽으면 대기 서버 하나를 주 서버로 올린다(승격, <code>pg_promote()</code>). 승격된 서버는 새 타임라인(WAL 역사의 갈래 번호)을 시작한다.</p>
+<p>장애 조치에는 세 가지 결정이 필요하다.</p>
+<ol>
+<li><strong>주 서버가 정말 죽었는지 판단</strong>: 네트워크만 잠깐 끊긴 것일 수도 있다. 너무 빨리 판단하면 멀쩡한 주 서버를 두고 새 주 서버를 만든다.</li>
+<li><strong>어느 대기 서버를 올릴지</strong>: 잃는 커밋을 줄이려면 WAL을 가장 많이 받아 둔 서버를 골라야 한다. 재생 위치만 보면 안 된다. 재생은 뒤처졌어도 받아 둔 WAL이 더 많을 수 있고, 승격할 때 받아 둔 WAL은 마저 재생하기 때문이다(공식 문서 근거).</li>
+<li><strong>옛 주 서버를 막기</strong>: 옛 주 서버가 다시 살아나 쓰기를 받으면, 두 서버가 각자 다른 쓰기를 받아 데이터가 갈라진다(split-brain, 실험 6). 옛 주 서버를 강제로 끊는 장치(펜싱)가 필요하다.</li>
+</ol>
+<p>PostgreSQL 자체는 승격 명령만 제공하고, 이 판단과 펜싱은 하지 않는다. 운영에서는 Patroni 같은 도구가 합의 저장소(etcd 등)로 "지금 누가 주 서버인가"를 정하고 장애 조치를 자동으로 한다. 옛 주 서버를 막는 장치(watchdog)도 둘 수 있다(Patroni 문서 근거, 이번에 실험하지 않음).</p>
+</section>
+<h2>실험</h2>
+<section class="card">
+<h3>실험 1. 비동기 복제에서 새 값이 대기 서버에 보이기까지</h3>
+<p><strong>목적</strong>: 기본 설정(비동기 복제)에서 주 서버에 쓴 값이 대기 서버에서 보이기까지 얼마나 걸리는지 본다. 쓰기 부하가 있을 때 얼마나 늘어나는지도 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>주 서버에서 한 행의 값을 바꾸고(자동 커밋), 커밋 응답을 받은 순간부터 standby1에서 새 값이 보일 때까지 쉬지 않고 다시 읽었다. 한 번 잰 뒤 20 ms 쉬고, 이것을 300번 반복했다.</li>
+<li>그래서 측정값에는 대기 서버를 읽는 시간도 들어 있다. 같은 실행에서 standby1에 읽기 한 번을 보내고 받는 데 가운데 0.23 ms가 걸렸다(300번).</li>
+<li>쓰기 부하: 다른 접속 4개가 1 KB짜리 행(1,000바이트 문자열을 담은 행) 200개를 넣는 문장을 쉬지 않고 실행했다.</li>
+<li>같은 동안 주 서버의 <code>pg_stat_replication</code>에서 재생되지 않은 WAL 양과 <code>replay_lag</code>를 0.2초 간격으로 기록했다.</li>
+<li>회차마다 부하용 테이블을 비우고 두 대기 서버가 반영한 뒤 시작했다. 부하 없는 측정은 1번, 부하 있는 측정은 3번 했다.</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>상황</th>
+<th>보이기까지 가운데</th>
+<th>느린 쪽 1% (p99)</th>
+<th>최대</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>부하 없음</td>
+<td>2.26 ms</td>
+<td>4.93 ms</td>
+<td>5.97 ms</td>
+</tr>
+<tr>
+<td>쓰기 부하 1회 (WAL 초당 13.2 MiB)</td>
+<td>41.77 ms</td>
+<td>3,319.68 ms</td>
+<td>9,257.73 ms</td>
+</tr>
+<tr>
+<td>쓰기 부하 2회 (WAL 초당 14.9 MiB)</td>
+<td>38.75 ms</td>
+<td>3,483.39 ms</td>
+<td>9,470.49 ms</td>
+</tr>
+<tr>
+<td>쓰기 부하 3회 (WAL 초당 14.6 MiB)</td>
+<td>32.08 ms</td>
+<td>4,321.14 ms</td>
+<td>5,767.91 ms</td>
+</tr>
+</tbody>
+</table>
+<p>같은 측정 동안 주 서버가 본 지연은 이랬다.</p>
+<table>
+<thead>
+<tr>
+<th>회차</th>
+<th>재생 안 된 WAL 가운데</th>
+<th>재생 안 된 WAL 최대</th>
+<th><code>replay_lag</code> 최대</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1회</td>
+<td>1,615 KiB</td>
+<td>8.54 MiB</td>
+<td>4,944.1 ms</td>
+</tr>
+<tr>
+<td>2회</td>
+<td>1,899 KiB</td>
+<td>12.49 MiB</td>
+<td>9,126.8 ms</td>
+</tr>
+<tr>
+<td>3회</td>
+<td>2,191 KiB</td>
+<td>14.68 MiB</td>
+<td>8,683.8 ms</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>부하가 없으면 2 ms 안팎에 보였다. 같은 컴퓨터 안이라 네트워크 시간이 거의 없는 조건이다.</li>
+<li>쓰기 부하를 걸자 가운데 값은 수십 ms였지만, 가끔 5–9초까지 늦어졌다. "보통은 빠르지만 가끔 몇 초씩 늦는다"가 이번에 본 비동기 복제 지연의 모양이다.</li>
+<li>이 튐의 원인은 나누지 못했다. 대기 서버의 재생이 프로세스 하나로 도는 점, 대기 서버의 체크포인트, 세 서버가 같은 디스크를 나눠 쓰는 점, 읽는 쪽이 대기 서버에 질의를 계속 보낸 점이 후보다. 모두 추측이다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 쓴 직후 대기 서버를 한 번 읽으면 옛 값이 보이는가</h3>
+<p><strong>목적</strong>: 자기 쓰기 읽기(Q8)를 지키려면 무엇이 필요한지 본다. 비동기, 동기 <code>on</code>, 동기 <code>remote_apply</code>, 그리고 "쓴 위치까지 기다린 뒤 읽기"를 비교한다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>주 서버에서 값을 바꾸고(자동 커밋 <code>UPDATE</code>) 커밋 응답을 받자마자 standby1을 <strong>한 번만</strong> 읽었다. 새 값이 아니면 "옛 값"으로 셌다.</li>
+<li>설정마다 500번씩, 3회 돌렸다. 회마다 설정 순서를 돌려서 바꿨다.</li>
+<li>쓰기 부하를 고정했다. 접속 2개가 1 KB짜리 행 100개를 넣는 문장을 각각 초당 20번 실행했다(실제로 둘을 합쳐 초당 39.4–39.9문장). 부하 접속은 <code>synchronous_commit = local</code>이라 동기 설정과 상관없이 같은 양의 WAL을 만든다.</li>
+<li>동기 설정은 <code>synchronous_standby_names = 'FIRST 1 (standby1)'</code>이다. 설정이 실제로 적용되지 않으면 실험을 멈추게 했다.</li>
+<li>"쓴 위치까지 기다리기"는 커밋 뒤 주 서버의 <code>pg_current_wal_lsn()</code>을 받아 두고, standby1의 <code>pg_last_wal_replay_lsn()</code>이 그 위치에 도달하거나 넘을 때까지 반복해서 확인한 뒤 읽었다.<ul>
+<li>이 위치는 주 서버 전체의 WAL 쓰기 위치라서, 다른 접속이 만든 WAL까지 포함할 수 있다. 그래서 필요한 것보다 조금 더 기다릴 수 있다.</li>
+<li>"기다린 시간"에는 주 서버에 위치를 묻는 왕복과 대기 서버에 반복해서 묻는 시간이 들어 있다.</li>
+</ul>
+</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>500번 중 옛 값 (3회)</th>
+<th>커밋 응답 가운데 (3회)</th>
+<th>기다린 시간 가운데 (3회)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>비동기</td>
+<td>497 / 499 / 493</td>
+<td>1.17 / 2.43 / 2.33 ms</td>
+<td>-</td>
+</tr>
+<tr>
+<td>비동기 + 쓴 위치까지 기다린 뒤 읽기</td>
+<td>0 / 0 / 0</td>
+<td>1.06 / 1.21 / 1.46 ms</td>
+<td>0.98 / 1.09 / 1.73 ms</td>
+</tr>
+<tr>
+<td>동기 <code>on</code></td>
+<td>1 / 0 / 1</td>
+<td>1.89 / 3.72 / 4.53 ms</td>
+<td>-</td>
+</tr>
+<tr>
+<td>동기 <code>remote_apply</code></td>
+<td>0 / 0 / 0</td>
+<td>2.03 / 3.58 / 4.33 ms</td>
+<td>-</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>비동기 복제에서 쓰자마자 대기 서버를 읽으면 거의 매번(98% 이상) 옛 값이 보였다.</li>
+<li><strong>동기 <code>on</code>으로도 완전히 막지는 못했다.</strong> 1,500번 중 2번 옛 값이 보였다. <code>on</code>은 대기 서버가 디스크에 쓴 것까지만 기다리고, 재생은 기다리지 않기 때문이다(공식 문서 근거).</li>
+<li><code>remote_apply</code>와 "쓴 위치까지 기다리기"는 3회 모두 옛 값이 0번이었다.</li>
+<li>두 방법은 기다리는 쪽이 다르다. <code>remote_apply</code>는 <strong>모든 쓰기</strong>가 재생을 기다린다. 쓴 위치까지 기다리기는 <strong>새 값이 필요한 읽기</strong>만 기다린다.</li>
+<li>커밋 응답 시간은 회마다 흔들려서, 이 실험으로 설정 사이의 속도를 비교하지는 않는다. 속도 비교는 실험 3에서 했다.</li>
+<li>이전 실행(부하 양을 고정하지 않음)에서는 동기 <code>on</code>의 옛 값이 500번 중 5–9번이었다. 부하 조건이 달라서 두 실행의 수를 직접 비교하지는 않는다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3. 동기 복제 수준별 커밋 비용</h3>
+<p><strong>목적</strong>: 대기 서버를 기다리는 단계가 늘어날수록 커밋이 얼마나 느려지는지 본다. 대기 서버가 멀리 있는 경우는 지연을 넣어 흉내 냈다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>접속마다 자기 행 하나를 <code>UPDATE ... SET v = v + 1</code>로 계속 고쳤다(문장마다 커밋). 접속 1개와 8개로 6초씩 쟀다.</li>
+<li>설정 5가지를 3회씩 돌렸다. 회마다 순서를 돌려서 바꿨고, 처리량이 가운데인 회의 값을 적었다.</li>
+<li>동기 설정은 모두 <code>FIRST 1 (standby1)</code>이고, <code>synchronous_commit</code>만 바꿨다.</li>
+<li>지연 추가: standby1 컨테이너에서 <strong>나가는</strong> 패킷에만 <code>tc netem</code>으로 5 ms 지연을 넣었다. 그래서 standby1이 주 서버에 보내는 응답이 5 ms 늦어진다. 지연이 걸린 것은 이 프로그램에서 standby1로 보낸 <code>SELECT 1</code>의 응답 시간 가운데 값이 0.24 ms에서 6.44 ms로 늘어난 것으로 확인했다(50번). 주 서버와 standby1 사이의 왕복은 따로 재지 않았다.</li>
+<li>한계: 설정 순서는 회마다 돌렸지만 반복은 3회뿐이다. 6초가 지난 직후 끝난 요청도 건수에 들어갈 수 있다.</li>
+</ul>
+<p><strong>결과: 같은 컴퓨터 안</strong></p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>접속 1: 초당 커밋</th>
+<th>접속 1: 응답 가운데 / 느린 쪽 1% (p99)</th>
+<th>접속 8: 초당 커밋</th>
+<th>접속 8: 응답 가운데 / 느린 쪽 1%</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>비동기</td>
+<td>691</td>
+<td>1.28 / 3.19 ms</td>
+<td>2,564</td>
+<td>2.88 / 7.99 ms</td>
+</tr>
+<tr>
+<td>동기 <code>local</code></td>
+<td>767</td>
+<td>1.13 / 3.92 ms</td>
+<td>2,324</td>
+<td>3.18 / 8.70 ms</td>
+</tr>
+<tr>
+<td>동기 <code>remote_write</code></td>
+<td>749</td>
+<td>1.18 / 3.36 ms</td>
+<td>2,206</td>
+<td>3.27 / 10.24 ms</td>
+</tr>
+<tr>
+<td>동기 <code>on</code></td>
+<td>457</td>
+<td>1.95 / 5.21 ms</td>
+<td>1,902</td>
+<td>3.84 / 10.20 ms</td>
+</tr>
+<tr>
+<td>동기 <code>remote_apply</code></td>
+<td>496</td>
+<td>1.86 / 4.59 ms</td>
+<td>1,860</td>
+<td>3.82 / 12.42 ms</td>
+</tr>
+</tbody>
+</table>
+<p>3회의 초당 커밋은 이렇게 흔들렸다.</p>
+<ul>
+<li>접속 1: 비동기 599–790, 동기 <code>on</code> 420–552, 동기 <code>remote_apply</code> 271–502</li>
+<li>접속 8: <code>remote_apply</code>를 뺀 네 설정에서 3회 중 1회가 374–570으로 크게 낮았다. 원인은 확인하지 못했다. 그래서 가운데 값만 비교한다.</li>
+</ul>
+<p><strong>결과: standby1에 지연 5 ms를 넣었을 때 (접속 1)</strong></p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>초당 커밋 (3회)</th>
+<th>응답 가운데</th>
+<th>느린 쪽 1%</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>비동기</td>
+<td>902 (829–931)</td>
+<td>0.98 ms</td>
+<td>2.99 ms</td>
+</tr>
+<tr>
+<td>동기 <code>remote_write</code></td>
+<td>125 (119–128)</td>
+<td>7.89 ms</td>
+<td>10.06 ms</td>
+</tr>
+<tr>
+<td>동기 <code>on</code></td>
+<td>108 (105–109)</td>
+<td>9.46 ms</td>
+<td>12.16 ms</td>
+</tr>
+<tr>
+<td>동기 <code>remote_apply</code></td>
+<td>108 (95–113)</td>
+<td>9.40 ms</td>
+<td>11.85 ms</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li>같은 컴퓨터 안에서는 동기 <code>on</code>이 비동기보다 처리량이 약 26%(접속 8), 약 34%(접속 1) 낮았다. <code>local</code>과 <code>remote_write</code>가 비동기와 다른지는 이번 3회로 판별하기 어려웠다.</li>
+<li>지연 5 ms를 넣자 동기 설정은 모두 커밋 하나에 약 8–9.5 ms가 걸렸고, 처리량은 비동기보다 약 7.2–8.4배 적었다. <strong>동기 복제는 커밋마다 대기 서버의 응답을 기다리는 시간을 낸다.</strong></li>
+<li>비동기는 지연을 넣어도 느려지지 않았다. 커밋이 대기 서버를 기다리지 않기 때문이다.</li>
+<li>지연을 넣은 측정의 비동기(902건)가 앞의 측정(691건)보다 빨랐다. 지연 때문이 아니라 측정 시점에 따른 흔들림으로 보이지만, 원인은 확인하지 못했다.</li>
+<li>접속 8에서 차이가 더 작았다. PostgreSQL은 대기 서버의 응답 한 번으로 기다리던 커밋 여러 개를 함께 풀어 줄 수 있다(소스 코드 근거). 이것이 차이를 줄였다는 설명은 추측이고, 효과의 크기는 재지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 동기 대기 서버가 죽으면</h3>
+<p><strong>목적</strong>: 동기 복제에서 기다리던 대기 서버가 죽으면 주 서버에 무슨 일이 생기는지 본다. 복제 슬롯 때문에 WAL이 남는 것과, 그 양에 상한을 두는 설정도 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li><code>FIRST 1 (standby1)</code>로 설정한 뒤 standby1 컨테이너를 멈췄다. 그 상태에서 한 행을 0에서 777로 바꾸는 커밋을 보냈다(<code>synchronous_commit = on</code>).</li>
+<li>5초 뒤 다른 접속에서 그 커밋 세션의 대기 상태와 행의 값을 봤다. 그다음 커밋 세션의 요청을 취소했다.</li>
+<li>이어서 <code>ANY 1 (standby1, standby2)</code>로 바꾸고 커밋 200번을 보냈다(standby1은 여전히 멈춘 상태).</li>
+<li>다음으로 비동기로 돌린 뒤, standby1이 멈춘 동안 WAL을 약 200 MiB 만들고 <code>CHECKPOINT</code>를 실행했다. 이때 WAL을 따로 남기는 설정은 꺼져 있었다(<code>wal_keep_size = 0</code>, <code>max_slot_wal_keep_size = -1</code>(상한 없음)). 그래서 WAL이 남는다면 슬롯 때문이다.</li>
+<li>마지막으로 슬롯 상한을 <code>max_slot_wal_keep_size = 64MB</code>로 두고 같은 일을 반복했다.</li>
+<li>이 실험은 한 번 돌렸다.</li>
+</ul>
+<p><strong>결과: 커밋</strong></p>
+<table>
+<thead>
+<tr>
+<th>단계</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FIRST 1</code>, standby1 정지, 5초 뒤</td>
+<td>① 커밋 세션은 <code>SyncRep</code>(동기 복제 응답)을 기다리며 멈춰 있었다<br>② 다른 세션이 본 값은 0(옛 값)</td>
+</tr>
+<tr>
+<td>커밋 요청을 취소한 뒤</td>
+<td>① 커밋 세션은 오류 없이 끝났다(5.02초). 대신 경고가 왔다: <code>canceling wait for synchronous replication due to user request</code><br>② 다른 세션이 본 값은 777(새 값)</td>
+</tr>
+<tr>
+<td><code>ANY 1</code>, standby1 정지</td>
+<td>커밋 200번이 모두 끝났다. 응답 가운데 2.02 ms, 최대 18.39 ms</td>
+</tr>
+</tbody>
+</table>
+<p><strong>결과: 복제 슬롯</strong></p>
+<table>
+<thead>
+<tr>
+<th>단계</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>standby1 정지 중 WAL 218 MiB 생성</td>
+<td>① 슬롯이 붙잡은 WAL 218.4 MiB(상태 <code>reserved</code>)<br>② WAL 폴더는 시작 때 4개 파일 64 MiB, 생성 직후 14개 224 MiB</td>
+</tr>
+<tr>
+<td><code>CHECKPOINT</code> 뒤</td>
+<td>① WAL 폴더는 그대로 14개 224 MiB<br>② 슬롯이 가리키는 가장 오래된 WAL 파일이 남아 있었다</td>
+</tr>
+<tr>
+<td>standby1 다시 시작</td>
+<td>밀린 WAL을 따라잡기까지 7.28초(컨테이너 시작 포함), 접속이 가능해진 뒤로는 6.94초</td>
+</tr>
+<tr>
+<td>따라잡은 뒤 <code>CHECKPOINT</code> 두 번</td>
+<td>① 그 가장 오래된 WAL 파일은 지워졌다<br>② WAL 폴더 크기는 14개 224 MiB로 그대로였다</td>
+</tr>
+<tr>
+<td>상한 64 MB에서 다시 218 MiB 생성</td>
+<td>① 슬롯 상태가 <code>CHECKPOINT</code> 전 <code>unreserved</code>, 뒤 <code>lost</code><br>② 다시 켠 standby1은 WAL을 받지 못했다. 로그: <code>requested WAL segment ... has already been removed</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li><code>FIRST 1</code>로 대기 서버 하나만 지정하면, 그 서버가 죽는 순간 <strong>동기 확인을 기다리는 커밋이 모두 멈춘다.</strong> 대기 서버를 둔 목적(가용성)과 반대가 된다.</li>
+<li>기다림을 취소해도 커밋은 취소되지 않았다. 주 서버에는 이미 커밋돼 있었고, 다른 세션에 새 값이 보이기 시작했다. 대기 서버에 기록됐다는 확인은 받지 못한 상태다. "동기 복제가 켜져 있으니 보이는 값은 대기 서버에도 있다"는 믿음이 이때 깨진다.</li>
+<li><code>ANY 1</code>로 두 대 중 하나만 기다리면, 하나가 죽어도 커밋이 계속됐다.</li>
+<li>복제 슬롯은 죽은 대기 서버가 아직 받지 않은 WAL을 체크포인트 뒤에도 지우지 않았다. 대기 서버가 따라잡은 뒤에야 지워졌다.</li>
+<li>따라잡은 뒤에도 폴더 크기가 줄지 않은 것은, 지운 파일 자리를 앞으로 쓸 WAL 파일로 다시 쓰기 때문으로 보인다(공식 문서의 WAL 파일 재사용 설명에 근거한 추측).</li>
+<li>상한을 두면 주 서버 디스크는 지켜지지만, 상한을 넘긴 대기 서버는 다시 따라잡지 못한다. 그 대기 서버는 기본 백업부터 다시 만들어야 한다.</li>
+<li>따라잡기 시간은 이전 실행(0.81초)과 이번(7.28초)이 크게 달랐다. 원인은 확인하지 못했다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 주 서버가 죽었을 때 장애 조치</h3>
+<p><strong>목적</strong>: 주 서버를 강제로 죽이고 standby1을 승격했을 때, 커밋 응답을 받은 쓰기 중 몇 건이 사라지는지 본다. 승격에 걸리는 시간도 잰다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>쓰기 프로그램이 번호를 1부터 하나씩 늘리며 행을 넣었다(문장마다 커밋). 응답을 받은 번호를 모두 기록했다.</li>
+<li>4초 뒤(끊김 상황은 아래 설명) <code>docker compose kill -s SIGKILL pg-primary</code>로 주 서버를 강제 종료했다. 이어서 스크립트가 standby1에서 <code>pg_promote()</code>를 실행했다.</li>
+<li>승격된 standby1에 없는 번호 중 응답을 받았던 것을 "관측된 손실"로 셌다. 보냈지만 응답을 못 받은 마지막 쓰기 하나가 새 주 서버에 있는지도 따로 봤다.</li>
+<li>세 가지 네트워크 상황을 만들었다. 지연과 끊김은 <code>tc netem</code>으로 주 서버 → standby1 방향에만 넣었다.<ol>
+<li>지연 없음 (같은 컴퓨터 안)</li>
+<li>지연 50 ms (멀리 있는 대기 서버를 흉내 냄)</li>
+<li>끊김: 쓰기 시작 2초 뒤 주 서버 → standby1 방향 패킷을 모두 버리게 하고, 다시 2초 뒤 주 서버를 죽임</li>
+</ol>
+</li>
+<li>상황마다 비동기와 동기 <code>on</code>(<code>FIRST 1 (standby1)</code>)을 3회씩 돌렸다. 매회 서버 세 대를 새로 만들었다.</li>
+<li>주 서버의 죽음을 알아채는 시간과 애플리케이션이 새 주 서버로 옮기는 시간은 들어 있지 않다.</li>
+</ul>
+<p><strong>결과: 관측된 손실</strong></p>
+<table>
+<thead>
+<tr>
+<th>상황</th>
+<th>설정</th>
+<th>응답받은 커밋 (3회)</th>
+<th>관측된 손실 (3회)</th>
+<th>응답 못 받은 마지막 쓰기가 새 주 서버에 있었나 (3회)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>지연 없음</td>
+<td>비동기</td>
+<td>3,810 / 3,411 / 3,553</td>
+<td>0 / 0 / 0</td>
+<td>없음 / 없음 / 없음</td>
+</tr>
+<tr>
+<td>지연 없음</td>
+<td>동기 <code>on</code></td>
+<td>1,996 / 2,014 / 2,064</td>
+<td>0 / 0 / 0</td>
+<td>없음 / 없음 / <strong>있음</strong></td>
+</tr>
+<tr>
+<td>지연 50 ms</td>
+<td>비동기</td>
+<td>2,966 / 1,717 / 1,092</td>
+<td>0 / 0 / 0</td>
+<td>없음 / 없음 / 없음</td>
+</tr>
+<tr>
+<td>지연 50 ms</td>
+<td>동기 <code>on</code></td>
+<td>76 / 75 / 75</td>
+<td>0 / 0 / 0</td>
+<td><strong>있음 / 있음 / 있음</strong></td>
+</tr>
+<tr>
+<td>끊김</td>
+<td>비동기</td>
+<td>4,232 / 4,208 / 3,386</td>
+<td><strong>2,012 / 1,943 / 1,865</strong></td>
+<td>없음 / 없음 / 없음</td>
+</tr>
+<tr>
+<td>끊김</td>
+<td>동기 <code>on</code></td>
+<td>1,148 / 1,142 / 1,369</td>
+<td>0 / 0 / 0</td>
+<td>없음 / 없음 / 없음</td>
+</tr>
+</tbody>
+</table>
+<p>끊김 상황에서 셈의 경계는 이렇다.</p>
+<table>
+<thead>
+<tr>
+<th>설정</th>
+<th>끊기 명령을 보낸 뒤 받은 응답 (3회)</th>
+<th>끊기 명령이 끝난 뒤 받은 응답 (3회)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>비동기</td>
+<td>2,550 / 2,294 / 2,371</td>
+<td>1,998 / 1,928 / 1,853</td>
+</tr>
+<tr>
+<td>동기 <code>on</code></td>
+<td>302 / 299 / 310</td>
+<td>0 / 0 / 0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>결과: 걸린 시간 (지연 없음과 지연 50 ms, 12회)</strong></p>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th>범위</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>승격 명령 (<code>pg_promote(wait =&gt; true)</code>, 연결을 연 뒤 호출 시간)</td>
+<td>0.10–0.30초</td>
+</tr>
+<tr>
+<td>강제 종료 명령이 끝난 뒤 새 주 서버에 첫 쓰기가 성공하기까지 (쓰기 스레드 정리와 새 연결 포함)</td>
+<td>0.12–0.37초</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong></p>
+<ul>
+<li><strong>비동기 복제는 대기 서버가 뒤처진 만큼 잃는다.</strong> 네트워크가 끊긴 동안 응답받은 커밋은 standby1에 가지 못했고, 승격 뒤 사라졌다. 3회 모두 손실 수는 "끊기 명령이 끝난 뒤 응답 수"와 "끊기 명령을 보낸 뒤 응답 수" 사이에 있었다. 끊기 명령이 실행되는 도중의 어느 시점부터 standby1에 가지 못한 것과 맞는다.</li>
+<li><strong>동기 <code>on</code>은 응답받은 커밋을 한 건도 잃지 않았다.</strong> 대신 끊기 명령이 끝난 뒤로는 커밋이 한 건도 끝나지 않았다. 손실 대신 멈춤을 고른 것이다(실험 4와 같은 현상).</li>
+<li><strong>응답을 못 받았어도 반영된 쓰기가 있었다.</strong> 동기 <code>on</code>에서 12회 중 4회, 응답을 못 받은 마지막 쓰기가 새 주 서버에 있었다. 애플리케이션이 "실패"로 보고 다시 보내면 같은 쓰기가 두 번 들어갈 수 있다. 재시도는 두 번 실행돼도 괜찮게(멱등하게) 만들어야 한다.</li>
+<li>지연 없음과 지연 50 ms에서는 비동기도 응답받은 커밋을 잃지 않았다. 승격할 때 standby1은 이미 받아 둔 WAL을 마저 재생한다(공식 문서 근거). 지연 50 ms에서 강제 종료 순간 가는 중이던 WAL이 어떻게 됐는지는 확인하지 못했다.</li>
+<li>그래서 "이번에 비동기도 0건"을 "비동기도 안전하다"로 읽으면 안 된다. 손실은 대기 서버가 뒤처진 순간(네트워크 문제, 실험 1의 몇 초짜리 지연)에 주 서버가 죽을 때 생긴다.</li>
+<li>승격 자체는 이 조건(같은 컴퓨터, 쓰기 부하 없음)에서 0.3초 안에 끝났다. 실제 멈춤 시간에서는 "주 서버가 죽었다고 판단하는 시간"과 "애플리케이션이 새 주 서버로 옮기는 시간"이 더 클 것으로 본다. 둘 다 재지 않았으므로 추측이다.</li>
+<li>처음 돌렸을 때(쓰기 부하를 함께 건 비동기와 동기 각 3회)도 관측된 손실은 0건이었다. 그때 승격 명령은 최대 2.01초였다. 같은 일도 부하가 있으면 더 걸릴 수 있다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 6. 옛 주 서버가 다시 살아나면 (두 주 서버 문제)</h3>
+<p><strong>목적</strong>: 장애 조치 뒤 옛 주 서버가 그대로 다시 켜지면 어떻게 되는지 본다. 그리고 옛 주 서버를 새 주 서버의 대기 서버로 되돌리는 방법(<code>pg_rewind</code>)을 해 본다.</p>
+<p><strong>조건</strong></p>
+<ul>
+<li>주 서버를 강제 종료하고 standby1을 승격한 뒤, 새 주 서버에 행 1001을 넣었다.</li>
+<li>옛 주 서버를 설정을 바꾸지 않고 다시 켰다. 그리고 옛 주 서버에 행 2002를 넣었다.</li>
+<li>옛 주 서버를 정상 종료하고 <code>pg_rewind</code>로 새 주 서버 기준으로 되감았다. <code>pg_rewind</code>에는 <code>wal_log_hints = on</code>(또는 데이터 체크섬)이 필요해서, 실험 서버는 처음부터 이 설정으로 켰다(공식 문서 근거).</li>
+<li>되감은 서버에 <code>standby.signal</code>과 새 주 서버 주소를 넣고 두 번 켰다.<ol>
+<li>1차: <code>pg_rewind</code>가 만든 설정 그대로</li>
+<li>2차: 새 주 서버에 복제 슬롯 <code>oldprimary</code>를 만들고 그 이름을 지정한 뒤</li>
+</ol>
+</li>
+<li>이 실험은 위 절차로 한 번 돌렸다.</li>
+</ul>
+<p><strong>결과</strong></p>
+<table>
+<thead>
+<tr>
+<th>단계</th>
+<th>옛 주 서버</th>
+<th>새 주 서버 (옛 standby1)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>옛 주 서버를 다시 켠 뒤</td>
+<td>① 복구 모드 아님, 쓰기를 받음<br>② 행 2002만 있음, 타임라인 1</td>
+<td>① 행 1001만 있음<br>② 타임라인 2</td>
+</tr>
+<tr>
+<td><code>pg_rewind</code></td>
+<td>① 종료 코드 0으로 끝남<br>② 설정 파일에 <code>primary_slot_name = 'standby1'</code>이 들어 있었다. 새 주 서버의 설정 파일이 복사돼 온 것이다</td>
+<td>-</td>
+</tr>
+<tr>
+<td>1차 시작</td>
+<td>① WAL을 받지 못함<br>② 서버 로그: <code>replication slot "standby1" does not exist</code></td>
+<td>-</td>
+</tr>
+<tr>
+<td>2차 시작</td>
+<td>① 복구 모드(대기 서버)<br>② 행 1001만 있음. 2002는 사라짐</td>
+<td>옛 주 서버가 대기 서버로 붙음(<code>streaming</code>)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>standby2는 아무도 설정을 바꾸지 않았다. 마지막에 standby2는 WAL을 받는 연결이 없었고, 행 1001도 없었다.</li>
+</ul>
+<p><strong>해석</strong></p>
+<ul>
+<li>옛 주 서버는 자기가 밀려난 것을 모른다. 다시 켜지면 주 서버로 쓰기를 받는다. 두 서버가 각자 다른 쓰기(1001, 2002)를 받아 데이터가 갈라졌다.</li>
+<li>서비스가 두 서버 중 어디에 쓰느냐에 따라 사용자마다 다른 데이터를 보게 된다. 그래서 장애 조치 도구는 옛 주 서버를 막는 장치(펜싱)를 함께 둔다(Patroni 문서 근거).</li>
+<li><code>pg_rewind</code>로 되돌리자 옛 주 서버에만 있던 행 2002는 <strong>사라졌다.</strong> 갈라진 동안 옛 주 서버가 받은 쓰기는 버려진다는 뜻이다.</li>
+<li><code>pg_rewind</code>는 설정 파일까지 새 주 서버의 것으로 덮어썼다. 되감은 뒤 슬롯 이름과 접속 정보를 다시 확인해야 한다.</li>
+<li>장애 조치는 승격 하나로 끝나지 않는다. 남은 대기 서버(standby2)도 새 주 서버를 바라보게 바꿔야 한다. 바꾸지 않은 standby2는 복제가 끊긴 채 남았다.</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>비동기 복제</td>
+<td>① 커밋이 대기 서버를 기다리지 않음<br>② 대기 서버가 느리거나 죽어도 주 서버는 그대로</td>
+<td>① 대기 서버에서 읽으면 옛 값이 보임<br>② 장애 조치 때 아직 안 간 커밋을 잃을 수 있음</td>
+<td>몇 초의 옛 값과 드문 손실을 견딜 수 있는 서비스</td>
+<td>직접 측정 (실험 1, 2, 3, 5)</td>
+</tr>
+<tr>
+<td>동기 <code>on</code></td>
+<td>응답받은 커밋은 대기 서버 디스크에도 있음</td>
+<td>① 커밋마다 대기 서버까지 왕복 시간<br>② 대기 서버에서 읽으면 여전히 옛 값이 보일 수 있음</td>
+<td>커밋 손실을 받아들일 수 없는 데이터(결제, 잔액)</td>
+<td>얻는 것과 포기하는 것은 직접 측정 (실험 2, 3, 5). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>동기 <code>remote_apply</code></td>
+<td>쓴 직후 대기 서버에서 읽어도 새 값</td>
+<td>모든 쓰기가 대기 서버의 재생까지 기다림</td>
+<td>응답하는 대기 서버에서 읽을 때도 최신 값이 필요하고 쓰기가 적을 때</td>
+<td>직접 측정 (실험 2, 3). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td><code>FIRST 1</code>로 한 대만 기다리기</td>
+<td>어느 서버에 커밋이 있는지 분명함</td>
+<td>그 한 대가 죽으면 주 서버의 쓰기가 멈춤</td>
+<td>대기 서버가 하나뿐이고, 그 서버가 죽으면 쓰기를 멈추는 편이 나을 때</td>
+<td>멈춤은 직접 측정 (실험 4). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td><code>ANY 1</code>로 여러 대 중 하나만 기다리기</td>
+<td>한 대가 죽어도 커밋이 계속됨</td>
+<td>장애 조치 때 WAL을 가장 많이 받은 서버를 골라야 함. 잘못 고르면 확인받은 커밋도 잃을 수 있음</td>
+<td>대기 서버가 둘 이상일 때</td>
+<td>계속됨은 직접 측정 (실험 4). 고르기 부분은 공식 문서와 추론. 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>쓴 위치(LSN)까지 기다린 뒤 대기 서버에서 읽기</td>
+<td>새 값이 필요한 읽기만 기다림</td>
+<td>애플리케이션이 쓴 위치를 기억해서 읽기 요청에 넘겨야 함</td>
+<td>쓰기는 빠르게 두고, 자기 쓰기 읽기만 지키고 싶을 때</td>
+<td>직접 측정 (실험 2). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>쓴 사용자의 읽기를 한동안 주 서버로</td>
+<td>구현이 단순함</td>
+<td>주 서버 읽기 부하가 늘어남. "한동안"을 정할 근거가 필요함</td>
+<td>쓰기 뒤 곧바로 다시 읽는 화면이 적을 때. "한동안"보다 복제 지연이 길면 깨짐</td>
+<td>가정</td>
+</tr>
+<tr>
+<td>복제 슬롯</td>
+<td>끊겼던 대기 서버가 다시 붙어 이어서 따라잡음</td>
+<td>대기 서버가 오래 죽어 있으면 주 서버 디스크가 참</td>
+<td>대기 서버를 지켜보는 감시가 있을 때. 상한(<code>max_slot_wal_keep_size</code>)을 함께 둔다</td>
+<td>직접 측정 (실험 4). 맞는 상황은 가정</td>
+</tr>
+<tr>
+<td>자동 장애 조치 도구 (Patroni 등)</td>
+<td>사람이 깨어나기를 기다리지 않음</td>
+<td>판단이 틀리면 멀쩡한 주 서버를 두고 새 주 서버를 만듦. 펜싱을 함께 설계해야 함</td>
+<td>사람이 대응하는 시간보다 짧은 멈춤 시간이 필요할 때</td>
+<td>도구 동작은 Patroni 문서. 두 주 서버가 생기는 위험은 직접 측정 (실험 6). 맞는 상황은 가정</td>
+</tr>
+</tbody>
+</table>
+<h2>DBMS별 차이</h2>
+<p>모두 공식 문서 근거이고, 이번에 직접 재지 않았다.</p>
+<ul>
+<li><strong>PostgreSQL</strong>: WAL을 그대로 보내는 물리 복제와, 테이블 단위로 변경 내용을 보내는 논리 복제가 있다. 장애 조치는 승격 명령만 있고, 자동 판단은 Patroni 같은 바깥 도구가 맡는다.</li>
+<li><strong>MySQL</strong>: 기본 복제는 비동기다. 준동기(semi-synchronous) 복제는 대기 서버가 받은 변경을 자기 로그(릴레이 로그)에 기록했다고 답할 때까지 커밋 응답을 미룬다. 정해진 시간 안에 답이 없으면 비동기로 돌아간다. Group Replication의 단일 주 서버 모드에서는 주 서버가 죽으면 남은 서버들이 새 주 서버를 뽑는다.</li>
+<li><strong>MongoDB</strong>: 복제 세트가 주 서버 선출을 스스로 한다. 몇 대가 받아야 쓰기를 성공으로 볼지(write concern)와 어느 서버에서 읽을지(read preference)를 요청마다 고를 수 있다. 여러 문서를 묶은 트랜잭션에서는 write concern을 트랜잭션 단위로 정한다.</li>
+<li><strong>Amazon Aurora</strong>: 복제를 DB 서버가 아니라 저장 계층에서 한다. 같은 클러스터 안의 읽기 복제본은 주 서버와 같은 저장소를 읽는다.</li>
+</ul>
+<h2>실제 사례</h2>
+<ul>
+<li>아직 찾지 않았다. 찾을 때 쓸 검색어:<ul>
+<li>"split brain database failover postmortem"</li>
+<li>"GitHub October 21 2018 incident analysis"</li>
+<li>"replication slot disk full postgres"</li>
+<li>"read replica stale read bug"</li>
+</ul>
+</li>
+</ul>
+<h2>직접 해 볼 것</h2>
+<ol>
+<li><strong>복제 슬롯 상한 바꿔 보기</strong>: 실험 4의 상한 단계는 64 MB에서 <code>lost</code>가 되는 것을 확인했다. 주 서버에서 <code>ALTER SYSTEM SET max_slot_wal_keep_size = '512MB'; SELECT pg_reload_conf();</code>로 바꾸고 같은 양(약 218 MiB)의 WAL을 만든다. <code>SELECT slot_name, wal_status, safe_wal_size FROM pg_replication_slots;</code>로 상태가 <code>reserved</code>나 <code>extended</code>로 남는지, <code>safe_wal_size</code>가 얼마인지 본다. <code>wal_keep_size</code>가 0인지(<code>SHOW wal_keep_size;</code>) 먼저 확인한다. 0이 아니면 그 설정이 따로 WAL을 남겨서 결과가 달라진다.</li>
+<li><strong>대기 서버의 긴 읽기가 취소되는지</strong>: 준비로 주 서버(포트 5440)에서 <code>INSERT INTO filler (pad) SELECT repeat('x', 100) FROM generate_series(1, 100000);</code>를 실행하고, standby1(포트 5441)에서 <code>SELECT count(*) FROM filler;</code>로 행이 보이는지 확인한다. standby1에서 <code>BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM filler;</code>로 스냅샷을 열어 둔다. 주 서버에서 <code>DELETE FROM filler;</code>와 <code>VACUUM filler;</code>를 따로 실행한다. 30초(<code>max_standby_streaming_delay</code> 기본값) 넘게 기다린 뒤 standby1에서 <code>SELECT count(*) FROM filler;</code>를 다시 실행해 취소 오류가 나는지 본다. <code>hot_standby_feedback = on</code>일 때와 비교한다.</li>
+<li><strong>논리 복제</strong>: 주 서버를 <code>wal_level=logical</code>로 바꾸고 재시작해야 한다. 물리 대기 서버는 읽기 전용이라 구독 쪽이 될 수 없으므로, 쓰기 가능한 서버(예: 기존 <code>postgres</code> 서비스가 아닌 새 서버)를 하나 더 둔다. 구독 쪽에 같은 테이블 정의를 먼저 만들고(논리 복제는 테이블 정의를 옮기지 않는다), <code>CREATE PUBLICATION</code>과 <code>CREATE SUBSCRIPTION</code>으로 테이블 하나를 옮긴다. 7단계에서 말한 "거래 처리 DB의 변경을 분석용 DB로 옮기기"의 한 방법이다.</li>
+</ol>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>쓰기 부하 아래에서 대기 서버 지연이 가끔 5–9초까지 튄 이유(실험 1)</li>
+<li>대기 서버가 밀린 WAL을 따라잡는 시간이 실행마다 크게 다른 이유(실험 4, 0.81초와 7.28초)</li>
+<li>접속 8개 측정에서 3회 중 1회가 크게 낮았던 이유(실험 3)</li>
+<li>실제로 떨어진 두 지역 사이에서의 지연과 손실. 이번에는 <code>tc netem</code>으로 지연만 흉내 냈다.</li>
+<li>자동 장애 조치 도구가 주 서버의 죽음을 알아채기까지 걸리는 시간. 이번에는 사람이 승격 명령을 내린 시간만 쟀다.</li>
+<li>지연 50 ms를 넣고 주 서버를 죽였을 때 비동기도 커밋을 잃지 않은 이유. 강제 종료 순간 가는 중이던 WAL이 어떻게 됐는지 확인하지 않았다(실험 5).</li>
+<li>애플리케이션이 새 주 서버로 다시 연결하기까지 걸리는 시간</li>
+<li>논리 복제의 비용과 한계</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://www.postgresql.org/docs/17/high-availability.html">PostgreSQL 문서: 고가용성, 부하 분산, 복제</a></li>
+<li><a href="https://www.postgresql.org/docs/17/warm-standby.html">PostgreSQL 문서: 로그 전달 대기 서버와 동기 복제</a></li>
+<li><a href="https://www.postgresql.org/docs/17/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT">PostgreSQL 문서: WAL 설정 (<code>synchronous_commit</code>)</a></li>
+<li><a href="https://www.postgresql.org/docs/17/runtime-config-replication.html">PostgreSQL 문서: 복제 설정 (<code>synchronous_standby_names</code>, <code>max_slot_wal_keep_size</code>)</a></li>
+<li><a href="https://www.postgresql.org/docs/17/view-pg-replication-slots.html">PostgreSQL 문서: <code>pg_replication_slots</code></a></li>
+<li><a href="https://www.postgresql.org/docs/17/hot-standby.html#HOT-STANDBY-CONFLICT">PostgreSQL 문서: 대기 서버의 읽기 질의 충돌</a></li>
+<li><a href="https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-REPLICATION-VIEW">PostgreSQL 문서: <code>pg_stat_replication</code></a></li>
+<li><a href="https://www.postgresql.org/docs/17/app-pgrewind.html">PostgreSQL 문서: <code>pg_rewind</code></a></li>
+<li><a href="https://patroni.readthedocs.io/en/latest/replication_modes.html">Patroni 문서: 복제 방식</a>, <a href="https://patroni.readthedocs.io/en/latest/watchdog.html">watchdog</a></li>
+<li><a href="https://dev.mysql.com/doc/refman/8.4/en/replication-semisync.html">MySQL 문서: 준동기 복제</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/group-replication-single-primary-mode.html">Group Replication 단일 주 서버 모드</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Replication.html">Amazon Aurora 문서: 복제</a></li>
+<li><a href="https://www.mongodb.com/docs/manual/replication/">MongoDB 문서: 복제</a></li>
+<li>『데이터 중심 애플리케이션 설계』 5장 — 복제 지연과 자기 쓰기 읽기, 장애 조치의 함정을 설명한다.</li>
+</ul>
+</main>
+</body>
+</html>
