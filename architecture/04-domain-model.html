@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4. 업무 규칙을 어디에 둘 것인가 — 아키텍처 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">아키텍처 학습</a></nav>
+<h1>4. 업무 규칙을 어디에 둘 것인가</h1>
+<p>업무 규칙을 업무 흐름 함수 안에 순서대로 쓰는 방식과, 규칙을 데이터와 함께 객체 안에 모으는 방식을 비교한다.</p>
+<ul>
+<li>트랜잭션 스크립트(Transaction Script): 요청 하나마다 함수 하나를 만들고, 그 안에 규칙을 흐름대로 쓴다.</li>
+<li>도메인 모델(Domain Model): "주문" 같은 업무 개념을 객체로 만들고, 그 객체가 자기 규칙을 스스로 판단한다.</li>
+</ul>
+<h2>이 단원이 답하는 질문</h2>
+<ul>
+<li>Q7. "이 주문을 지금 취소해도 되는가" 같은 판단이 코드 한 곳에 모여 있는가?</li>
+<li>Q8. 업무 규칙이 단순한 프로그램에도 규칙을 객체에 담는 방식이 필요한가?</li>
+</ul>
+<h2>해결하는 고민</h2>
+<p>지금까지 규칙은 메뉴 검사와 가격 계산뿐이었다. 함수 두 개면 충분했다.</p>
+<p>이번에는 주문에 상태가 생긴다. 상태마다 할 수 있는 일이 다르고, 취소하면 환불도 해야 한다. 이런 판단을 업무 흐름 함수마다 <code>if</code> 문으로 쓰면, 같은 판단이 여러 함수에 흩어지기 쉽다.</p>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>(직접 해 본 뒤 쓴다.)</p>
+</blockquote>
+<h2>시작 코드</h2>
+<ul>
+<li>폴더: <code>code/s04_domain_model/start/</code> (3단원 풀이와 같다)</li>
+<li>규칙은 <code>domain/order.py</code>의 함수 두 개(<code>make_lines</code>, <code>calculate_total</code>)에 있다. 주문은 저장소 안에서 사전으로만 존재한다.</li>
+<li>업무 흐름(<code>application/order_service.py</code>)이 함수들을 차례로 부른다. 지금은 트랜잭션 스크립트에 가깝다.</li>
+</ul>
+<h2>요구사항 추가와 불편한 점</h2>
+<ul>
+<li>추가할 요구사항</li>
+<li><strong>주문 상태</strong>: 주문은 접수 → 제조 중 → 완료 순서로만 바뀐다. 명령 <code>make 1</code>은 제조 시작, <code>done 1</code>은 완료다. 순서를 어기면 <code>완료 상태의 주문은 제조를 시작할 수 없습니다.</code>처럼 알려 준다.</li>
+<li><strong>취소와 환불</strong>: 명령 <code>cancel 1</code>로 취소한다. 접수 상태에서만 취소할 수 있고, 취소하면 결제를 환불한다. 제조를 시작한 뒤에는 <code>제조 중 상태의 주문은 취소할 수 없습니다.</code>를 돌려주고 환불하지 않는다.</li>
+<li><strong>쿠폰</strong>: <code>order kim tea:1 coupon=WELCOME1000</code>처럼 쿠폰을 쓸 수 있다. 1,000원을 빼고, 단골 할인 뒤에 뺀다. 합계는 0원보다 작아지지 않는다. 없는 쿠폰이면 <code>없는 쿠폰: (코드)</code>를 돌려준다.</li>
+<li><code>list</code> 명령은 주문마다 상태를 함께 보여 준다. 예: <code>1번 kim 7000원 취소</code></li>
+<li>먼저 업무 흐름 함수(<code>OrderService</code>)에 규칙을 직접 쓰는 방식(트랜잭션 스크립트)으로 넣어 본다.</li>
+<li>고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)</li>
+<li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
+</ul>
+<p>기존 함수와 클래스의 이름, 받는 값, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 시작 코드의 테스트가 계속 통과한다. <code>list</code>의 출력 모양이 바뀌는 4번은 새 명령(예: <code>list2</code>)으로 만들어도 된다.</p>
+<h2>이 단원의 구조</h2>
+<p>먼저 직접 주문 객체를 만들어 다시 짜 본 뒤 <code>solution/</code> 폴더와 비교한다.</p>
+<table>
+<thead>
+<tr>
+<th>역할</th>
+<th>하는 일</th>
+<th>내 코드에서 맡은 곳</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>주문 객체 (Entity)</td>
+<td>번호로 구별되는 업무 개념. 상태를 가지고, 상태를 바꾸는 메서드가 규칙을 스스로 확인한다</td>
+<td></td>
+</tr>
+<tr>
+<td>값 객체 (Value Object)</td>
+<td>번호 없이 값만으로 같고 다름이 정해지는 것. 바뀌지 않는다. 예: 주문 줄(메뉴와 잔 수)</td>
+<td></td>
+</tr>
+<tr>
+<td>업무 흐름 (응용 계층)</td>
+<td>주문 객체를 꺼내 "취소해"라고 말하고, 환불과 저장을 부른다. 취소해도 되는지는 묻지 않는다</td>
+<td></td>
+</tr>
+<tr>
+<td>저장소 (Repository)</td>
+<td>주문 객체를 통째로 저장하고 꺼낸다</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>바꾸는 데 든 비용</h2>
+<p><strong>비교용 요구사항</strong>: "완료 다음에 '픽업 완료' 상태를 더한다. 완료 상태에서만 픽업 완료로 바꿀 수 있고, 명령은 <code>pickup 1</code>이다."</p>
+<p>이 요구사항을 ① 트랜잭션 스크립트 방식으로 넣은 내 코드 ② 풀이에 각각 넣고 비교한다.</p>
+<table>
+<thead>
+<tr>
+<th>측정할 것</th>
+<th>트랜잭션 스크립트 방식</th>
+<th>도메인 모델 방식</th>
+<th>측정 방법</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>고친 파일 수</td>
+<td></td>
+<td></td>
+<td><code>git diff --stat</code></td>
+</tr>
+<tr>
+<td>고친 줄 수</td>
+<td></td>
+<td></td>
+<td><code>git diff --stat</code></td>
+</tr>
+<tr>
+<td>상태 규칙을 확인하는 코드가 있는 곳의 수</td>
+<td></td>
+<td></td>
+<td>직접 세기</td>
+</tr>
+<tr>
+<td>저장소와 결제 없이 규칙만 테스트할 수 있는가</td>
+<td></td>
+<td></td>
+<td>직접 확인</td>
+</tr>
+<tr>
+<td>테스트 실행 시간</td>
+<td></td>
+<td></td>
+<td><code>python -m unittest</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong>: (직접 해 본 뒤 쓴다.)</p>
+<h2>생각해 볼 것</h2>
+<ol>
+<li>풀이의 메모리 저장소는 꺼낼 때와 저장할 때 복사본을 만든다. 복사하지 않으면 어떤 실수를 테스트가 놓치는가?</li>
+<li>풀이의 <code>cancel()</code>은 상태를 먼저 바꾸고, 환불이 성공한 뒤에 저장한다. 환불이 실패하면 저장된 주문 상태는 어떻게 되는가? 반대 순서라면 어떤 문제가 생기는가?</li>
+<li>규칙이 "메뉴 검사와 가격 계산"뿐이라면 주문 객체를 만들 이유가 있는가?</li>
+<li>디자인 패턴 학습의 상태 패턴과 이 단원의 상태 처리는 어떻게 다른가? 상태가 열 개로 늘면 어느 쪽이 나은가?</li>
+</ol>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>트랜잭션 스크립트</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>도메인 모델</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>쓰면 손해인 상황</h2>
+<ul>
+<li>(직접 해 본 뒤 쓴다.)</li>
+</ul>
+<h2>비슷한 구조와의 차이</h2>
+<ul>
+<li>빈약한 도메인 모델(Anemic Domain Model)이란 무엇이고, 시작 코드는 여기에 해당하는가: (직접 찾아본 뒤 쓴다.)</li>
+</ul>
+<h2>실제 사례</h2>
+<ul>
+<li>(직접 찾아본 뒤 쓴다. 힌트: "도메인 주도 설계" 또는 "DDD"와 회사 이름으로 기술 블로그를 찾아본다. 주문, 결제, 정산처럼 상태가 많은 업무의 글이 좋다.)</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>(해결하면 지우고 위 칸에 반영한다.)</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li>Martin Fowler, 『Patterns of Enterprise Application Architecture』 목록의 Transaction Script: https://martinfowler.com/eaaCatalog/transactionScript.html</li>
+<li>같은 목록의 Domain Model: https://martinfowler.com/eaaCatalog/domainModel.html</li>
+<li>Martin Fowler, "Anemic Domain Model": https://martinfowler.com/bliki/AnemicDomainModel.html</li>
+<li>『Architecture Patterns with Python』 1장(도메인 모델링): https://www.cosmicpython.com/book/chapter_01_domain_model.html</li>
+</ul>
+</main>
+</body>
+</html>

@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>나만의 아키텍처 선택 가이드 — 아키텍처 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">아키텍처 학습</a></nav>
+<h1>나만의 아키텍처 선택 가이드</h1>
+<p>1–8단원을 마친 뒤, 새 프로그램을 만들 때 구조를 고르는 나만의 기준을 쓴다.</p>
+<blockquote>
+<p>모든 칸은 직접 측정한 값과 찾아 읽은 사례를 바탕으로 채운다. 결론마다 근거의 종류(직접 확인, 문서, 사례, 추측)를 붙인다.</p>
+</blockquote>
+<h2>상황별 선택표</h2>
+<table>
+<thead>
+<tr>
+<th>상황</th>
+<th>고를 구조</th>
+<th>고르지 않을 구조와 이유</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>혼자 짧게 쓰고 버릴 프로그램</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>업무 규칙이 자주 바뀌는 프로그램</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>DB나 외부 서비스를 바꿀 가능성이 큰 프로그램</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>상태가 많고 상태마다 할 수 있는 일이 다른 업무</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>여러 팀이 함께 고치는 프로그램</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>한 일에 반응하는 영역이 계속 늘어나는 프로그램</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>조회 화면의 요구가 데이터를 바꾸는 쪽과 크게 다른 프로그램</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>한 영역만 부하나 배포 주기가 크게 다른 프로그램</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>헷갈리는 구조 비교</h2>
+<table>
+<thead>
+<tr>
+<th>비교</th>
+<th>공통점</th>
+<th>차이점</th>
+<th>고르는 기준</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>계층형 구조와 포트와 어댑터 구조</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>트랜잭션 스크립트와 도메인 모델</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>기술 역할별 폴더와 업무 영역 모듈</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>직접 부르기와 이벤트로 알리기</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>모듈러 모놀리식과 마이크로서비스</td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>내가 측정한 값 요약</h2>
+<table>
+<thead>
+<tr>
+<th>단원</th>
+<th>비교용 요구사항</th>
+<th>시작 구조에서 고친 파일 수</th>
+<th>단원 구조에서 고친 파일 수</th>
+<th>한 줄 해석</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>구조를 정하기 전에 스스로 묻는 질문</h2>
+<ol>
+<li>(예: 이 프로그램에서 가장 자주 바뀔 것은 무엇인가?)</li>
+<li></li>
+<li></li>
+</ol>
+<h2>단순한 결론을 경계한다</h2>
+<p>"X면 무조건 Y" 식의 결론을 쓰고 싶어질 때, 반대 사례가 없는지 확인하고 적는다.</p>
+<h2>- (예: "팀이 여럿이면 마이크로서비스" – 반대 사례: )</h2>
+</main>
+</body>
+</html>

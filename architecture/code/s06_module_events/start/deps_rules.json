@@ -1,0 +1,5 @@
+{
+  "layers": ["shared"],
+  "forbidden": {"shared": ["orders", "payments", "members", "notifications"]},
+  "modules": {"names": ["orders", "payments", "members", "notifications"], "public": ["api"]}
+}

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3. 포트와 어댑터 구조 — 아키텍처 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">아키텍처 학습</a></nav>
+<h1>3. 포트와 어댑터 구조</h1>
+<p>업무 코드를 가운데 두고, 저장소나 외부 서비스 같은 바깥 기술은 "약속(포트)"과 "약속에 맞춘 연결 코드(어댑터)"로 갈아 끼우게 하는 구조다. 육각형 구조(헥사고날 아키텍처, Hexagonal Architecture)라고도 하고, 클린 아키텍처(Clean Architecture)도 같은 생각에서 나왔다.</p>
+<h2>이 단원이 답하는 질문</h2>
+<ul>
+<li>Q5. 저장 방식(파일, DB)이나 외부 서비스(결제 업체)를 바꾸면 업무 흐름 코드도 고쳐야 하는가?</li>
+<li>Q6. DB나 외부 서비스 없이 업무 흐름을 테스트할 수 있는가? 테스트는 몇 초 안에 끝나는가?</li>
+</ul>
+<h2>해결하는 고민</h2>
+<p>2단원의 풀이에서는 응용 계층이 JSON 파일 저장소를 직접 만든다. 저장소를 DB로 바꾸려면 응용 계층 코드도 고쳐야 한다.</p>
+<p>테스트도 문제다. 주문 흐름을 테스트하려면 실제 파일을 만들어야 한다. 결제 업체가 생기면 테스트할 때마다 진짜 결제 업체를 부르게 된다.</p>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>(직접 해 본 뒤 쓴다.)</p>
+</blockquote>
+<h2>시작 코드</h2>
+<ul>
+<li>폴더: <code>code/s03_ports_adapters/start/</code> (2단원 풀이와 같다)</li>
+<li>이 단원의 규칙 파일(<code>deps_rules.json</code>)은 2단원보다 엄격하다. "응용 계층은 인프라 계층을 import하지 않는다"는 규칙이 더해졌다.</li>
+<li>그래서 의존 방향 검사 도구를 돌리면 위반이 1개 나온다. <code>application/order_service.py</code>가 <code>infrastructure.json_repository</code>를 import하기 때문이다.</li>
+</ul>
+<pre><code>python tools/check_deps.py code/s03_ports_adapters/start
+</code></pre>
+<h2>요구사항 추가와 불편한 점</h2>
+<ul>
+<li>추가할 요구사항</li>
+<li><strong>저장소를 DB로 바꾼다</strong>: JSON 파일 대신 SQLite DB에 저장한다. SQLite는 Python에 기본으로 들어 있다. 테스트는 파일을 만들지 않고 돌 수 있어야 한다. 힌트: <code>sqlite3.connect(":memory:")</code></li>
+<li><strong>결제를 한다</strong>: 주문할 때 결제 업체에 결제를 요청하고, 결제 번호를 주문과 함께 저장한다. 결제가 거절되면 주문을 저장하지 않고 <code>결제 실패: (거절 이유)</code>를 돌려준다.</li>
+<li><strong>결제 업체 두 곳</strong>: 카드사 A와 간편결제 B 가운데 설정으로 골라 쓴다. 두 업체의 코드는 함수 이름과 돌려주는 모양이 서로 다르고, 우리가 고칠 수 없다고 가정한다. 두 업체의 코드는 풀이의 <code>infrastructure/payments.py</code> 윗부분("외부 업체가 준 코드라고 가정하는 부분")을 복사해 써도 된다.</li>
+<li>고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)</li>
+<li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
+</ul>
+<p>기존 함수와 클래스의 이름, 받는 값, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 시작 코드의 테스트가 계속 통과한다.</p>
+<h2>이 단원의 구조</h2>
+<p>먼저 직접 다시 짜 본 뒤 <code>solution/</code> 폴더와 비교한다.</p>
+<table>
+<thead>
+<tr>
+<th>역할</th>
+<th>하는 일</th>
+<th>내 코드에서 맡은 곳</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>포트 (Port)</td>
+<td>저장소와 결제 서비스가 해 주어야 할 일을 약속으로 적는다. 도메인 계층에 둔다</td>
+<td></td>
+</tr>
+<tr>
+<td>어댑터 (Adapter)</td>
+<td>약속을 실제 기술로 지킨다. SQLite 저장소, 메모리 저장소, 결제 업체별 연결 코드가 여기에 있다</td>
+<td></td>
+</tr>
+<tr>
+<td>업무 흐름 (응용 계층)</td>
+<td>약속만 알고 흐름을 조립한다. 어떤 DB와 어떤 결제 업체를 쓰는지 모른다</td>
+<td></td>
+</tr>
+<tr>
+<td>조립하는 곳 (Composition Root)</td>
+<td>어떤 어댑터를 쓸지 정해서 업무 흐름에 넣어 준다. 바꿀 때는 이곳만 고친다</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>2단원과 가장 크게 달라지는 것은 화살표 방향이다. 2단원에서는 응용 계층이 인프라 계층을 불렀다. 이 단원에서는 인프라 계층이 도메인 계층의 약속을 따른다. 이렇게 방향을 뒤집는 것을 의존성 역전이라고 한다.</p>
+<h2>바꾸는 데 든 비용</h2>
+<p><strong>비교용 요구사항</strong>: "결제 업체를 하나 더 추가한다(계좌이체 C). 그리고 테스트에서는 결제 업체 대신 언제나 승인하는 가짜 결제를 쓴다."</p>
+<table>
+<thead>
+<tr>
+<th>측정할 것</th>
+<th>시작 코드에 넣었을 때</th>
+<th>풀이에 넣었을 때</th>
+<th>측정 방법</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>고친 파일 수</td>
+<td></td>
+<td></td>
+<td><code>git diff --stat</code></td>
+</tr>
+<tr>
+<td>고친 줄 수</td>
+<td></td>
+<td></td>
+<td><code>git diff --stat</code></td>
+</tr>
+<tr>
+<td>응용 계층에서 고친 줄 수</td>
+<td></td>
+<td></td>
+<td><code>git diff --stat</code></td>
+</tr>
+<tr>
+<td>테스트 실행 시간</td>
+<td></td>
+<td></td>
+<td><code>python -m unittest</code></td>
+</tr>
+<tr>
+<td>의존 방향 위반 수</td>
+<td>1개 (시작 상태)</td>
+<td>0개 (풀이 상태)</td>
+<td><code>python tools/check_deps.py 폴더</code></td>
+</tr>
+<tr>
+<td>파일이나 결제 업체 없이 테스트할 수 있는가</td>
+<td></td>
+<td></td>
+<td>직접 확인</td>
+</tr>
+</tbody>
+</table>
+<p><strong>해석</strong>: (직접 해 본 뒤 쓴다.)</p>
+<h2>생각해 볼 것</h2>
+<ol>
+<li>풀이의 <code>test_adapters.py</code>에는 저장소 세 가지에 같은 시험을 돌리는 테스트가 있다. 이 테스트가 없으면 "바꿔 끼울 수 있다"는 말을 어떻게 믿을 수 있는가?</li>
+<li>포트를 응용 계층이 아니라 도메인 계층에 둔 이유는 무엇인가? 응용 계층에 두면 무엇이 달라지는가?</li>
+<li>저장소가 하나뿐이고 바꿀 계획도 없다면, 포트와 어댑터를 나누는 비용은 얼마이고 얻는 것은 무엇인가?</li>
+<li>디자인 패턴 학습의 어댑터 단원과 이 단원의 어댑터는 무엇이 같고 무엇이 다른가?</li>
+</ol>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>전통적인 계층형 구조</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>포트와 어댑터 구조</td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>쓰면 손해인 상황</h2>
+<ul>
+<li>(직접 해 본 뒤 쓴다.)</li>
+</ul>
+<h2>비슷한 구조와의 차이</h2>
+<ul>
+<li>육각형 구조, 클린 아키텍처, 양파 구조(Onion Architecture)는 무엇이 같고 무엇이 다른가: (직접 찾아본 뒤 쓴다.)</li>
+</ul>
+<h2>실제 사례</h2>
+<ul>
+<li>(직접 찾아본 뒤 쓴다. 힌트: "hexagonal architecture"와 회사 이름으로 기술 블로그를 찾아본다. 결제 업체나 DB를 바꾼 경험을 쓴 글이 좋다.)</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>(해결하면 지우고 위 칸에 반영한다.)</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li>Alistair Cockburn, "Hexagonal Architecture" (처음 제안한 글): https://alistair.cockburn.us/hexagonal-architecture/</li>
+<li>Robert C. Martin, "The Clean Architecture": https://blog.cleancoder.com/uncle-bob/2012/08/13/the-clean-architecture.html</li>
+<li>Martin Fowler, "Inversion of Control Containers and the Dependency Injection pattern": https://martinfowler.com/articles/injection.html</li>
+<li>Python 공식 문서, <code>sqlite3</code>: https://docs.python.org/3/library/sqlite3.html</li>
+<li>『Architecture Patterns with Python』 2장(저장소)과 3장(결합도와 추상화): https://www.cosmicpython.com/book/preface.html</li>
+</ul>
+</main>
+</body>
+</html>

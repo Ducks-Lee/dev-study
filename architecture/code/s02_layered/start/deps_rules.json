@@ -1,0 +1,9 @@
+{
+  "layers": ["domain", "application", "infrastructure", "presentation"],
+  "forbidden": {
+    "domain": ["application", "infrastructure", "presentation", "json", "sqlite3", "pathlib", "os"],
+    "application": ["presentation"],
+    "infrastructure": ["application", "presentation"],
+    "presentation": ["infrastructure"]
+  }
+}
