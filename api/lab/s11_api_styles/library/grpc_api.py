@@ -8,12 +8,17 @@
 
 오류 대응: NotFound → NOT_FOUND, Unauthenticated → UNAUTHENTICATED, InvalidInput → INVALID_ARGUMENT.
 인증: 메타데이터 authorization: Bearer <토큰>(HTTP 헤더와 같은 형식). 연결은 TLS 없는 연결(add_insecure_port)이다.
-마감 시각(deadline): 클라이언트가 timeout 을 주면 grpcio 가 시간을 잰다. 서버는 context.time_remaining() 과
-context.is_active() 로 "이미 기다리는 사람이 없는 일"을 멈춘다.
+마감 시각(deadline): 클라이언트가 timeout 을 주면 grpcio 가 시간을 잰다. 마감이 지나면 클라이언트는 곧바로
+DEADLINE_EXCEEDED 를 받는다. 서버 쪽에서 이 예제가 멈추는 것은 두 가지뿐이다.
+- 단항 호출: 처리를 시작하기 전에 남은 시간이 없으면 시작하지 않는다
+- 스트리밍: 이벤트 사이에 기다리는 동안 호출이 끝나면(마감, 클라이언트 취소) context.add_callback 으로 바로 깨어나
+  다음 이벤트를 만들지 않는다
+이미 시작한 저장소 호출(SQL)은 마감이 지나도 끝까지 돈다. SQL 실행 시간 제한(statement_timeout)을 남은 시간에 맞춰
+주지 않았기 때문이다(11-api-styles.md "마감 시각" 절의 한계).
 """
 
 import logging
-import time
+import threading
 
 import grpc
 from google.protobuf.message import DecodeError
@@ -90,16 +95,23 @@ class LibraryServicer:
     def WatchRentalEvents(self, request, context):
         if request is _UNREADABLE:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "요청 메시지를 읽을 수 없습니다")
+        ended = threading.Event()
+        context.add_callback(ended.set)  # 호출이 끝나면(마감, 취소, 정상 종료) grpcio 가 부른다
         try:
             events = self.svc.rental_events(self._viewer(context), request.member_id, request.after_id)
         except Exception as e:
             context.abort(*self._status(e))
         for event in events:
-            if self.event_delay:
-                time.sleep(self.event_delay)  # 실험용: 이벤트가 천천히 생기는 상황을 흉내 낸다
-            if not context.is_active():       # 클라이언트가 떠났거나 마감이 지났으면 더 보내지 않는다
+            # 실험용 지연: 이벤트가 천천히 생기는 상황을 흉내 낸다. 기다리는 도중 호출이 끝나면 바로 깨어난다
+            if self.event_delay and ended.wait(self.event_delay):
                 return
-            yield pb.RentalEvent(id=event.id, book_id=event.book_id, kind=event.kind, at=event.at.isoformat())
+            if not context.is_active():  # 클라이언트가 떠났거나 마감이 지났으면 더 보내지 않는다
+                return
+            try:  # 첫 이벤트를 보낸 뒤에 난 오류도 같은 규칙으로 바꾼다(내부 메시지가 UNKNOWN 으로 새지 않게)
+                message = pb.RentalEvent(id=event.id, book_id=event.book_id, kind=event.kind, at=event.at.isoformat())
+            except Exception as e:
+                context.abort(*self._status(e))
+            yield message
 
 
 def add_to_server(server: grpc.Server, servicer: LibraryServicer) -> None:

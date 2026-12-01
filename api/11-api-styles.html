@@ -183,6 +183,12 @@
 </tr>
 </tbody>
 </table>
+<ul>
+<li>"남의 것"을 gRPC에서도 <code>NOT_FOUND</code>로 답하는 것은 이 예제가 고른 정책이다. 6단계 REST의 기본값(남의 대여 기록에 404, 있는지도 숨김)과 맞췄다. gRPC 상태 코드 안내(<code>google/rpc/code.proto</code>의 설명과 같다)는 다르게 권한다. 사용자 무리 전체를 막을 때(기능을 일부에게만 먼저 여는 경우 등)는 <code>NOT_FOUND</code>를 써도 되지만, 무리 안의 일부 사용자만 막는 사용자별 접근 제어라면 <code>PERMISSION_DENIED</code>를 써야 한다고 적는다. 이 예제의 "본인 또는 관리자만"은 사용자별 접근 제어에 해당하므로 안내와 다르다.</li>
+<li>얻는 것: 다른 회원 번호가 있는지 없는지를 응답으로 알아낼 수 없다. 세 방식의 답이 같은 뜻이 된다.</li>
+<li>잃는 것: 서버 지표에서 "권한 없음"과 "정말 없음"이 섞인다. 호출하는 쪽도 둘을 구분하지 못한다.</li>
+<li>안내를 따르려면 응용 계층이 "남의 것"을 따로 알리는 오류를 내고, gRPC만 <code>PERMISSION_DENIED</code>로 바꾸면 된다. 그때도 메시지는 같게 두어 있는지 없는지는 숨길 수 있다. 이 예제는 바꾸지 않았다.</li>
+</ul>
 </section>
 <section class="card">
 <h3>스키마를 바꾸는 규칙</h3>
@@ -268,7 +274,7 @@
 </table>
 <ul>
 <li>의존 방향: 표현 → 응용 → 도메인. 세 표현 계층 파일(<code>rest_api.py</code>, <code>graphql_api.py</code>, <code>grpc_api.py</code>)은 서로를 불러오지 않고, 인프라도 불러오지 않는다. <code>test_layers.py</code>가 정해 둔 파일들의 직접 import를 읽어 확인한다. 간접 의존까지 보지는 않는다. HTTP 조립 지점(<code>main.py</code>)은 GraphQL 요청의 로그인 확인에 <code>rest_api.py</code>의 함수를 함께 쓴다.</li>
-<li>시험 107개(<code>python -W ignore -m unittest -v</code>). 세 방식이 같은 화면을 내는지(<code>test_parity.py</code>), GraphQL 권한과 제한(<code>test_graphql.py</code>), gRPC 마감과 상태 코드(<code>test_grpc.py</code>), PostgreSQL에서 SQL 문 수(<code>test_pg.py</code>), 설정 검사(<code>test_config.py</code>)를 본다.</li>
+<li>시험 123개(<code>python -W ignore -m unittest -v</code>). 세 방식이 같은 화면을 내는지(<code>test_parity.py</code>), GraphQL 권한과 제한(<code>test_graphql.py</code>), gRPC 마감과 상태 코드(<code>test_grpc.py</code>), PostgreSQL에서 SQL 문 수(<code>test_pg.py</code>), 설정 검사(<code>test_config.py</code>)를 본다.</li>
 </ul>
 </section>
 <section class="card">
@@ -314,13 +320,27 @@
 <li>지키는 것</li>
 <li>권한: <code>member</code>와 그 아래 필드(<code>rentals</code>, <code>fee</code>, <code>recommendations</code>)는 리졸버마다 응용 계층의 권한 확인을 거친다. 남의 회원 번호를 물으면 <code>data.member</code>는 <code>null</code>, <code>errors</code>에 <code>NOT_FOUND</code>가 온다(없는 회원과 같은 답). 책 → 저자 → 책 경로에는 회원과 대여 필드가 없어, 지금 스키마에는 공개 필드로 돌아 들어갈 길이 없다. 스키마에 필드를 더할 때마다 이 점을 다시 봐야 한다. 권한 판단은 서명된 토큰의 역할을 믿는다(<code>make_token.py</code>는 실습용 발급기다).</li>
 <li>N+1: 설정 <code>BOOKS_GRAPHQL_LOADER</code>로 DataLoader(기본)와 하나씩 읽기(<code>naive</code>, 비교용)를 바꾼다.</li>
-<li>비싼 쿼리: 실행 전에 문서만 보고 거절한다. 깊이 8, 별칭 30개, 비용 2,000, 토큰 2,000개가 기본값이다. 비용은 필드 하나를 1로 치고, 목록 아래 필드는 목록에서 나올 수 있는 개수만큼 곱한다(<code>first</code>나 <code>limit</code> 인자, 인자가 변수면 그 인자의 상한, 인자를 생략한 추천은 기본값 5, 인자가 없는 목록은 10으로 친다). 인자가 없는 목록(<code>Author.books</code>, <code>Member.rentals</code>)은 저장소가 10개로 자르지 않으므로 10은 상한이 아니라 추정이다. 실제 데이터가 10건을 넘으면 비용을 적게 센다(예제 데이터는 저자마다 책 5권, 회원마다 반납하지 않은 대여 3건 이하). 이름 있는 조각, 인라인 조각(<code>... on Book</code>), 스키마 조회 필드(<code>__schema</code> 아래)도 비용에 넣는다(시험으로 확인).</li>
+<li>비싼 쿼리: 실행 전에 문서만 보고 거절한다. 깊이 8, 별칭 30개, 비용 2,000, 토큰 2,000개가 기본값이다. 비용은 필드 하나를 1로 치고, 목록 아래 필드는 목록에서 나올 수 있는 개수만큼 곱한다. 개수는 <code>first</code>나 <code>limit</code> 인자로 정하고, 인자가 변수면 그 인자의 상한으로, 인자를 생략하면 기본값(추천 5, 그 밖의 목록 10)으로 친다.<ul>
+<li>목록마다 상한이 있고, 리졸버가 실제로 그 상한 안으로 자른다. 책 목록과 저자 목록(<code>books</code>, <code>authors</code>)은 <code>first</code> 100까지, 추천은 20권까지, 저자의 책과 회원의 대여(<code>Author.books</code>, <code>Member.rentals</code>)는 <code>first</code> 50까지다(기본 10). 그래서 비용은 "응답에 담길 수 있는 필드 수"의 상한이다. 저자의 책과 회원의 대여에는 처음에 <code>first</code> 인자가 없어서, 비용 계산이 10으로 친 목록을 실제로는 끝까지 담았다(2회차 교차검토에서 고쳤다).</li>
+<li>스키마 조회 필드(<code>__schema</code> 아래)의 목록은 이 스키마에서 가장 긴 목록의 길이(지금 21)로 친다. 스키마 안의 타입이 18개라, 처음처럼 10으로 치면 실제보다 적게 셌다.</li>
+<li>비용은 추정 비용이다. 실제로 응답에 담기는 필드 수는 데이터에 따라 훨씬 작다. 예를 들어 <code>{ authors(first: 10) { books { id author { name } } } }</code>의 비용은 311이지만, 예제 데이터(저자마다 책 5권)에서 실제 응답의 필드는 161개다. 시험(<code>test_cost_is_an_upper_bound_of_resolved_fields</code>)이 "실제 ≤ 비용"을 확인한다.</li>
+<li>저장소가 읽는 행 수는 비용과 따로다. 저자의 책은 저자 번호를 모아 한 번에 읽는데, 저자마다 책을 모두 읽은 뒤 응답에서 <code>first</code>권으로 자른다. 저자 한 명이 책을 아주 많이 가졌다면 비용은 작아도 DB는 많이 읽는다. 저자마다 앞에서 몇 권만 읽는 SQL(창 함수 등)로 바꾸면 줄일 수 있지만 이 예제는 바꾸지 않았다.</li>
+<li>이름 있는 조각, 인라인 조각(<code>... on Book</code>), 스키마 조회 필드도 비용에 넣는다(시험으로 확인).</li>
+</ul>
+</li>
 <li>깊이·별칭·비용은 strawberry의 확장(<code>QueryDepthLimiter</code>, <code>MaxAliasesLimiter</code>) 대신 직접 만든 검증 규칙(<code>limit_rule</code>)으로 잰다. 두 확장은 조각(fragment)을 만날 때마다 다시 펼쳐서, 조각 폭탄에서 검사 시간이 크게 늘었다(실험 4). 직접 만든 규칙은 조각을 이름별로 한 번만 계산해 기억한다.</li>
 <li>스키마 조회는 기본으로 껐다(<code>BOOKS_GRAPHQL_INTROSPECTION=on</code>으로 연다). <code>__typename</code>은 쓸 수 있다.</li>
 <li>예상하지 못한 오류의 메시지는 감춘다(strawberry 기본은 예외 메시지를 그대로 보낸다. 직접 확인). 검증 오류와 응용 계층 오류는 그대로 보낸다.</li>
 <li>요청 본문은 64KB까지 받는다. 아주 긴 쿼리 글은 파싱 전에 413으로 거절한다. <code>GET /graphql?query=…</code>처럼 주소의 <code>?</code> 뒤에 쿼리를 넣으면 본문 한도가 닿지 않으므로, <code>?</code> 뒤는 8KB까지로 따로 막았다(넘으면 414).</li>
-<li>strawberry 0.343.1에서 직접 확인하고 막은 것 세 가지. ① 본문이 <code>null</code>, 숫자, 문자열 같은 JSON이면 500이 났다. 객체가 아니면 400으로 거절하게 했다. ② <code>[[[[…]]]]</code>처럼 아주 깊게 겹친 JSON 본문도 500이 났다(파이썬 <code>json</code>의 <code>RecursionError</code>). 400으로 바꿨다. ③ <code>PUT /graphql</code>의 405 응답에 <code>Allow: GET</code>만 붙었다. <code>GET, POST</code>로 고쳤다.</li>
-<li>저장해 둔 쿼리(<code>GET /graphql/persisted/home?variables=…</code>): 앱은 쿼리 글 대신 이름만 보낸다. 서버는 아는 쿼리만 실행하고, 응답에 <code>ETag</code>와 <code>Cache-Control</code>을 붙인다. 로그인한 요청은 <code>private, no-cache</code>, 로그인하지 않은 요청은 <code>public, max-age=60</code>, 오류가 섞인 응답은 <code>no-store</code>다. 오류가 섞인 응답에는 <code>If-None-Match</code>가 맞아도 304를 보내지 않는다. 9단계와는 규칙이 다르다. 9단계는 인증한 요청의 응답에 <code>no-store</code>를 줬다(쿠키 인증이 있어서). 여기는 <code>Bearer</code> 토큰만 쓰므로, 로그인한 정상 응답을 브라우저에만 두고 <code>ETag</code>로 다시 물을 수 있게 <code>private, no-cache</code>로 정했다(이 예제가 정한 값).</li>
+<li>strawberry 0.343.1에서 직접 확인하고 막은 것<ol>
+<li>본문이 <code>null</code>, 숫자, 문자열 같은 JSON이면 500이 났다. 객체가 아니면 400으로 거절하게 했다.</li>
+<li><code>[[[[…]]]]</code>처럼 아주 깊게 겹친 JSON 본문도 500이 났다(파이썬 <code>json</code>의 <code>RecursionError</code>). 400으로 바꿨다.</li>
+<li>UTF-8이 아닌 바이트와, 4,300자리가 넘는 정수(파이썬의 정수 문자열 변환 한도)도 500이 났다. strawberry는 JSON 문법 오류만 400으로 바꾸고 다른 값 오류는 그대로 올리기 때문이다. 400으로 바꿨다. <code>GET /graphql</code>의 <code>variables</code>도 같은 길을 거친다.</li>
+<li><code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>의 405 응답에 <code>Allow: GET</code>만 붙었고, <code>HEAD</code>와 <code>OPTIONS</code>도 그랬다. 모두 <code>Allow: GET, POST</code>로 고쳤다.</li>
+<li>실행 전에 멈춘 오류(문법, 검증, 빠진 변수)에도 <code>"data": null</code>을 넣었다. GraphQL 명세(7.1.6절)는 실행 전 오류면 응답에 <code>data</code>가 없어야 한다고 적는다. <code>data</code>를 빼게 했다. 실행 중 오류는 그대로 <code>data</code>가 있다(예: <code>{"member": null}</code>).</li>
+</ol>
+</li>
+<li>저장해 둔 쿼리(<code>GET /graphql/persisted/home?variables=…</code>): 앱은 쿼리 글 대신 이름만 보낸다. 서버는 아는 쿼리만 실행하고, 응답에 <code>ETag</code>와 <code>Cache-Control</code>을 붙인다. 로그인한 요청은 <code>private, no-cache</code>, 로그인하지 않은 요청은 <code>public, max-age=60</code>, 오류가 섞인 응답은 <code>no-store</code>다. 오류가 섞인 응답에는 <code>If-None-Match</code>가 맞아도 304를 보내지 않는다. <code>If-None-Match</code>가 여러 줄로 오면 모두 이어 읽고(RFC 9110 5.3절), <code>*</code>는 혼자 올 때만 "무엇이든 맞음"으로 본다. 9단계와는 규칙이 다르다. 9단계는 인증한 요청의 응답에 <code>no-store</code>를 줬다(쿠키 인증이 있어서). 여기는 <code>Bearer</code> 토큰만 쓰므로, 로그인한 정상 응답을 브라우저에만 두고 <code>ETag</code>로 다시 물을 수 있게 <code>private, no-cache</code>로 정했다(이 예제가 정한 값).</li>
 <li>저장해 둔 쿼리 주소를 더해도 <code>/graphql</code>은 아무 쿼리나 계속 받는다. 그쪽의 비싼 쿼리는 위의 제한이 막는다. 저장해 둔 쿼리만 받게 하려면 <code>/graphql</code>을 닫아야 한다. 등록한 <code>home</code>도 대여 수와 추천 후보 수에 따라 일이 늘어난다.</li>
 </ul>
 </section>
@@ -353,8 +373,12 @@ service LibraryService {
 <li>만든 코드(<code>library_pb2_grpc.py</code>)의 등록 함수 대신 처리기를 직접 등록했다. 이유는 둘이다(둘 다 직접 확인).</li>
 <li>요청 바이트를 읽지 못하면 grpcio는 <code>INTERNAL</code>로 답한다. <code>INTERNAL</code>은 HTTP 500에 해당하므로, 요청 잘못인 <code>INVALID_ARGUMENT</code>로 바꿨다.</li>
 <li>처리기에서 예상하지 못한 예외가 나면 grpcio는 <code>UNKNOWN</code>과 함께 예외 메시지를 보낸다. 내부 사정이 새지 않게 <code>INTERNAL</code>과 짧은 메시지로 바꿨다.</li>
-<li>서버 스트리밍은 이벤트를 보내기 전에 <code>context.is_active()</code>를 보고, 클라이언트가 떠났거나 마감이 지났으면 멈춘다.</li>
-<li>연체료 합계의 값 범위는 방식마다 다르다. GraphQL <code>Int</code>는 32비트(약 21억까지, GraphQL 명세), gRPC는 <code>int64</code>, REST는 파이썬 정수다. 21억을 넘는 합계면 세 방식이 같은 답을 내지 못한다. 예제 데이터에는 그런 값이 없어 확인하지 않았다.</li>
+<li>첫 이벤트를 보낸 뒤에 난 예외도 <code>INTERNAL</code>과 짧은 메시지로 바꾼다. 처음에는 이벤트 목록을 읽는 부분만 감싸서, 두 번째 이벤트를 만들다 난 예외가 <code>UNKNOWN</code>과 내부 메시지로 나갔다(2회차 교차검토에서 재현하고 고쳤다. <code>test_grpc.py</code>의 <code>MaskedStream</code>).</li>
+<li>마감 시각에 서버가 하는 일</li>
+<li>단항 호출: 처리를 시작하기 전에 남은 시간이 없으면 시작하지 않는다.</li>
+<li>서버 스트리밍: 이벤트 사이에 기다리는 동안 호출이 끝나면(마감, 클라이언트 취소) <code>context.add_callback</code>으로 바로 깨어나 다음 이벤트를 만들지 않는다. 보내기 전에도 <code>context.is_active()</code>를 본다.</li>
+<li>멈추지 않는 것: 이미 시작한 저장소 호출(SQL)은 마감이 지나도 끝까지 돈다. SQL 실행 시간 제한(<code>statement_timeout</code>)을 남은 시간에 맞춰 주지 않았기 때문이다. 클라이언트는 마감에 맞춰 <code>DEADLINE_EXCEEDED</code>를 받지만, 서버의 DB 작업은 그 뒤에도 이어질 수 있다. 남은 시간을 DB 시간 제한에 넘기는 일은 이 예제에서 하지 않았다.</li>
+<li>연체료 합계의 값 범위는 방식마다 다르다. GraphQL <code>Int</code>는 32비트(약 21억까지, GraphQL 명세), gRPC는 <code>int64</code>, REST는 파이썬 정수다. 21억을 넘는 합계면 세 방식이 같은 답을 내지 못한다. 예제 데이터에는 그런 값이 없어서, 시험(<code>test_parity.py</code>의 <code>test_fee_over_32_bits_differs_by_style</code>)에서 날짜를 9999년으로 옮겨 만들었다. REST와 gRPC는 같은 합계를 줬고, GraphQL은 <code>Int cannot represent …</code> 오류와 <code>"member": null</code>을 줬다.</li>
 </ul>
 </section>
 <h2>실험 전 내 예상 (직접 쓰기)</h2>
@@ -414,6 +438,7 @@ service LibraryService {
 <ul>
 <li>환경: 한 대의 개발용 PC(Windows 11), Python 3.14.6, FastAPI 0.162.2, uvicorn 0.54.0, httpx 0.28.1, strawberry-graphql 0.343.1, graphql-core 3.3.2, grpcio 1.86.0, protobuf 7.36.2(구현: upb), PostgreSQL 17.12(Docker, api-lab, 5470번 포트, 시험 전용 DB <code>library_s11_test</code>)</li>
 <li>데이터: 저자 10명, 책 50권, 회원 5명(1–4번 일반, 5번 관리자), 대여 6건. 1번 회원은 반납하지 않은 대여 3건(연체 11일, 0일, 3일), 추천 5권</li>
+<li>서버 설정: 셸에 남아 있는 <code>BOOKS_*</code> 환경 변수는 실험 서버에 물려주지 않고 기본값(DataLoader, 제한 켬, 깊이 8, 비용 2,000, 스키마 조회 끔)으로 고정한다. 시간과 바이트를 재는 서버와 SQL 문 수를 세는 앱이 다른 설정으로 돌지 않게 하려는 것이다. 결과 파일 머리에 이 설정을 적는다.</li>
 <li>실행한 명령 (<code>api/lab/s11_api_styles</code> 폴더에서)</li>
 </ul>
 <pre><code>docker compose -p api-lab -f ../docker-compose.yml up -d --wait
@@ -425,19 +450,20 @@ python external_check.py --out external_results.txt
 <li>범위와 한계</li>
 <li>클라이언트(실험 스크립트), HTTP 서버(uvicorn, REST와 GraphQL), gRPC 서버를 같은 PC에서 각각 다른 프로세스로 띄우고 루프백(127.0.0.1)으로 통신한다. 실제 네트워크의 대역폭, 손실, 혼잡은 없다.</li>
 <li>왕복 지연은 클라이언트와 서버 사이에 둔 TCP 중계기로 흉내 냈다. 중계기는 받은 덩어리마다 "받은 시각 + 25ms"가 될 때까지 기다렸다가 넘긴다(한 방향 25ms, 요청 하나의 왕복에 50ms). 덩어리마다 시각을 따로 재므로, 한 연결에 여러 덩어리가 이어 와도 지연이 쌓이지 않는다. 대역폭 제한은 흉내 내지 않는다.</li>
-<li>중계기의 실제 지연은 50ms보다 조금 컸다. 가장 작은 요청(<code>GET /books/1</code>)의 중앙값이 7.04ms에서 61.94ms가 되어 54.89ms 늘었다(두 중앙값은 결과 파일에 소수 둘째 자리까지 반올림해 적혀, 빼기가 0.01ms 어긋난다. 아래에서는 약 55ms로 쓴다)(추측: 스레드 깨우기와 Windows 타이머 오차).</li>
+<li>중계기의 실제 지연은 50ms보다 조금 컸다. 가장 작은 요청(<code>GET /books/1</code>)의 중앙값이 5.92ms에서 60.28ms가 되어 54.36ms 늘었다. 아래에서는 약 54ms로 쓴다(추측: 50ms보다 큰 부분은 스레드 깨우기와 Windows 타이머 오차).</li>
 <li>TCP 연결을 맺는 단계에는 지연을 넣지 않았다. 시간을 재기 전에 예열 요청으로 연결을 미리 열어 두므로, 잰 시간에는 연결 맺기가 들어가지 않는다. TLS는 쓰지 않았다. 실제 모바일 환경에서는 연결 맺기와 TLS 악수가 더해진다.</li>
 <li>HTTP는 HTTP/1.1(uvicorn <code>--http h11</code>), gRPC는 HTTP/2다. 압축은 어느 쪽도 켜지 않았다.</li>
 <li>바이트는 중계기를 지난 TCP 데이터(HTTP 헤더와 본문, HTTP/2 프레임)다. TCP/IP 헤더는 세지 않았다.</li>
 <li>데이터가 작다(대여 3건, 추천 5권). 화면이 커지면 요청 수, 바이트, SQL 문 수가 달라진다. 실험 1의 표 아래에 요청 수 계산식을 적었다.</li>
 <li>시간을 재는 실험(1, 3, 4, 6, 7)은 3회차로 나눠 적었다. 회차마다 예열한 뒤 여러 번 재서 최소 / 중앙값 / 90% / 최대를 적었다. 실험 1은 회차마다 방식 순서를 돌렸다.</li>
 <li>시간을 재지 않는 결과(요청 수, 바이트, SQL 문 수, 상태 코드, 크기)는 스크립트 안에서 두 번 돌려 같은지 확인하고 한 번만 적었다.</li>
-<li>실험 스크립트는 결과 파일을 UTF-8로 직접 쓴다. <code>PYTHONIOENCODING</code> 없이 실행해도 끝까지 돈다. 걸린 시간은 214초(3분 34초)였다.</li>
+<li>실험 스크립트는 결과 파일을 UTF-8로 직접 쓴다. <code>PYTHONIOENCODING</code> 없이 실행해도 끝까지 돈다. 걸린 시간은 213초(3분 33초)였다.</li>
 <li>결과 원본: <code>lab/s11_api_styles/results.txt</code>, <code>lab/s11_api_styles/external_results.txt</code></li>
 </ul>
 <section class="card">
 <h3>실험 1. 회원 홈 화면 하나 (uvicorn, gRPC 서버, PostgreSQL, 지연 중계기)</h3>
 <p>여섯 가지로 같은 화면을 가져왔다. 클라이언트가 응답을 같은 모양으로 바꾼 뒤 비교하면 여섯 가지 모두 같다(<code>test_parity.py</code>가 확인). 원본 응답의 필드는 서로 다르다. 예를 들어 GraphQL 쿼리는 통화(<code>currency</code>)를 묻지 않는다.</p>
+<p><code>test_parity.py</code>가 보장하는 범위는 "예제 데이터에서, 성공한 응답을 화면 모양으로 맞춘 결과가 같다"까지다. 화면 모양으로 맞출 때 통화를 버리므로, 통화(세 방식 모두 <code>KRW</code>), 숫자 범위(32비트를 넘는 연체료), 로그인하지 않았을 때(세 방식 모두 "로그인 필요")는 같은 파일의 <code>BeyondScreen</code>에서 방식마다 기대값을 따로 적어 확인한다.</p>
 <p>요청 수와 바이트(지연 없음, 예열 뒤 10번 재서 가장 자주 나온 값):</p>
 <table>
 <thead>
@@ -502,7 +528,9 @@ python external_check.py --out external_results.txt
 </tbody>
 </table>
 <ul>
-<li>REST 여러 번의 요청 수 = 회원 1 + 대여 목록 1 + 책(대여 건수) + 저자(서로 다른 저자 수) + 연체료 1 + 추천 1. 이 데이터에서는 1 + 1 + 3 + 3 + 1 + 1 = 10이다. 대여가 늘면 책과 저자 요청이 그만큼 는다.</li>
+<li>REST 여러 번의 요청 수 = 회원 1 + 대여 목록 1 + 책 + 저자 + 연체료 1 + 추천 1. 책과 저자는 아래처럼 센다. 이 데이터에서는 1 + 1 + 3 + 3 + 1 + 1 = 10이다. 대여가 늘면 책과 저자 요청이 그만큼 는다.</li>
+<li>책: 차례로 보내는 클라이언트는 반납하지 않은 대여 건마다 한 번, 동시에 보내는 클라이언트는 서로 다른 책 번호마다 한 번 부른다. 같은 책을 두 건 빌린 회원이면 두 수가 다르다. 이 데이터는 대여 3건이 모두 다른 책이다.</li>
+<li>저자: 두 클라이언트 모두 "대여한 책의 저자와 추천 책의 저자"에서 겹치는 것을 뺀 수만큼 부른다. 이 데이터는 추천 책 5권의 저자가 모두 대여한 책의 저자와 겹쳐 3번이다.</li>
 <li>SQL 문 수는 시간과 바이트를 잰 서버가 아니라, 같은 프로세스에 띄운 앱과 gRPC 서버에서 따로 셌다. 저장소가 SQL을 보내기 직전에 센 값이다.</li>
 <li>gRPC 바이트는 같은 연결의 세 번째 호출부터 잰 값이다. HTTP/2 헤더 압축(HPACK) 덕분에 두 번째 호출부터 헤더가 작아진다. 가끔 호출과 상관없는 HTTP/2 제어 프레임이 끼어 17–30바이트가 더 세어져서, 가장 자주 나온 값을 적었다.</li>
 </ul>
@@ -524,71 +552,71 @@ python external_check.py --out external_results.txt
 <tr>
 <td>0ms</td>
 <td>1</td>
-<td>64.6</td>
-<td>48.4</td>
-<td>10.5</td>
-<td>23.6</td>
-<td>26.0</td>
-<td>5.7</td>
+<td>70.7</td>
+<td>51.1</td>
+<td>10.8</td>
+<td>31.5</td>
+<td>22.8</td>
+<td>6.8</td>
 </tr>
 <tr>
 <td>0ms</td>
 <td>2</td>
-<td>70.1</td>
-<td>43.1</td>
-<td>10.4</td>
-<td>23.4</td>
-<td>22.1</td>
-<td>5.5</td>
+<td>75.7</td>
+<td>48.1</td>
+<td>11.6</td>
+<td>21.6</td>
+<td>18.9</td>
+<td>8.6</td>
 </tr>
 <tr>
 <td>0ms</td>
 <td>3</td>
-<td>74.7</td>
-<td>45.2</td>
-<td>11.4</td>
-<td>23.2</td>
-<td>23.4</td>
-<td>6.4</td>
+<td>69.5</td>
+<td>46.9</td>
+<td>11.7</td>
+<td>26.3</td>
+<td>19.4</td>
+<td>6.3</td>
 </tr>
 <tr>
 <td>50ms</td>
 <td>1</td>
-<td>627.6</td>
-<td>220.1</td>
-<td>67.2</td>
-<td>79.7</td>
-<td>80.3</td>
-<td>65.7</td>
+<td>624.7</td>
+<td>216.3</td>
+<td>69.6</td>
+<td>83.0</td>
+<td>81.0</td>
+<td>62.6</td>
 </tr>
 <tr>
 <td>50ms</td>
 <td>2</td>
-<td>623.9</td>
-<td>218.3</td>
-<td>67.6</td>
-<td>80.6</td>
-<td>79.1</td>
-<td>62.4</td>
+<td>618.7</td>
+<td>215.5</td>
+<td>67.2</td>
+<td>82.3</td>
+<td>74.8</td>
+<td>64.4</td>
 </tr>
 <tr>
 <td>50ms</td>
 <td>3</td>
-<td>623.6</td>
-<td>216.6</td>
-<td>68.0</td>
-<td>81.2</td>
-<td>81.1</td>
-<td>64.6</td>
+<td>621.8</td>
+<td>217.9</td>
+<td>66.1</td>
+<td>78.5</td>
+<td>80.2</td>
+<td>64.1</td>
 </tr>
 </tbody>
 </table>
 <p>(최소, 90%, 최대는 결과 원본에 있다.)</p>
 <ul>
 <li>결과 해석</li>
-<li>왕복 지연이 생기면 요청 수가 시간을 정했다. REST 10번을 차례로 보내면 중앙값 623.6–627.6ms였다. 왕복 하나에 약 55ms(중계기 확인 값)이므로 10번이면 약 549ms다. 나머지에는 서버 처리, 클라이언트 처리, 중계기의 대기가 섞여 있다(추측: 나눠 재지 않았다). 같은 10번을 동시에 보내도 216.6–220.1ms였다. 앞 응답을 봐야 다음 번호를 알기 때문에 세 차례가 남는다. 세 차례 × 약 55ms = 약 165ms에 나머지 시간이 더해진 값이다.</li>
-<li>요청 한 번인 방식(묶음 주소, GraphQL, gRPC)은 지연이 있어도 62.4–81.2ms였다. 차례로 보낸 REST의 약 8분의 1에서 10분의 1이다.</li>
-<li>요청 수가 같아도 차이가 났다. 지연이 없을 때 묶음 주소 10.4–11.4ms, GraphQL POST 23.2–23.6ms, gRPC 5.5–6.4ms였다. 이 차이에는 세 가지가 섞여 있어, 방식 하나의 효과로 나눠 말할 수 없다.<ol>
+<li>왕복 지연이 생기면 요청 수가 시간을 정했다. REST 10번을 차례로 보내면 중앙값 618.7–624.7ms였다. 왕복 하나에 약 54ms(중계기 확인 값)이므로 10번이면 약 544ms다. 나머지에는 서버 처리, 클라이언트 처리, 중계기의 대기가 섞여 있다(추측: 나눠 재지 않았다). 같은 10번을 동시에 보내도 215.5–217.9ms였다. 앞 응답을 봐야 다음 번호를 알기 때문에 세 차례가 남는다. 세 차례 × 약 54ms = 약 163ms에 나머지 시간이 더해진 값이다.</li>
+<li>요청 한 번인 방식(묶음 주소, GraphQL, gRPC)은 지연이 있어도 62.6–83.0ms였다. 차례로 보낸 REST의 약 7.5분의 1에서 10분의 1이다.</li>
+<li>요청 수가 같아도 차이가 났다. 지연이 없을 때 묶음 주소 10.8–11.7ms, GraphQL POST 21.6–31.5ms, gRPC 6.3–8.6ms였다. 이 차이에는 세 가지가 섞여 있어, 방식 하나의 효과로 나눠 말할 수 없다.<ol>
 <li>서버 안의 SQL 문 수: 묶음 주소와 gRPC는 <code>home_screen</code> 하나(SQL 5개)를 부른다. GraphQL은 필드마다 리졸버가 따로 응용 계층을 부르고, 회원 필드(<code>rentals</code>, <code>fee</code>, <code>recommendations</code>)마다 권한을 다시 확인하느라 회원과 대여를 다시 읽어 SQL이 11개였다(회원 조회 4, 대여 조회 3, 책 조회 2, 추천 후보 조회 1, 저자 조회 1. 메모리 저장소로 메서드마다 세어 직접 확인).</li>
 <li>프레임워크 처리: strawberry가 쿼리를 파싱하고 검증하고 실행하는 시간. FastAPI의 JSON 응답과 grpcio의 protobuf 응답 처리의 차이.</li>
 <li>전송: HTTP/1.1 + JSON과 HTTP/2 + protobuf의 차이.</li>
@@ -675,56 +703,56 @@ python external_check.py --out external_results.txt
 <td>책 50권과 저자</td>
 <td>하나씩(naive)</td>
 <td>51</td>
-<td>61.1</td>
-<td>54.4</td>
-<td>43.5</td>
+<td>46.7</td>
+<td>44.3</td>
+<td>43.2</td>
 </tr>
 <tr>
 <td>책 50권과 저자</td>
 <td>DataLoader</td>
 <td>2</td>
-<td>22.1</td>
-<td>22.5</td>
-<td>22.5</td>
+<td>19.4</td>
+<td>27.2</td>
+<td>19.0</td>
 </tr>
 <tr>
 <td>책 50권과 저자, 저자의 책</td>
 <td>하나씩</td>
 <td>101</td>
-<td>76.0</td>
-<td>78.4</td>
-<td>79.5</td>
+<td>89.9</td>
+<td>75.8</td>
+<td>84.0</td>
 </tr>
 <tr>
 <td>책 50권과 저자, 저자의 책</td>
 <td>DataLoader</td>
 <td>3</td>
-<td>34.2</td>
-<td>32.8</td>
-<td>38.4</td>
+<td>38.7</td>
+<td>30.2</td>
+<td>36.5</td>
 </tr>
 <tr>
 <td>회원 홈 화면</td>
 <td>하나씩</td>
 <td>20</td>
-<td>27.7</td>
-<td>28.2</td>
-<td>25.3</td>
+<td>25.9</td>
+<td>29.6</td>
+<td>26.6</td>
 </tr>
 <tr>
 <td>회원 홈 화면</td>
 <td>DataLoader</td>
 <td>11</td>
-<td>25.2</td>
-<td>27.8</td>
-<td>20.7</td>
+<td>23.2</td>
+<td>25.3</td>
+<td>23.1</td>
 </tr>
 </tbody>
 </table>
 <ul>
 <li>결과 해석</li>
 <li>하나씩 읽으면 SQL 문 수가 책 수만큼 늘었다(50권이면 1 + 50 = 51). 한 단계 더 겹치면 101이 됐다. DataLoader는 겹친 단계마다 한 번으로 모았다(2개, 3개).</li>
-<li>시간은 DataLoader 쪽이 약 2–3배 빨랐다(중앙값 기준 1.9–2.8배). PostgreSQL이 같은 PC의 Docker라 SQL 문 하나의 왕복이 짧다. DB가 다른 서버에 있으면 차이가 커질 것이다(추측: 측정하지 않았다. GraphQL은 조회를 스레드로 넘기므로 일부 왕복은 겹칠 수 있어, SQL 문 수에 그대로 비례하지는 않을 수 있다).</li>
+<li>책 목록 두 쿼리(SQL 51개 대 2개, 101개 대 3개)에서는 DataLoader 쪽이 같은 회차의 중앙값 기준 1.6–2.5배 빨랐다. 회원 홈 화면(SQL 20개 대 11개)에서는 1.12–1.17배로 차이가 작았다. 줄어든 SQL 문이 9개뿐이고, 남은 시간 대부분이 strawberry 실행과 권한 확인 조회이기 때문으로 보인다(추측: 나눠 재지 않았다). PostgreSQL이 같은 PC의 Docker라 SQL 문 하나의 왕복이 짧다. DB가 다른 서버에 있으면 차이가 커질 것이다(추측: 측정하지 않았다. GraphQL은 조회를 스레드로 넘기므로 일부 왕복은 겹칠 수 있어, SQL 문 수에 그대로 비례하지는 않을 수 있다).</li>
 <li>홈 화면은 DataLoader로도 11개였다. 묶음 주소(5개)보다 많다. 회원 필드마다 권한을 다시 확인하며 회원과 대여를 다시 읽기 때문이다(회원 조회 4, 대여 조회 3). DataLoader가 줄인 것은 책과 저자 조회이고, 권한 확인 때문에 반복되는 조회는 그대로다. 요청 하나 안에서 권한 확인 결과를 기억하면 줄일 수 있지만, 이 예제는 "필드마다 권한 확인"을 단순하게 보이려고 그대로 두었다.</li>
 <li>SQL 문 수는 저장소가 보낸 문장 수를 센 값이다. 메모리 저장소의 조회 수와 같다는 것을 시험으로 확인했다(<code>test_pg.py</code>).</li>
 <li>근거: 직접 확인(실행). 문서(strawberry DataLoader 안내)</li>
@@ -808,130 +836,130 @@ python external_check.py --out external_results.txt
 <tr>
 <td>기본 검증 규칙만</td>
 <td>1</td>
-<td>10.9</td>
-<td>18.0</td>
-<td>24.7</td>
-<td>27.3</td>
+<td>12.3</td>
+<td>17.9</td>
+<td>17.8</td>
+<td>27.9</td>
 </tr>
 <tr>
 <td>기본 검증 규칙만</td>
 <td>2</td>
-<td>10.9</td>
-<td>13.5</td>
-<td>16.8</td>
-<td>26.4</td>
+<td>12.6</td>
+<td>18.8</td>
+<td>22.1</td>
+<td>31.8</td>
 </tr>
 <tr>
 <td>기본 검증 규칙만</td>
 <td>3</td>
-<td>12.7</td>
-<td>18.9</td>
-<td>23.9</td>
-<td>23.3</td>
+<td>12.9</td>
+<td>18.1</td>
+<td>20.1</td>
+<td>26.1</td>
 </tr>
 <tr>
 <td>strawberry <code>QueryDepthLimiter</code>(깊이 8)</td>
 <td>1</td>
-<td>16.8</td>
-<td>7.0</td>
-<td>9.3</td>
+<td>15.9</td>
+<td>7.4</td>
+<td>9.7</td>
+<td>8.7</td>
+</tr>
+<tr>
+<td>strawberry <code>QueryDepthLimiter</code>(깊이 8)</td>
+<td>2</td>
+<td>19.8</td>
+<td>6.0</td>
+<td>6.4</td>
+<td>7.1</td>
+</tr>
+<tr>
+<td>strawberry <code>QueryDepthLimiter</code>(깊이 8)</td>
+<td>3</td>
+<td>19.2</td>
+<td>8.0</td>
+<td>8.2</td>
 <td>10.2</td>
 </tr>
 <tr>
-<td>strawberry <code>QueryDepthLimiter</code>(깊이 8)</td>
-<td>2</td>
-<td>18.8</td>
-<td>7.2</td>
-<td>7.8</td>
-<td>9.5</td>
-</tr>
-<tr>
-<td>strawberry <code>QueryDepthLimiter</code>(깊이 8)</td>
-<td>3</td>
-<td>18.2</td>
-<td>8.1</td>
-<td>8.8</td>
-<td>9.4</td>
-</tr>
-<tr>
 <td>strawberry <code>QueryDepthLimiter</code>(깊이 50)</td>
 <td>1</td>
-<td>15.0</td>
-<td>92.7</td>
-<td>327.2</td>
-<td>1,226.2</td>
+<td>15.8</td>
+<td>119.1</td>
+<td>299.3</td>
+<td>1,242.1</td>
 </tr>
 <tr>
 <td>strawberry <code>QueryDepthLimiter</code>(깊이 50)</td>
 <td>2</td>
-<td>12.5</td>
-<td>94.3</td>
-<td>302.0</td>
-<td>1,184.4</td>
+<td>13.1</td>
+<td>89.2</td>
+<td>302.5</td>
+<td>1,207.6</td>
 </tr>
 <tr>
 <td>strawberry <code>QueryDepthLimiter</code>(깊이 50)</td>
 <td>3</td>
-<td>17.5</td>
-<td>91.4</td>
-<td>299.0</td>
-<td>1,187.2</td>
+<td>15.5</td>
+<td>99.3</td>
+<td>299.6</td>
+<td>1,204.9</td>
 </tr>
 <tr>
 <td>strawberry <code>MaxAliasesLimiter</code>(30개)</td>
 <td>1</td>
-<td>12.7</td>
-<td>43.6</td>
-<td>120.4</td>
-<td>466.8</td>
+<td>18.1</td>
+<td>39.4</td>
+<td>132.4</td>
+<td>454.5</td>
 </tr>
 <tr>
 <td>strawberry <code>MaxAliasesLimiter</code>(30개)</td>
 <td>2</td>
-<td>16.1</td>
-<td>43.0</td>
-<td>124.8</td>
-<td>446.4</td>
+<td>11.7</td>
+<td>45.4</td>
+<td>125.8</td>
+<td>469.2</td>
 </tr>
 <tr>
 <td>strawberry <code>MaxAliasesLimiter</code>(30개)</td>
 <td>3</td>
-<td>12.5</td>
-<td>42.8</td>
-<td>126.5</td>
-<td>475.1</td>
+<td>13.4</td>
+<td>41.0</td>
+<td>118.3</td>
+<td>457.6</td>
 </tr>
 <tr>
 <td>이 예제 <code>limit_rule</code>(깊이 8, 별칭 30, 비용 2,000)</td>
 <td>1</td>
-<td>12.6</td>
-<td>19.5</td>
-<td>22.0</td>
-<td>23.8</td>
+<td>12.3</td>
+<td>16.6</td>
+<td>20.9</td>
+<td>24.7</td>
 </tr>
 <tr>
 <td>이 예제 <code>limit_rule</code></td>
 <td>2</td>
-<td>12.3</td>
-<td>16.1</td>
-<td>20.4</td>
-<td>25.8</td>
+<td>15.5</td>
+<td>18.7</td>
+<td>23.8</td>
+<td>25.1</td>
 </tr>
 <tr>
 <td>이 예제 <code>limit_rule</code></td>
 <td>3</td>
-<td>10.8</td>
-<td>17.7</td>
-<td>24.4</td>
-<td>22.9</td>
+<td>13.2</td>
+<td>20.2</td>
+<td>22.2</td>
+<td>25.6</td>
 </tr>
 </tbody>
 </table>
 <ul>
 <li>결과 해석</li>
-<li>깊이 제한만으로는 비싼 쿼리를 다 막지 못했다. 깊이 5인 쿼리(상한 8 안쪽)도 목록을 겹치면 비용이 12,101(필드 약 1만 2천 개)이 됐다. 그래서 비용 제한(2,000)이 따로 필요했다.</li>
-<li>조각 폭탄은 문서는 작지만(조각 정의 21개) 펼치면 필드가 단계마다 두 배가 된다. 이 예제 규칙은 조각을 이름별로 한 번만 계산해서, 16단계에서도 기본 검증 규칙만 돌린 시간(23.3–27.3ms)과 비슷했다(22.9–25.8ms).</li>
-<li>strawberry <code>QueryDepthLimiter</code>는 깊이 8이면 빨리 끝났다. 깊이를 넘는 길마다 오류를 하나씩 내다가 graphql-core가 오류 100개에서 검증을 멈추기 때문이다. 상한을 50으로 올리면, 상한에 걸리지 않는 조각 폭탄을 펼친 모양 전체로 돌아서 16단계에 1,184.4–1,226.2ms가 걸렸다. <code>MaxAliasesLimiter</code>도 조각을 펼쳐 별칭을 세서 16단계에 446.4–475.1ms가 걸렸다. 두 단계마다 약 3–4배씩 늘었다.</li>
+<li>깊이 제한만으로는 비싼 쿼리를 다 막지 못했다. 깊이 5인 쿼리(상한 8 안쪽)도 목록을 겹치면 추정 비용이 12,101이 됐다. 12,101은 목록마다 상한까지 찼을 때 응답에 담길 수 있는 필드 수다. 예제 데이터(저자 10명, 저자마다 책 5권)로 제한을 끄고 실제로 돌리면 응답의 필드는 361개였다. 데이터가 작아 실제 일은 작았지만, 데이터가 커지면 상한까지 갈 수 있으므로 비용 제한(2,000)이 따로 필요하다.</li>
+<li>조각 폭탄은 문서는 작지만(조각 정의 21개) 펼치면 필드가 단계마다 두 배가 된다. 이 예제 규칙은 조각을 이름별로 한 번만 계산해서, 16단계에서도 기본 검증 규칙만 돌린 시간(26.1–31.8ms)과 비슷했다(24.7–25.6ms).</li>
+<li>strawberry <code>QueryDepthLimiter</code>는 깊이 8이면 빨리 끝났다. 깊이를 넘는 길마다 오류를 하나씩 내다가 graphql-core가 오류 100개에서 검증을 멈추기 때문이다(12–16단계. 결과 원본의 괄호에 적었다). graphql-core 3.3.2는 멈춘 사실을 두 길로 알린다. 규칙을 만드는 도중에 멈추면 <code>ValidationAbortedError</code> 예외를 밖으로 던지고, 문서를 도는 도중에 멈추면 돌려주는 오류 목록의 마지막 항목으로 넣는다. <code>QueryDepthLimiter</code>는 규칙을 만들 때 깊이를 재므로 이 표의 칸은 모두 앞의 길이었다. 실험 스크립트는 두 길을 구분해 적는다. 상한을 50으로 올리면, 상한에 걸리지 않는 조각 폭탄을 펼친 모양 전체로 돌아서 16단계에 1,204.9–1,242.1ms가 걸렸다. <code>MaxAliasesLimiter</code>도 조각을 펼쳐 별칭을 세서 16단계에 454.5–469.2ms가 걸렸다. 12단계부터 두 단계마다 약 2.5–4배씩 늘었다.</li>
 <li>제한에 걸린 쿼리도 상태 코드는 200이었다(strawberry 동작). 위 "오류 모양" 절대로 GraphQL over HTTP 초안은 검증 실패에 422를 권한다(초안 5.4.1절).</li>
 <li>근거: 직접 확인(실행, 측정). 문서(graphql.org 보안 안내)</li>
 </ul>
@@ -1062,7 +1090,7 @@ python external_check.py --out external_results.txt
 <h3>실험 7. gRPC 서버 스트리밍과 마감 시각 (같은 프로세스의 gRPC 서버, 메모리 저장소)</h3>
 <p>서버는 1번 회원의 대여 이벤트 5개를 하나씩 보내고, 이벤트 사이에 0.1초 기다린다(천천히 생기는 이벤트를 흉내 냄).</p>
 <ul>
-<li>마감 5초: 이벤트가 106, 208, 309, 411, 513ms에 하나씩 도착했다. 끝 상태는 <code>OK</code>.</li>
+<li>마감 5초: 이벤트가 107, 215, 324, 435, 542ms에 하나씩 도착했다. 끝 상태는 <code>OK</code>.</li>
 <li>마감 0.25초:</li>
 </ul>
 <table>
@@ -1071,8 +1099,9 @@ python external_check.py --out external_results.txt
 <th>회차</th>
 <th>받은 이벤트 수</th>
 <th>끝 상태</th>
-<th>끝난 시각(ms)</th>
+<th>클라이언트가 끝난 시각(ms)</th>
 <th>서버가 보낸 이벤트 수(전체 5개)</th>
+<th>서버 처리기가 끝난 시각(ms)</th>
 </tr>
 </thead>
 <tbody>
@@ -1080,29 +1109,33 @@ python external_check.py --out external_results.txt
 <td>1</td>
 <td>2</td>
 <td><code>DEADLINE_EXCEEDED</code></td>
-<td>259</td>
+<td>262</td>
 <td>2</td>
+<td>261</td>
 </tr>
 <tr>
 <td>2</td>
 <td>2</td>
 <td><code>DEADLINE_EXCEEDED</code></td>
-<td>257</td>
+<td>260</td>
 <td>2</td>
+<td>261</td>
 </tr>
 <tr>
 <td>3</td>
 <td>2</td>
 <td><code>DEADLINE_EXCEEDED</code></td>
-<td>259</td>
+<td>261</td>
 <td>2</td>
+<td>260</td>
 </tr>
 </tbody>
 </table>
 <ul>
 <li>결과 해석</li>
-<li>스트리밍은 첫 이벤트가 전체가 끝나기 전(106ms)에 왔다. 응답 하나에 모두 담는 단항 호출이면 마지막 이벤트까지 기다려야 한다.</li>
-<li>마감이 지나자 클라이언트는 257–259ms에 <code>DEADLINE_EXCEEDED</code>를 받았고, 서버가 내보낸 이벤트도 2개였다(서버의 생성기가 내보낸 수). 서버가 이벤트를 보내기 전에 <code>context.is_active()</code>를 확인하기 때문이다. 이 실험이 보여 주는 것은 "마감 뒤에는 다음 이벤트를 보내지 않는다"까지다. 서버가 이미 하고 있던 조회나 대기를 그 자리에서 끊는지, 서버 쪽 일이 끝난 시각은 재지 않았다. 이 확인이 없으면, 기다리는 사람이 없는 일을 서버가 끝까지 할 수 있다(grpc.io 안내가 "서버가 시작한 일은 서버가 멈춰야 한다"고 적는 이유).</li>
+<li>스트리밍은 첫 이벤트가 전체가 끝나기 전(107ms)에 왔다. 응답 하나에 모두 담는 단항 호출이면 마지막 이벤트까지 기다려야 한다.</li>
+<li>마감이 지나자 클라이언트는 260–262ms에 <code>DEADLINE_EXCEEDED</code>를 받았고, 서버가 내보낸 이벤트도 2개였다(서버의 생성기가 내보낸 수). 서버 처리기도 260–261ms에 끝났다. 세 번째 이벤트 앞의 0.1초 대기 도중에 마감이 왔는데, <code>context.add_callback</code>으로 대기를 바로 깨워서 대기를 끝까지 하지 않았다. 처음 만든 코드는 <code>time.sleep</code>이 끝난 뒤에야 <code>context.is_active()</code>를 봐서, 처리기가 대기를 다 마친 뒤에 끝났다(2회차 교차검토에서 고쳤다. <code>test_grpc.py</code>의 <code>WaitStopsOnDeadline</code>이 작업 스레드 하나로 확인한다).</li>
+<li>이 실험이 보여 주는 것은 "마감 뒤에는 이벤트 사이 대기와 다음 전송을 멈춘다"까지다. 이미 시작한 저장소 호출(SQL)은 마감과 연결하지 않아 끝까지 돈다(이 실험은 메모리 저장소라 그 부분을 재지 않았다). 이런 확인이 없으면, 기다리는 사람이 없는 일을 서버가 끝까지 할 수 있다(grpc.io 안내가 "서버가 시작한 일은 서버가 멈춰야 한다"고 적는 이유).</li>
 <li>마감을 주지 않으면 grpcio는 마감 없이 기다린다(grpc.io 안내). 이 예제의 클라이언트 코드(<code>clients.grpc_unary</code>)는 기본 5초를 준다.</li>
 <li>근거: 직접 확인(실행). 문서(grpc.io Deadlines)</li>
 </ul>
@@ -1193,20 +1226,20 @@ python external_check.py --out external_results.txt
 <tr>
 <td>REST 자원 주소 여러 번</td>
 <td>HTTP 캐시, 상태 코드, 도구를 그대로 쓴다. 주소 하나가 여러 화면에 쓰인다</td>
-<td>화면 하나에 요청 여러 번. 왕복 50ms에서 10번 차례로 623.6–627.6ms. 화면에 안 쓰는 필드도 받는다</td>
+<td>화면 하나에 요청 여러 번. 왕복 50ms에서 10번 차례로 618.7–624.7ms. 화면에 안 쓰는 필드도 받는다</td>
 <td>공개 API, 자원 하나씩 다루는 화면, 캐시가 중요한 조회</td>
 <td>직접 확인(실험 1, 2)</td>
 </tr>
 <tr>
 <td>REST 묶음 주소(BFF)</td>
-<td>요청 한 번(67.2–68.0ms), SQL 5개, 화면에 맞춘 응답. HTTP 캐시와 상태 코드를 그대로 쓴다</td>
+<td>요청 한 번(66.1–69.6ms), SQL 5개, 화면에 맞춘 응답. HTTP 캐시와 상태 코드를 그대로 쓴다</td>
 <td>화면마다 주소가 는다. 화면이 바뀌면 서버도 바꿔야 한다. 앱 팀과 서버 팀이 다르면 일정이 얽힌다(추측)</td>
 <td>화면 수가 많지 않고, 같은 팀이 앱과 서버를 함께 만들 때</td>
 <td>직접 확인(실험 1). 추측(팀 부분)</td>
 </tr>
 <tr>
 <td>GraphQL</td>
-<td>클라이언트가 필드를 골라 요청 한 번에 받는다(79.7–81.2ms). 서버를 바꾸지 않고 화면을 바꿀 수 있다. 스키마가 계약이자 문서다</td>
+<td>클라이언트가 필드를 골라 요청 한 번에 받는다(POST 78.5–83.0ms). 서버를 바꾸지 않고 화면을 바꿀 수 있다. 스키마가 계약이자 문서다</td>
 <td>비싼 쿼리, N+1, 필드마다 권한을 직접 막아야 한다. <code>POST</code>라 HTTP 캐시가 어렵다. 오류가 200 안에 숨는다. 이 예제에서는 같은 화면에 SQL 11개(묶음 주소는 5개)</td>
 <td>화면이 많고 자주 바뀌는 앱, 여러 클라이언트가 서로 다른 필드를 원하는 API</td>
 <td>직접 확인(실험 1–5). 문서(graphql.org, GraphQL over HTTP 초안)</td>
@@ -1249,7 +1282,7 @@ python external_check.py --out external_results.txt
 <tr>
 <td>모바일 앱의 화면 조합</td>
 <td>화면이 적으면 REST 묶음 주소, 화면이 많고 자주 바뀌면 GraphQL(저장해 둔 쿼리로)</td>
-<td>둘 다 요청 한 번이다(왕복 50ms에서 67.2–81.2ms). 차이는 "화면이 바뀔 때 누가 고치는가"다. 저장해 둔 쿼리를 쓰면 화면이 고르는 필드가 바뀔 때도 쿼리를 다시 등록해야 한다</td>
+<td>둘 다 요청 한 번이다(왕복 50ms에서 66.1–83.0ms). 차이는 "화면이 바뀔 때 누가 고치는가"다. 저장해 둔 쿼리를 쓰면 화면이 고르는 필드가 바뀔 때도 쿼리를 다시 등록해야 한다</td>
 <td>네이티브 앱은 gRPC를 그대로 쓸 수 있다. 웹 앱(브라우저)이면 gRPC-Web과 변환 장치(Envoy 같은 중계 서버나 서버 안의 미들웨어)가 필요하다</td>
 <td>직접 확인(실험 1, 2). 문서(gRPC-Web). 추측(화면 수, 팀, 변경 빈도로 고르는 기준)</td>
 </tr>
@@ -1263,7 +1296,7 @@ python external_check.py --out external_results.txt
 <tr>
 <td>실시간(이벤트가 생길 때마다 보내기)</td>
 <td>서버끼리는 gRPC 서버 스트리밍</td>
-<td>첫 이벤트가 전체보다 먼저 온다(106ms). 마감과 취소가 있다</td>
+<td>첫 이벤트가 전체보다 먼저 온다(107ms). 마감과 취소가 있다</td>
 <td>브라우저로 보내면 gRPC-Web(서버 스트리밍만), 또는 이 단계에서 다루지 않은 SSE, WebSocket</td>
 <td>직접 확인(실험 7). 문서(gRPC-Web README)</td>
 </tr>
@@ -1329,7 +1362,7 @@ python external_check.py --out external_results.txt
 <h2>아직 모르는 것</h2>
 <ul>
 <li>GraphQL 필드마다 권한 확인이 만드는 추가 조회를 줄이는 방법. 요청 하나 안에서 권한 확인 결과를 기억하면 홈 화면의 SQL 11개가 줄 것이다. 기억한 결과가 다른 요청과 섞이지 않게 하는 방법은 확인하지 않았다.</li>
-<li>GraphQL에서 실제 비용과 맞는 비용 계산. 이 예제는 인자가 없는 목록을 10개로 쳤고, 저장소는 그 목록을 10개로 자르지 않는다. 실제 데이터 분포에 맞추는 방법(GitHub의 점수 계산 같은)은 만들지 않았다.</li>
+<li>GraphQL에서 실제 일과 맞는 비용 계산. 이 예제의 비용은 목록마다 상한까지 찼다고 친 추정 비용이라, 데이터가 작으면 실제보다 훨씬 크게 센다(실험 4: 12,101 대 실제 361). 저장소가 읽는 행 수(저자의 책은 모두 읽은 뒤 자른다)도 비용에 넣지 않았다. 실제 데이터 분포에 맞추는 방법(GitHub의 점수 계산 같은)은 만들지 않았다.</li>
 <li>GraphQL over HTTP 초안을 따르는 서버(<code>application/graphql-response+json</code>, 294, 422). strawberry 0.343.1은 따르지 않았고, 다른 서버 라이브러리는 확인하지 않았다.</li>
 <li>gRPC-Web과 Envoy 중계, gRPC 트랜스코딩(<code>google.api.http</code>)을 직접 띄워 보는 것. 이 단계는 문서로만 확인했다.</li>
 <li>실제 모바일 네트워크(대역폭 제한, 손실, TLS 악수)에서의 차이. 이 단계의 지연은 중계기로 흉내 낸 고정 지연이다.</li>
@@ -1338,7 +1371,7 @@ python external_check.py --out external_results.txt
 </ul>
 <h2>참고 답</h2>
 <blockquote>
-<p>Q15: 같은 예제 데이터와 같은 화면을 한 PC에서 세 방식으로 가져와 비교했다. 한 방식이 늘 맞지는 않고, 누가 API를 쓰는지와 네트워크 왕복이 몇 번인지가 고르는 기준이었다. 회원 홈 화면을 자원 주소로 만들면 요청이 10번이고, 앞 응답을 봐야 다음 번호를 알아서 동시에 보내도 세 차례가 남았다. 왕복 50ms를 넣자 10번을 차례로 보내면 623.6–627.6ms, 동시에 보내도 216.6–220.1ms였고, 요청 한 번인 방식(묶음 주소, GraphQL, gRPC)은 62.4–81.2ms였다. 그래서 공개 API는 HTTP 캐시와 상태 코드를 그대로 쓰는 REST가 맞고, 우리 앱의 화면은 화면이 적으면 묶음 주소, 많고 자주 바뀌면 GraphQL이 맞다(화면 수와 변경 빈도로 고르는 기준은 추측이다). GraphQL을 고르면 비싼 쿼리(깊이 5인 쿼리도 목록을 겹치면 비용이 12,101이라 깊이 제한과 따로 비용 제한이 필요했다), N+1(책 50권에 SQL 51개, DataLoader로 2개), 필드마다 권한, 200 안에 숨는 오류를 서버가 직접 막아야 한다. <code>POST</code>라 HTTP 캐시가 어려워, 저장해 둔 쿼리를 <code>GET</code>으로 부르면 <code>ETag</code>와 304를 쓸 수 있었다. 서비스 사이 통신은 gRPC가 맞다. 주고받은 바이트가 묶음 주소의 약 절반(송수신 합계 702 대 1,390바이트, 본문만은 389 대 877)이고 마감 시각이 서버까지 전달됐다(마감 0.25초에 서버도 이벤트를 2개만 보냈다). 다만 브라우저는 gRPC를 그대로 쓸 수 없어 gRPC-Web과 중계 서버가 필요하고, protobuf 필드 번호를 다시 쓰면 오류 없이 다른 뜻으로 읽혔다. 세 방식을 섞어도 되며, 그때는 권한과 오류 규칙을 응용 계층 하나에 두고 방식마다 모양만 바꾼다.</p>
+<p>Q15: 같은 예제 데이터와 같은 화면을 한 PC에서 세 방식으로 가져와 비교했다. 한 방식이 늘 맞지는 않고, 누가 API를 쓰는지와 네트워크 왕복이 몇 번인지가 고르는 기준이었다. 회원 홈 화면을 자원 주소로 만들면 요청이 10번이고, 앞 응답을 봐야 다음 번호를 알아서 동시에 보내도 세 차례가 남았다. 왕복 50ms를 넣자 10번을 차례로 보내면 618.7–624.7ms, 동시에 보내도 215.5–217.9ms였고, 요청 한 번인 방식(묶음 주소, GraphQL, gRPC)은 62.6–83.0ms였다. 그래서 공개 API는 HTTP 캐시와 상태 코드를 그대로 쓰는 REST가 맞고, 우리 앱의 화면은 화면이 적으면 묶음 주소, 많고 자주 바뀌면 GraphQL이 맞다(화면 수와 변경 빈도로 고르는 기준은 추측이다). GraphQL을 고르면 비싼 쿼리(깊이 5인 쿼리도 목록을 겹치면 추정 비용이 12,101이라 깊이 제한과 따로 비용 제한이 필요했다), N+1(책 50권에 SQL 51개, DataLoader로 2개), 필드마다 권한, 200 안에 숨는 오류를 서버가 직접 막아야 한다. 캐시는 이 예제에서 저장해 둔 쿼리 <code>GET</code>에만 캐시 헤더를 붙여, 거기서 <code>ETag</code>와 304를 확인했다. 일반 <code>GET /graphql</code>에도 서버가 캐시 헤더를 붙일 수 있고, RFC 9110은 조건을 갖춘 <code>POST</code> 응답의 재사용도 허용한다. 다만 공유 캐시와 CDN이 대개 <code>GET</code>만 저장한다는 점은 확인하지 않은 추측이다. 서비스 사이 통신은 gRPC가 맞다. 주고받은 바이트가 묶음 주소의 약 절반(송수신 합계 702 대 1,390바이트, 본문만은 389 대 877)이고 마감 시각이 서버까지 전달됐다(마감 0.25초에 서버도 이벤트를 2개만 보냈다). 다만 브라우저는 gRPC를 그대로 쓸 수 없어 gRPC-Web과 중계 서버가 필요하고, protobuf 필드 번호를 다시 쓰면 오류 없이 다른 뜻으로 읽혔다. 세 방식을 섞어도 되며, 그때는 권한과 오류 규칙을 응용 계층 하나에 두고 방식마다 모양만 바꾼다.</p>
 </blockquote>
 <h2>참고 자료</h2>
 <ul>

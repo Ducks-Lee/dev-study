@@ -33,6 +33,13 @@ from .services import LibraryService
 ERROR_CODES = {NotFound: "NOT_FOUND", Unauthenticated: "UNAUTHENTICATED", InvalidInput: "BAD_USER_INPUT"}
 MAX_ALIASES = 30
 MAX_TOKENS = 2000
+NESTED_PAGE_DEFAULT = 10   # 안쪽 목록(저자의 책, 회원의 대여)을 한 번에 담는 기본 개수
+NESTED_PAGE_MAX = 50       # 안쪽 목록의 first 상한. 비용 계산이 이 값을 상한으로 쓰므로 실제로도 이보다 많이 담지 않는다
+
+
+def _check_nested_first(first: int) -> None:
+    if not 1 <= first <= NESTED_PAGE_MAX:
+        raise domain_error(InvalidInput(f"first 는 1 이상 {NESTED_PAGE_MAX} 이하여야 합니다"))
 
 
 def domain_error(e: DomainError) -> GraphQLError:
@@ -105,8 +112,10 @@ class AuthorType:
     name: str
 
     @strawberry.field
-    async def books(self, info: Info) -> list["BookType"]:
-        return [BookType.of(b) for b in await load_books_of_author(info, self.id)]
+    async def books(self, info: Info, first: int = NESTED_PAGE_DEFAULT) -> list["BookType"]:
+        _check_nested_first(first)
+        # 저장소는 저자의 책을 모두 읽고(DataLoader 가 저자 번호를 모아 한 번에), 응답에는 앞에서 first 권만 담는다
+        return [BookType.of(b) for b in (await load_books_of_author(info, self.id))[:first]]
 
     @staticmethod
     def of(a: Author) -> "AuthorType":
@@ -159,10 +168,12 @@ class MemberType:
     name: str
 
     @strawberry.field
-    async def rentals(self, info: Info) -> list[RentalType]:
+    async def rentals(self, info: Info, first: int = NESTED_PAGE_DEFAULT) -> list[RentalType]:
+        _check_nested_first(first)
         ctx: Context = info.context
         rentals: list[Rental] = await _call(ctx.svc.active_rentals, ctx.viewer, self.id)  # 리졸버에서도 권한을 다시 확인한다
-        return [RentalType(id=r.id, due_on=r.due_on, overdue_days=ctx.svc.overdue_days(r), book_id=r.book_id) for r in rentals]
+        return [RentalType(id=r.id, due_on=r.due_on, overdue_days=ctx.svc.overdue_days(r), book_id=r.book_id)
+                for r in rentals[:first]]
 
     @strawberry.field
     async def fee(self, info: Info) -> FeeType:
@@ -206,18 +217,32 @@ class Query:
 # ── 비용 제한 ────────────────────────────────────────────
 # 필드 하나 = 비용 1. 목록 필드 아래의 필드는 "목록에서 나올 수 있는 개수"만큼 곱한다.
 # (타입, 필드) → (개수를 정하는 인자 이름, 인자가 없을 때 개수, 인자가 변수일 때 개수(그 인자의 상한))
+# 모든 목록이 리졸버에서 실제로 이 상한 안으로 잘린다. 그래서 비용은 "응답에 담길 수 있는 필드 수"의 상한이다.
+# 데이터가 적으면 실제 응답은 이보다 훨씬 작다(추정 비용 ≥ 실제로 푼 필드 수).
+# 저장소가 읽는 행 수는 따로다. 저자의 책은 저자마다 모두 읽은 뒤 응답에서 자른다(11-api-styles.md "비용 제한" 절).
 LIST_SIZES = {
     ("Query", "books"): ("first", 10, 100),
     ("Query", "authors"): ("first", 10, 100),
     ("Member", "recommendations"): ("limit", DEFAULT_RECOMMENDATIONS, 20),
-    # 인자가 없는 목록은 추정값 10 을 쓴다(이 예제가 정한 값). 저장소가 10개로 자르지 않으므로 상한이 아니라 추정이다.
-    # 예제 데이터는 저자마다 책 5권, 회원마다 반납 안 한 대여 3건 이하다
-    ("Member", "rentals"): (None, 10, 10),
-    ("Author", "books"): (None, 10, 10),
+    ("Member", "rentals"): ("first", NESTED_PAGE_DEFAULT, NESTED_PAGE_MAX),
+    ("Author", "books"): ("first", NESTED_PAGE_DEFAULT, NESTED_PAGE_MAX),
 }
 
 
-def _list_size(parent: str, field: FieldNode) -> int:
+def _meta_list_size(schema) -> int:
+    """스키마 조회 타입(__Schema, __Type 등) 아래 목록의 상한: 이 스키마에서 가장 긴 목록의 길이.
+    타입 수, 타입마다 필드·열거값·입력 필드 수, 필드마다 인자 수, 지시자 수 중 가장 큰 값이다."""
+    sizes = [len(schema.type_map), len(schema.directives)]
+    for t in schema.type_map.values():
+        fields = getattr(t, "fields", None) or {}
+        sizes += [len(fields), len(getattr(t, "values", None) or {})]
+        sizes += [len(getattr(f, "args", None) or {}) for f in fields.values()]
+    return max(sizes)
+
+
+def _list_size(parent: str, field: FieldNode, schema=None) -> int:
+    if parent.startswith("__") and schema is not None:
+        return _meta_list_size(schema)
     arg_name, default, cap = LIST_SIZES.get((parent, field.name.value), (None, 10, 10))
     for arg in field.arguments or ():
         if arg.name.value == arg_name:
@@ -247,7 +272,7 @@ def measure(selection_set, parent_type, schema, fragments, memo, visiting=frozen
             if field_def is None or sel.selection_set is None:
                 continue
             c, d, a = measure(sel.selection_set, get_named_type(field_def.type), schema, fragments, memo, visiting)
-            cost += (_list_size(parent_type.name, sel) if is_list_type(get_nullable_type(field_def.type)) else 1) * c
+            cost += (_list_size(parent_type.name, sel, schema) if is_list_type(get_nullable_type(field_def.type)) else 1) * c
             depth = max(depth, d + 1)
             aliases += a
         else:

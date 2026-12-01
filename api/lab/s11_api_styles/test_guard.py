@@ -37,6 +37,19 @@ class UrlGuard(unittest.TestCase):
     def test_different_port_passes(self):
         guard_urls(self.SERVER, _with(self.SERVER, port=5471))
 
+    def test_query_parameter_that_overrides_db_name_is_rejected(self):
+        """libpq 는 ?dbname= 이 경로의 DB 이름을 덮는다. 경로만 비교하면 서버용 DB를 비울 수 있다(2회차 지적 1)."""
+        with self.assertRaises(SystemExit):
+            guard_urls(self.SERVER, "postgresql://app@127.0.0.1:5470/other?dbname=library")
+        with self.assertRaises(SystemExit):
+            guard_urls(self.SERVER, "postgresql://app@127.0.0.1:5999/library?port=5470")
+
+    def test_service_or_missing_db_name_stops(self):
+        for url in ("postgresql://app@127.0.0.1:5470/x?service=prod", "postgresql://app@127.0.0.1:5470",
+                    "postgresql://app@h1,h2:5470/library_test"):
+            with self.subTest(url=url), self.assertRaises(SystemExit):
+                guard_urls(self.SERVER, url)
+
 
 class EmptyUrl(unittest.TestCase):
     """빈 문자열을 "정하지 않음"으로 보고 기본 주소로 돌아가면 의도와 다른 DB 를 비울 수 있으므로 멈춰야 한다."""
@@ -63,6 +76,18 @@ class ConnectedGuard(unittest.TestCase):
 
     def test_real_server_and_test_db_pass(self):
         guard_connected(pg_support.SERVER_URL, pg_support.TEST_URL)
+
+    def test_unreachable_server_does_not_skip_the_check(self):
+        """서버용 DB에 접속하지 못해도, 시험 DB의 실제 이름이 서버용 DB 이름과 같으면 멈춘다(2회차 지적 1)."""
+        test_db = urlsplit(pg_support.TEST_URL).path.lstrip("/")
+        unreachable_same_name = f"postgresql://x@127.0.0.1:9/{test_db}"
+        with self.assertRaises(SystemExit):
+            guard_connected(unreachable_same_name, pg_support.TEST_URL)
+        guard_connected("postgresql://x@127.0.0.1:9/library_s11", pg_support.TEST_URL)  # 이름이 다르면 통과
+
+    def test_connected_db_must_be_the_named_test_db(self):
+        with unittest.mock.patch.object(pg_support, "_identity", return_value=("library_s11", 5432)),                 self.assertRaises(SystemExit):
+            guard_connected(pg_support.SERVER_URL, pg_support.TEST_URL)
 
 
 if __name__ == "__main__":

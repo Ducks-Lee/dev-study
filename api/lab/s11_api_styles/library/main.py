@@ -49,6 +49,30 @@ def domain_problem(e: DomainError) -> JSONResponse:
 MAX_QUERY_STRING_BYTES = 8 * 1024
 
 
+def graphql_body(data, errors: list | None) -> dict:
+    """GraphQL 응답 본문. 실행 전에 멈춘 요청 오류(문법, 검증, 변수 값)이면 data 를 넣지 않는다.
+    GraphQL 명세 7.1.6절: 실행을 시작하기 전에 난 오류면 응답에 data 가 없어야 한다. 실행 중 오류는 data 가 있다(값이 null 이어도).
+    이 스키마의 맨 위 필드는 모두 null 이 될 수 있으므로, 실행을 시작했으면 data 는 None 이 아니라 {"member": None} 같은 사전이다.
+    그래서 "data 가 None 이고 오류가 있음" = 실행 전 오류로 볼 수 있다."""
+    body = {} if data is None and errors else {"data": data}
+    if errors:
+        body["errors"] = errors
+    return body
+
+
+def if_none_match_tags(request: Request) -> set[str] | None:
+    """If-None-Match 의 엔터티 태그 목록. 헤더가 여러 줄이면 모두 이어 읽는다(RFC 9110 5.3절: 여러 줄은 쉼표로 이은 한 줄과 같다).
+    없거나 너무 길면 None(조건 없음으로 본다). "*" 는 단독일 때만 뜻이 있다(13.1.2절)."""
+    values = request.headers.getlist("if-none-match")
+    joined = ", ".join(values)
+    if not values or len(joined) > MAX_CONDITION_LENGTH:
+        return None
+    tags = {t.strip().removeprefix("W/") for t in joined.split(",") if t.strip()}
+    if "*" in tags and len(tags) > 1:
+        return set()  # 문법에 맞지 않는 조합은 어떤 태그와도 맞지 않는 것으로 본다(200 을 준다)
+    return tags
+
+
 class BodyLimit:
     """요청 본문이 MAX_BODY_BYTES 를 넘으면 413 으로 끊는 ASGI 미들웨어. Content-Length 가 없는(chunked) 본문도 센다."""
 
@@ -149,6 +173,13 @@ def create_app(parts: Parts | None = None, settings: Settings | None = None) -> 
         def schema(self, value):
             self._initial_schema = value
 
+        async def process_result(self, request, result):
+            # strawberry 기본값은 실행 전 오류에도 "data": null 을 넣는다(직접 확인). 명세대로 data 를 뺀다(graphql_body 설명)
+            body = graphql_body(result.data, [e.formatted for e in result.errors] if result.errors else None)
+            if result.extensions:
+                body["extensions"] = result.extensions
+            return body
+
         def parse_json(self, data):
             # strawberry 0.343.1 은 본문이 null, 숫자, 문자열 같은 JSON 이면 data.get 에서 AttributeError(500)가 난다(직접 확인).
             # 객체(배치는 꺼져 있으므로 목록도 strawberry 가 400 으로 거절)만 넘긴다
@@ -156,6 +187,11 @@ def create_app(parts: Parts | None = None, settings: Settings | None = None) -> 
                 parsed = super().parse_json(data)
             except RecursionError:  # 아주 깊게 겹친 JSON(예: [[[[…]]]])은 파이썬 json 이 RecursionError 를 낸다(직접 확인, 500 이었다)
                 raise CrossWebHTTPException(400, "요청 본문의 JSON 이 너무 깊게 겹쳐 있습니다") from None
+            except ValueError:
+                # strawberry 가 JSONDecodeError 만 400 으로 바꾸고 나머지 ValueError 는 그대로 올려 500 이었다(직접 확인).
+                # ① UTF-8 이 아닌 바이트(UnicodeDecodeError) ② 4300자리가 넘는 정수(파이썬의 정수 문자열 변환 한도).
+                # GET 의 variables 도 이 함수를 거친다
+                raise CrossWebHTTPException(400, "요청의 JSON 을 읽을 수 없습니다(UTF-8 이 아니거나 숫자가 너무 깁니다)") from None
             if not isinstance(parsed, (dict, list)):
                 raise CrossWebHTTPException(400, "요청 본문은 JSON 객체여야 합니다")
             return parsed
@@ -163,9 +199,10 @@ def create_app(parts: Parts | None = None, settings: Settings | None = None) -> 
     app.include_router(LazySchemaRouter(graphql_api.build_schema(), graphql_ide=None, context_getter=get_context),
                        prefix="/graphql")
 
-    @app.api_route("/graphql", methods=["PUT", "PATCH", "DELETE"], include_in_schema=False)
+    @app.api_route("/graphql", methods=["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], include_in_schema=False)
     async def graphql_other_methods():
-        # strawberry 가 GET 과 POST 를 따로 등록해, 다른 메서드의 405 에 Allow: GET 만 붙었다(직접 확인). POST 도 받으므로 둘 다 적는다
+        # strawberry 가 GET 과 POST 를 따로 등록해, 다른 메서드의 405 에 Allow: GET 만 붙었다(직접 확인). POST 도 받으므로 둘 다 적는다.
+        # HEAD 와 OPTIONS 도 같은 405 를 준다(이 예제는 두 메서드를 받지 않는다)
         return problem(405, "허용하지 않는 메서드입니다", "/graphql 은 GET(쿼리만)과 POST 를 받습니다", "http-405", {"Allow": "GET, POST"})
 
     @app.get("/graphql/persisted/{name}")
@@ -182,18 +219,15 @@ def create_app(parts: Parts | None = None, settings: Settings | None = None) -> 
         viewer = rest_api.get_viewer(request)
         ctx = graphql_api.make_context(request.app.state.service, viewer, request.app.state.settings.graphql_loader)
         result = await schema_holder["schema"].execute(query, variable_values=values, context_value=ctx)
-        body = {"data": result.data}
-        if result.errors:
-            body["errors"] = [e.formatted for e in result.errors]
+        body = graphql_body(result.data, [e.formatted for e in result.errors] if result.errors else None)
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         etag = '"' + hashlib.sha256(raw).hexdigest()[:32] + '"'
         # 로그인한 응답은 내 브라우저만, 오류가 섞인 응답은 저장하지 않는다(잘못된 변수의 오류를 60초 동안 돌려주지 않게)
         cache = "no-store" if result.errors else ("private, no-cache" if viewer else "public, max-age=60")
         headers = {"ETag": etag, "Cache-Control": cache, "Vary": "Authorization"}
-        condition = request.headers.get("if-none-match", "")
-        if not result.errors and 0 < len(condition) <= MAX_CONDITION_LENGTH:  # 오류가 섞인 응답은 304 로 숨기지 않는다
-            tags = {t.strip().removeprefix("W/") for t in condition.split(",")}
-            if etag in tags or "*" in tags:
+        tags = if_none_match_tags(request)
+        if not result.errors and tags:  # 오류가 섞인 응답은 304 로 숨기지 않는다
+            if etag in tags or tags == {"*"}:
                 return Response(status_code=304, headers=headers)
         return Response(raw, media_type="application/json", headers=headers)
 

@@ -193,7 +193,10 @@ class Servers:
     나눠 써서 시간이 흐려진다."""
 
     def __init__(self, **env):
-        self.env = {**os.environ, "BOOKS_STORE": "pg", "BOOKS_DATABASE_URL": TEST_URL, "BOOKS_JWT_SECRET": SECRET, **env}
+        # 셸에 남아 있는 BOOKS_* 설정(예: BOOKS_GRAPHQL_LOADER=naive)은 물려주지 않는다. 서버 프로세스와, SQL 문 수를 세는
+        # 같은 프로세스의 앱(sql_counts 의 Settings 기본값)이 같은 설정으로 돌게 하려는 것이다(2회차 지적 14)
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith("BOOKS_")}
+        self.env = {**inherited, "BOOKS_STORE": "pg", "BOOKS_DATABASE_URL": TEST_URL, "BOOKS_JWT_SECRET": SECRET, **env}
 
     def __enter__(self):
         self.http_port, self.grpc_port = free_port(), free_port()
@@ -312,7 +315,7 @@ def experiment_home(servers: Servers) -> None:
         say("|---|---|---|---|---|---|")
         for name, n, up, down in deterministic(sizes):
             say(f"| {name} | {n} | {up:,} | {down:,} | {up + down:,} | {sql[name]} |")
-        say("REST 여러 번의 요청 수 = 회원 1 + 대여 목록 1 + 책(대여 건수) + 저자(서로 다른 저자 수) + 연체료 1 + 추천 1. 이 데이터에서는 1+1+3+3+1+1 = 10")
+        say("REST 여러 번의 요청 수 = 회원 1 + 대여 목록 1 + 책(차례로: 대여 건수, 동시에: 서로 다른 책 수) + 저자(대여한 책과 추천 책의 서로 다른 저자 수) + 연체료 1 + 추천 1. 이 데이터에서는 1+1+3+3+1+1 = 10")
         say("SQL 문 수가 방식마다 다르다. 묶음 주소와 gRPC 는 응용 계층의 home_screen 하나(SQL 5개)를 부른다. GraphQL 은 필드마다 리졸버가 따로 "
             "응용 계층을 부르고, 회원 필드(rentals, fee, recommendations)마다 권한을 다시 확인하느라 회원을 다시 읽는다. REST 여러 번은 요청마다 권한 확인과 조회를 한다")
         say("그래서 아래 시간 차이에는 '요청 수와 바이트' 말고도 '서버 안의 SQL 문 수'와 '프레임워크 처리량(strawberry 실행 등)'이 함께 들어 있다")
@@ -469,10 +472,16 @@ def experiment_limits() -> None:
     docs = {n: parse(fragment_bomb(n)) for n in levels}
 
     def check(n, extra):
+        # 오류가 100개를 넘으면 graphql-core 3.3.2 가 검증을 멈춘다. 멈춘 사실이 오는 길은 둘이다(직접 확인).
+        # ① 규칙을 만드는 도중(QueryDepthLimiter 는 만들 때 깊이를 잰다)이면 ValidationAbortedError 가 밖으로 던져진다
+        # ② 문서를 도는 도중이면 validate 가 그 오류를 잡아, 돌려주는 목록의 마지막 항목으로 넣는다
         try:
-            return "거절" if validate(schema, docs[n], list(specified_rules) + list(extra)) else "통과"
-        except ValidationAbortedError:  # 오류가 100개를 넘으면 graphql-core 가 검증을 멈춘다
-            return "거절(오류 100개에서 멈춤)"
+            errors = validate(schema, docs[n], list(specified_rules) + list(extra))
+        except ValidationAbortedError:
+            return "거절(오류 100개에서 멈춤, 규칙을 만드는 도중)"
+        if errors and isinstance(errors[-1], ValidationAbortedError):
+            return "거절(오류 100개에서 멈춤, 문서를 도는 도중)"
+        return "거절" if errors else "통과"
     for label, extra in rules.items():
         for rnd in range(1, 4):
             cells = []
@@ -664,6 +673,7 @@ class CountingServicer(LibraryServicer):
         super().__init__(*args, **kwargs)
         self.sent = 0
         self.finished = threading.Event()
+        self.finished_at = None
 
     def WatchRentalEvents(self, request, context):
         try:
@@ -671,6 +681,7 @@ class CountingServicer(LibraryServicer):
                 self.sent += 1
                 yield event
         finally:
+            self.finished_at = time.perf_counter()
             self.finished.set()
 
 
@@ -705,9 +716,10 @@ def experiment_streaming() -> None:
                 servicer.finished.wait(2)
         finally:
             server.stop(None)
-        return arrivals, status, ended, servicer.sent
+        server_end = servicer.finished_at - started if servicer.finished_at else float("nan")
+        return arrivals, status, ended, servicer.sent, server_end
 
-    arrivals, status, ended, sent = run(5)
+    arrivals, status, ended, sent, _ = run(5)
     say("마감 5초(넉넉함): 이벤트가 도착한 시각(호출 시작부터 ms)")
     say("| 이벤트 번호 | 종류 | 도착(ms) |")
     say("|---|---|---|")
@@ -716,12 +728,15 @@ def experiment_streaming() -> None:
     say(f"끝 상태 {status}, 전체 {ended * 1000:.0f}ms. 첫 이벤트는 전체가 끝나기 전에 도착한다(응답 하나에 모두 담는 단항 호출과 다른 점)")
     say("")
     say("마감 0.25초: 회차마다 처음부터 다시")
-    say("| 회차 | 받은 이벤트 수 | 끝 상태 | 끝난 시각(ms) | 서버가 보낸 이벤트 수(전체 5개) |")
-    say("|---|---|---|---|---|")
+    say("| 회차 | 받은 이벤트 수 | 끝 상태 | 클라이언트가 끝난 시각(ms) | 서버가 보낸 이벤트 수(전체 5개) | 서버 처리기가 끝난 시각(ms) |")
+    say("|---|---|---|---|---|---|")
     for rnd in range(1, 4):
-        arrivals, status, ended, sent = run(0.25)
-        say(f"| {rnd} | {len(arrivals)} | {status} | {ended * 1000:.0f} | {sent} |")
-    say("서버는 이벤트를 보내기 전에 context.is_active() 를 보고, 마감이 지났으면 멈춘다. grpcio 는 마감을 서버에도 알려 주므로(grpc-timeout 머리말) 서버가 남은 시간을 안다")
+        arrivals, status, ended, sent, server_end = run(0.25)
+        say(f"| {rnd} | {len(arrivals)} | {status} | {ended * 1000:.0f} | {sent} | {server_end * 1000:.0f} |")
+    say("서버는 이벤트 사이 대기를 context.add_callback 으로 깨우고, 보내기 전에 context.is_active() 를 본다. 그래서 마감이 지나면 "
+        "다음 이벤트를 만들지 않고 처리기가 끝난다. grpcio 는 마감을 서버에도 알려 주므로(grpc-timeout 머리말) 서버가 남은 시간을 안다")
+    say("이 실험이 보여 주는 범위: 이벤트 사이 대기와 다음 전송이 멈춘다는 것까지다. 이미 시작한 저장소 호출(SQL)은 마감과 연결하지 않았으므로 "
+        "끝까지 돈다(이 실험은 메모리 저장소라 그 부분을 재지 않는다)")
     say("마감을 주지 않으면 grpcio 의 기본값은 '마감 없음'이다(grpc.io 의 Deadlines 안내). 10단계의 시간 제한처럼 호출마다 마감을 정해야 한다")
     say("")
 
@@ -851,6 +866,10 @@ def main() -> None:
         f"uvicorn {version('uvicorn')}, httpx {version('httpx')}, strawberry-graphql {version('strawberry-graphql')}, "
         f"graphql-core {version('graphql-core')}, grpcio {version('grpcio')}, protobuf {version('protobuf')}")
     say("한 대의 PC. 클라이언트와 서버 두 개(HTTP, gRPC)가 루프백(127.0.0.1)으로 통신. 지연은 중계기로 흉내 낸다(맨 위 설명)")
+    d = Settings()
+    say(f"서버 설정: 셸의 BOOKS_* 환경 변수는 쓰지 않고 기본값으로 고정한다(로더 {d.graphql_loader}, 제한 {'on' if d.graphql_limits else 'off'}, "
+        f"깊이 상한 {d.graphql_max_depth}, 비용 상한 {d.graphql_max_cost}, 스키마 조회 {'on' if d.graphql_introspection else 'off'}). "
+        "실험마다 바꾸는 값은 그 실험 설명에 적는다")
     say("")
     with Servers() as servers:
         experiment_home(servers)

@@ -317,7 +317,7 @@ python -m pip install --user -r requirements.txt
 | 11 | GraphQL 쿼리를 직접 보내기 (공개 데이터라 토큰이 없어도 된다) | `curl.exe -s http://127.0.0.1:8076/graphql -H "Content-Type: application/json" -d '{\"query\":\"{ books(first: 3) { title author { name } } }\"}'` |
 | 11 | 같은 화면을 gRPC로 (파이썬 클라이언트. `grpcurl` 같은 도구는 서버 반영(reflection)을 켜지 않아 `library/library.proto`를 함께 줘야 한다) | `python -c "import grpc; from library import library_pb2 as pb, library_pb2_grpc as g; s=g.LibraryServiceStub(grpc.insecure_channel('127.0.0.1:50076')); print(s.GetHomeScreen(pb.GetHomeScreenRequest(member_id=1), metadata=[('authorization','Bearer <토큰>')], timeout=5))"` |
 | 11 | 시험 실행 (PostgreSQL이 없으면 DB 시험은 건너뜀. 시험 전용 DB를 비움) | `python -W ignore -m unittest -v` |
-| 11 | 세 방식 비교 실험 (빈 포트에 서버 두 개를 띄움, 마지막 실행에서 3분 34초. 시험 전용 DB를 비움. 결과 파일은 UTF-8로 쓴다) | `python experiment.py --out results.txt` |
+| 11 | 세 방식 비교 실험 (빈 포트에 서버 두 개를 띄움, 마지막 실행에서 3분 33초. 시험 전용 DB를 비움. 결과 파일은 UTF-8로 쓴다) | `python experiment.py --out results.txt` |
 | 11 | 실제 공개 API 확인 (GitHub REST API에 로그인하지 않은 GET 한 번. 인터넷 필요) | `python external_check.py --out external_results.txt` |
 | 11 | `library.proto`를 고친 뒤 파이썬 코드 다시 만들기 | `python gen_proto.py` |
 

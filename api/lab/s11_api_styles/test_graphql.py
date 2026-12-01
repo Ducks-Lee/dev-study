@@ -140,6 +140,41 @@ class Limits(unittest.TestCase):
         with client(graphql_introspection=True, graphql_max_depth=50) as c:
             self.assertIn("QUERY_TOO_COSTLY", codes(gql(c, q).json()))
 
+    def test_nested_lists_are_cut_to_first(self):
+        """2회차 지적 2: 안쪽 목록도 first 로 실제로 잘린다(비용 계산이 쓰는 상한과 같은 규칙)."""
+        with client() as c:
+            body = gql(c, "{ author(id: 1) { books(first: 2) { id } } }").json()
+            self.assertEqual(len(body["data"]["author"]["books"]), 2)
+            body = gql(c, "{ member(id: 1) { rentals(first: 1) { id } } }", headers=auth(1)).json()
+            self.assertEqual([r["id"] for r in body["data"]["member"]["rentals"]], [2])
+            for q in ("{ author(id: 1) { books(first: 51) { id } } }", "{ author(id: 1) { books(first: 0) { id } } }"):
+                with self.subTest(q=q):
+                    self.assertEqual(codes(gql(c, q).json()), ["BAD_USER_INPUT"])
+
+    def test_cost_is_an_upper_bound_of_resolved_fields(self):
+        """비용은 응답에 담길 수 있는 필드 수의 상한이다. 예제 데이터(저자 10명, 저자마다 책 5권)에서는 실제가 훨씬 작다."""
+        from graphql import parse
+        from library.graphql_api import build_schema, measure
+        schema = build_schema(introspection=True)._schema
+
+        def cost(q):
+            op = parse(q).definitions[0]
+            return measure(op.selection_set, schema.query_type, schema, {}, {})[0]
+
+        def fields(value):
+            if isinstance(value, dict):
+                return sum(1 + fields(v) for v in value.values())
+            if isinstance(value, list):
+                return sum(fields(v) for v in value)
+            return 0
+        queries = ["{ authors(first: 10) { books { id author { name } } } }", "{ __schema { types { name } } }",
+                   "{ __schema { types { name fields { name } } } }"]
+        with client(graphql_introspection=True, graphql_max_depth=50) as c:
+            for q in queries:
+                with self.subTest(q=q):
+                    data = gql(c, q).json()["data"]
+                    self.assertLessEqual(fields(data), cost(q))
+
     def test_token_limit(self):
         q = "{ book(id: 1) { " + "id " * 2100 + "} }"
         with client() as c:
@@ -195,6 +230,19 @@ class ErrorsAndBoundaries(unittest.TestCase):
                     r = c.post("/graphql", content=body, headers={"content-type": "application/json"})
                     self.assertLess(r.status_code, 500, r.text)
 
+    def test_undecodable_json_is_400(self):
+        """UTF-8 이 아닌 바이트와 아주 긴 정수는 strawberry 가 400 으로 바꾸지 않아 500 이었다(2회차 지적 3)."""
+        huge = b"1" * 5000  # 파이썬의 정수 문자열 변환 한도(4300자리)를 넘는다
+        cases = [b'{"query": "\xff{ book(id: 1) { id } }"}', b'\x80{"query": "x"}',
+                 b'{"query": "{ book(id: 1) { id } }", "variables": {"x": ' + huge + b'}}']
+        with client() as c:
+            for body in cases:
+                with self.subTest(body=body[:30]):
+                    r = c.post("/graphql", content=body, headers={"content-type": "application/json"})
+                    self.assertEqual(r.status_code, 400, r.text)
+            r = c.get("/graphql", params={"query": "{ book(id: 1) { id } }", "variables": '{"x": ' + huge.decode() + "}"})
+            self.assertEqual(r.status_code, 400, r.text)
+
     def test_long_query_rejected_before_parsing(self):
         with client() as c:
             self.assertEqual(gql(c, "{ " + "book(id: 1) { id } " * 5000 + "}").status_code, 413)
@@ -210,8 +258,21 @@ class ErrorsAndBoundaries(unittest.TestCase):
 
     def test_other_method_lists_get_and_post(self):
         with client() as c:
-            r = c.put("/graphql", json={"query": "{ book(id: 1) { id } }"})
-            self.assertEqual((r.status_code, r.headers["allow"]), (405, "GET, POST"))
+            for method in ("PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):  # 2회차 지적 11: HEAD 와 OPTIONS 는 Allow: GET 이었다
+                with self.subTest(method=method):
+                    r = c.request(method, "/graphql")
+                    self.assertEqual((r.status_code, r.headers["allow"]), (405, "GET, POST"))
+
+    def test_request_error_has_no_data_key(self):
+        """2회차 지적 10: 실행 전에 멈춘 오류(빠진 변수, 검증 오류)에는 data 가 없어야 한다. 실행 중 오류는 data 가 있다."""
+        with client() as c:
+            for q in ("query($x: Int!) { book(id: $x) { id } }", "{ nope }"):
+                with self.subTest(q=q):
+                    body = gql(c, q).json()
+                    self.assertNotIn("data", body)
+                    self.assertTrue(body["errors"])
+            body = gql(c, "{ member(id: 1) { id } }").json()  # 실행 중 오류(로그인 필요)
+            self.assertEqual(body["data"], {"member": None})
 
     def test_get_query_works(self):
         with client() as c:
@@ -267,6 +328,22 @@ class Persisted(unittest.TestCase):
             r = gql(c, "{ " + " ".join(f"x{i}" for i in range(150)) + " }")
             self.assertEqual(r.status_code, 200)
             self.assertIsNone(r.json().get("data"))
+
+    def test_if_none_match_on_several_lines(self):
+        """2회차 지적 9: If-None-Match 가 두 줄이면 둘째 줄의 태그도 본다. "*" 는 단독일 때만 뜻이 있다."""
+        params = {"variables": json.dumps({"first": 3, "after": 0})}
+        with client() as c:
+            etag = c.get("/graphql/persisted/books", params=params).headers["etag"]
+            r = c.get("/graphql/persisted/books", params=params, headers=[("If-None-Match", '"nope"'), ("If-None-Match", etag)])
+            self.assertEqual(r.status_code, 304)
+            self.assertEqual(c.get("/graphql/persisted/books", params=params, headers={"If-None-Match": "*"}).status_code, 304)
+            self.assertEqual(c.get("/graphql/persisted/books", params=params, headers={"If-None-Match": '*, "nope"'}).status_code, 200)
+
+    def test_persisted_request_error_has_no_data_key(self):
+        with client() as c:
+            body = c.get("/graphql/persisted/books", params={"variables": json.dumps({"first": 3})}).json()
+            self.assertNotIn("data", body)
+            self.assertIn("after", body["errors"][0]["message"])
 
     def test_post_response_has_no_etag(self):
         with client() as c:
