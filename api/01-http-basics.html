@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1. HTTP 기초 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>1. HTTP 기초</h1>
+<p>1부(기본 설계)의 첫 단계다. API는 HTTP라는 약속에 맞춰 글자를 주고받는 일이다. 이 단계에서는 그 글자가 실제로 어떻게 생겼는지 보고, 프레임워크가 무엇을 대신 해 주는지 확인한다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q1. 응답만 보고, 요청이 성공했는지와 실패했다면 요청을 고쳐야 하는지 서버 문제인지를 알 수 있는가?</li>
+</ul>
+<h2>한 줄 답</h2>
+<blockquote>
+<p>응답을 받았다면 상태 코드의 첫 자리로 알 수 있다. 2xx는 성공, 4xx는 요청 쪽 문제, 5xx는 서버 쪽 문제다. 응답을 받지 못하면 알 수 없다. 표준 라이브러리로 직접 짠 서버는 코드에서 예외가 나자 응답을 한 글자도 보내지 않고 연결을 닫았고, 받는 쪽은 서버 버그인지 네트워크 문제인지 구분할 수 없었다.</p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 책 목록을 보여 준다.</li>
+<li>지금 코드에서 불편한 점: 아직 코드가 없다. 다만 HTTP 요청과 응답이 실제로 어떻게 생겼는지 모르고 프레임워크부터 쓰면, 이상한 응답이 왔을 때 원인을 찾기 어렵다. 그래서 같은 서버를 프레임워크 없이 한 번, 프레임워크로 한 번 만들어 비교한다.</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>요청과 응답은 정해진 모양의 글자다</h3>
+<p>HTTP/1.1 요청은 아래처럼 생겼다. 줄 끝에는 캐리지 리턴(CR)과 줄 바꿈(LF) 두 글자를 쓴다. 코드에서는 <code>\r\n</code>으로 적는다. 헤더가 끝나면 빈 줄을 하나 둔다.</p>
+<pre><code>GET /books HTTP/1.1          ← 요청 줄: 메서드, 요청 대상(여기서는 경로), HTTP 버전
+Host: localhost              ← 헤더: &quot;이름: 값&quot;을 한 줄에 하나씩
+Accept: application/json
+                             ← 빈 줄: 헤더 끝
+                             ← 본문 자리. GET은 보통 본문이 없다
+</code></pre>
+<p>응답도 같은 모양이다. 첫 줄만 다르다.</p>
+<pre><code>HTTP/1.1 200 OK              ← 상태 줄: HTTP 버전, 상태 코드, 설명
+Content-Type: application/json
+Content-Length: 292
+                             ← 빈 줄
+(본문: 292바이트의 JSON)
+</code></pre>
+</section>
+<section class="card">
+<h3>상태 코드의 첫 자리</h3>
+<table>
+<thead>
+<tr>
+<th>첫 자리</th>
+<th>뜻</th>
+<th>받는 쪽이 할 일</th>
+<th>예</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2xx</td>
+<td>성공</td>
+<td>결과를 쓴다</td>
+<td>200 OK, 201 Created, 204 No Content</td>
+</tr>
+<tr>
+<td>3xx</td>
+<td>요청을 끝내려면 받는 쪽이 한 번 더 해야 할 일이 있다</td>
+<td>301은 알려 준 새 주소로 다시 요청한다. 304는 이미 가지고 있는 응답을 다시 쓴다</td>
+<td>301 Moved Permanently, 304 Not Modified</td>
+</tr>
+<tr>
+<td>4xx</td>
+<td>요청 쪽 문제</td>
+<td>대부분은 요청을 고치기 전에는 다시 보내도 같은 결과다. 예외로 429 Too Many Requests는 시간이 지나면 같은 요청이 성공할 수 있다</td>
+<td>400 Bad Request, 404 Not Found, 405 Method Not Allowed</td>
+</tr>
+<tr>
+<td>5xx</td>
+<td>서버 쪽 문제</td>
+<td>같은 요청을 나중에 다시 보내면 될 수도 있다</td>
+<td>500 Internal Server Error, 501 Not Implemented, 503 Service Unavailable</td>
+</tr>
+</tbody>
+</table>
+<p>이 구분이 중요한 이유는 받는 쪽 프로그램이 상태 코드를 보고 다음 행동을 자동으로 정하기 때문이다. 예를 들어 재시도 여부를 정할 때, 요청을 고쳐야 하는 4xx를 그대로 다시 보내는 것은 의미가 없다.</p>
+</section>
+<section class="card">
+<h3>이 단계에서 본 헤더</h3>
+<table>
+<thead>
+<tr>
+<th>헤더</th>
+<th>방향</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Host</code></td>
+<td>요청</td>
+<td>어느 사이트에 보내는 요청인지 알린다. 서버 한 대가 여러 사이트를 맡을 수 있어서 필요하다. HTTP/1.1에서는 반드시 있어야 한다</td>
+</tr>
+<tr>
+<td><code>Accept</code></td>
+<td>요청</td>
+<td>받고 싶은 본문 형식을 알린다. 예: <code>application/json</code></td>
+</tr>
+<tr>
+<td><code>Content-Type</code></td>
+<td>양쪽</td>
+<td>본문의 형식을 알린다</td>
+</tr>
+<tr>
+<td><code>Content-Length</code></td>
+<td>양쪽</td>
+<td>본문의 길이(바이트 수)를 알린다. 본문이 있는 메시지에서는 받는 쪽이 이 길이만큼 읽으면 본문이 끝난 것을 안다. HEAD 응답은 본문이 없지만, GET이었다면 보냈을 본문의 길이를 적을 수 있다</td>
+</tr>
+<tr>
+<td><code>Allow</code></td>
+<td>응답</td>
+<td>이 주소에서 쓸 수 있는 메서드 목록이다. 405 응답에는 반드시 붙여야 한다</td>
+</tr>
+<tr>
+<td><code>Connection: close</code></td>
+<td>양쪽</td>
+<td>응답이 끝나면 연결을 닫겠다는 뜻이다</td>
+</tr>
+</tbody>
+</table>
+</section>
+<h2>비교한 방식</h2>
+<section class="card">
+<h3>방식 A: Python 표준 라이브러리(<code>http.server</code>)</h3>
+<ul>
+<li>파일: <code>lab/s01_http_basics/raw_server.py</code></li>
+<li>GET 하나만 직접 구현했다. 상태 줄, 헤더, 본문을 모두 코드로 하나씩 써야 한다.</li>
+</ul>
+<pre><code class="language-python">def do_GET(self):
+    if self.path == &quot;/books&quot;:
+        body = json.dumps(list_books()).encode()
+        self.send_response(200)
+        self.send_header(&quot;Content-Type&quot;, &quot;application/json&quot;)
+        self.send_header(&quot;Content-Length&quot;, str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    else:
+        self.send_error(404)
+</code></pre>
+</section>
+<section class="card">
+<h3>방식 B: uvicorn + FastAPI</h3>
+<ul>
+<li>파일: <code>lab/s01_http_basics/fastapi_app.py</code></li>
+<li>함수가 목록을 돌려주기만 하면, 상태 코드, 헤더, JSON 변환은 FastAPI가 채운다.</li>
+<li>FastAPI는 요청을 직접 받지 않는다. 연결을 받고 HTTP 글자를 해석하는 일은 uvicorn(이번 실험에서는 h11이라는 해석기를 씀)이 하고, 해석된 요청을 FastAPI가 처리한다. 그래서 아래 결과 중 일부(7번, 8번)는 FastAPI가 아니라 uvicorn의 동작이다.</li>
+</ul>
+<pre><code class="language-python">@app.get(&quot;/books&quot;)
+def get_books() -&gt; list[dict]:
+    return list_books()
+</code></pre>
+<p>두 서버 모두 같은 데이터(<code>lab/s01_http_basics/books.py</code>)를 쓴다. 서버 코드에서 예외가 났을 때를 보려고 실험용 주소 <code>/boom</code>도 두 서버에 똑같이 넣었다. 데이터가 같아도 주소를 해석하는 방식은 다르다는 점이 9번 실험에서 드러났다.</p>
+</section>
+<h2>실험</h2>
+<ul>
+<li>환경: Windows 11, Python 3.14.6, FastAPI 0.162.2, Starlette 1.10.0, uvicorn 0.54.0, h11 0.16.0</li>
+<li>방법: 두 서버를 띄우고, 같은 요청 9개를 socket으로 보낸다. curl을 쓰지 않은 이유는 curl이 헤더를 알아서 채워 넣기 때문이다. 내가 쓴 글자 그대로 서버에 보내야 서버가 잘못된 요청에 어떻게 반응하는지 볼 수 있다.</li>
+<li>범위: 연결 하나에 요청 하나만 보냈다. 이 9개는 두 서버의 차이를 보려고 고른 예이고, 이 결과만으로 "어느 서버가 HTTP 규칙을 몇 % 지킨다"고 말할 수는 없다.</li>
+<li>실행한 명령 (<code>lab/s01_http_basics</code> 폴더에서):</li>
+</ul>
+<pre><code>python experiment.py --out results.txt
+</code></pre>
+<ul>
+<li>원본 출력: <code>lab/s01_http_basics/results.txt</code>. 응답마다 받은 바이트 수와 수신이 끝난 이유(서버의 정상 종료, 시간 초과, 연결 재설정)를 함께 적었다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>보낸 요청</th>
+<th>A. 표준 라이브러리</th>
+<th>B. uvicorn + FastAPI</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. <code>GET /books</code></td>
+<td>200, 상태 줄의 버전은 <code>HTTP/1.0</code>, 본문 441바이트</td>
+<td>200, 상태 줄의 버전은 <code>HTTP/1.1</code>, 본문 292바이트</td>
+</tr>
+<tr>
+<td>2. <code>GET /authors</code> (없는 주소)</td>
+<td>404, 본문은 HTML 오류 페이지</td>
+<td>404, 본문은 JSON <code>{"detail":"Not Found"}</code></td>
+</tr>
+<tr>
+<td>3. <code>POST /books</code></td>
+<td>501 Unsupported method</td>
+<td>405 Method Not Allowed, <code>allow: GET</code> 헤더 있음</td>
+</tr>
+<tr>
+<td>4. <code>HEAD /books</code></td>
+<td>501</td>
+<td>405, <code>allow: GET</code></td>
+</tr>
+<tr>
+<td>5. <code>Accept: application/xml</code>로 요청</td>
+<td>200, JSON을 보냄</td>
+<td>200, JSON을 보냄</td>
+</tr>
+<tr>
+<td>6. <code>GET /boom</code> (서버 코드에서 예외)</td>
+<td>0바이트. 서버가 응답 없이 연결을 닫음</td>
+<td>500, 본문은 일반 글자 <code>Internal Server Error</code></td>
+</tr>
+<tr>
+<td>7. <code>Host</code> 헤더 없는 HTTP/1.1 요청</td>
+<td>200, 정상 응답</td>
+<td>400 Bad Request, 본문은 일반 글자</td>
+</tr>
+<tr>
+<td>8. <code>HELLO</code> (HTTP 형식이 아닌 글자)</td>
+<td>상태 줄과 헤더 없이 HTML 오류 페이지만 보냄</td>
+<td>400 Bad Request, 본문은 일반 글자</td>
+</tr>
+<tr>
+<td>9. <code>GET /books?view=all</code> (쿼리 문자열이 붙은 주소)</td>
+<td>404</td>
+<td>200, 책 목록</td>
+</tr>
+</tbody>
+</table>
+<p>curl로 요청을 보내면 무엇이 붙는지도 확인했다. <code>curl -v http://127.0.0.1:8002/books</code>를 실행하면 curl은 <code>Host: 127.0.0.1:8002</code>, <code>User-Agent: curl/8.21.0</code>, <code>Accept: */*</code> 세 헤더를 채워 보냈다. Windows PowerShell에서는 <code>curl</code>이 다른 명령의 별칭이라서 <code>curl.exe -v ...</code>로 실행해야 같은 결과가 나온다.</p>
+<h2>결과 해석</h2>
+<p>근거 종류 중 "직접 확인"은 둘로 나눠 적는다. "실행"은 실험에서 응답을 직접 본 것이고, "소스"는 Python이나 FastAPI의 소스 코드를 읽어서 원인을 확인한 것이다.</p>
+<section class="card">
+<h3>1. 정상 조회: 둘 다 맞지만 모양이 다르다</h3>
+<ul>
+<li>A는 상태 줄에 <code>HTTP/1.0</code>을 쓴다. <code>http.server</code>의 기본값이 <code>protocol_version = "HTTP/1.0"</code>이기 때문이다. (근거: 직접 확인(실행, 소스))</li>
+<li>A의 본문이 441바이트로 B(292바이트)보다 크다. A는 <code>json.dumps</code>의 기본 설정대로 한글을 <code>데이터</code> 같은 표기로 바꾸고, 쉼표와 콜론 뒤에 공백을 넣었다. B는 한글을 UTF-8 그대로 보내고 공백을 넣지 않았다. (근거: 직접 확인(실행))</li>
+<li>두 본문 모두 올바른 JSON이다. JSON 표준(RFC 8259)은 <code>\u</code> 표기로 쓴 글자도 허용한다(7절). (근거: 문서)</li>
+</ul>
+</section>
+<section class="card">
+<h3>2. 없는 주소: 오류 응답의 형식이 다르다</h3>
+<p>A는 사람이 브라우저로 볼 HTML 페이지를 보냈다. B는 JSON을 보냈다. (근거: 직접 확인(실행))</p>
+<p>정상 응답이 JSON인 API라면 오류도 JSON이어야, 받는 쪽 프로그램이 응답을 한 가지 방식으로 해석할 수 있다. 오류 형식을 통일하는 일은 3단계에서 다룬다. (근거: 추측. 설계상의 판단이다)</p>
+</section>
+<section class="card">
+<h3>3. 구현하지 않은 메서드: A의 501과 B의 405는 둘 다 맞다</h3>
+<p>HTTP 표준(RFC 9110 9.1절)은 두 경우를 나눈다. (근거: 문서)</p>
+<ul>
+<li>서버가 그 메서드를 알지 못하거나 구현하지 않았으면 501로 답한다.</li>
+<li>서버가 그 메서드를 구현했지만 이 주소에서는 허용하지 않으면 405로 답한다. 이때는 쓸 수 있는 메서드를 <code>Allow</code> 헤더로 알려야 한다(15.5.6절).</li>
+</ul>
+<p>A는 <code>do_POST</code>를 하나도 만들지 않은 서버라서 POST를 구현하지 않았다. 그래서 501이 맞다. B의 FastAPI는 POST를 처리할 줄 알지만 <code>/books</code>에 POST를 등록하지 않았다. 그래서 405와 <code>Allow: GET</code>이 맞다. (근거: 직접 확인(실행))</p>
+<p>A에서 나중에 다른 주소에 POST를 추가하면, <code>/books</code>에 온 POST에는 501이 아니라 405와 <code>Allow</code>를 직접 보내도록 고쳐야 한다. 프레임워크는 이 구분을 알아서 해 준다. (근거: 추측)</p>
+</section>
+<section class="card">
+<h3>4. HEAD: 두 서버 모두 <code>/books</code>에서 지원하지 않았다</h3>
+<p>HEAD는 "GET과 같은 응답을 주되 본문은 빼라"는 메서드다. 본문을 받지 않고 헤더만 확인할 때 쓴다(RFC 9110 9.3.2절). 같은 표준은 범용 서버라면 GET과 HEAD를 반드시 지원하라고 정한다(9.1절). (근거: 문서)</p>
+<ul>
+<li>A는 <code>do_HEAD</code>를 만들지 않아서 501을 보냈다. 3번과 달리 이것은 규칙 위반이다. HEAD는 반드시 지원해야 하는 메서드라서 "구현하지 않았다"가 허용되지 않는다. (근거: 직접 확인(실행), 문서)</li>
+<li>B도 <code>/books</code>에 405를 보냈다. FastAPI의 <code>@app.get</code>은 GET만 등록하고, HEAD는 자동으로 등록하지 않는다. HEAD도 받으려면 <code>@app.head</code>를 따로 쓰거나 <code>@app.api_route(..., methods=["GET", "HEAD"])</code>로 등록해야 한다. (근거: 직접 확인(실행, 소스))</li>
+<li>반면 FastAPI가 기본으로 만드는 <code>/openapi.json</code>과 <code>/docs</code>는 HEAD에 200으로 답했다. FastAPI의 바탕인 Starlette의 기본 경로도 GET을 등록하면 HEAD를 자동으로 더한다. 즉 HEAD를 받지 않는 것은 <code>@app.get</code>으로 등록한 경로에 한정된 동작이다. (근거: 직접 확인(실행, 소스))</li>
+</ul>
+<p>프레임워크를 써도 표준을 모두 지켜 주지는 않는다는 예다.</p>
+</section>
+<section class="card">
+<h3>5. 다른 형식을 요청: 둘 다 무시했다</h3>
+<p><code>Accept: application/xml</code>로 요청해도 두 서버 모두 200과 JSON을 보냈다. (근거: 직접 확인(실행))</p>
+<p>HTTP 표준은 이때 서버가 두 가지 중 하나를 고를 수 있게 한다. 406 Not Acceptable로 거절하거나, <code>Accept</code>를 무시하고 기본 형식으로 보내는 것이다(RFC 9110 12.4.1절의 일반 규칙, 12.5.1절의 <code>Accept</code> 정의). 따라서 두 서버 모두 규칙 위반은 아니다. (근거: 문서)</p>
+</section>
+<section class="card">
+<h3>6. 서버 코드에서 예외: 가장 큰 차이</h3>
+<ul>
+<li>A는 0바이트를 보냈다. 서버는 연결을 정상적으로 닫았지만 응답은 한 글자도 없었다. (근거: 직접 확인(실행))</li>
+<li>원인은 이렇다. <code>/boom</code>은 응답을 쓰기 전에 예외를 낸다. <code>http.server</code>는 이 예외를 서버의 오류 출력에 기록하고(<code>handle_error</code>), 요청 처리 뒤 정리 단계(<code>finally</code>)에서 연결을 닫는다. 오류 응답을 보내는 단계가 없다. (근거: 직접 확인(소스). 실험은 서버의 오류 출력을 버려서 기록 자체는 보지 않았다)</li>
+<li>B는 500을 보냈다. (근거: 직접 확인(실행))</li>
+</ul>
+<p>받는 쪽에서 보면 A의 경우는 "서버 버그"와 "네트워크 끊김"을 구분할 방법이 없다. 상태 코드가 없으니 이 단계의 질문(Q1)에 답할 수 없는 상황이다.</p>
+<p>B도 완벽하지는 않다. 500의 본문은 JSON이 아니라 일반 글자였다. 404와 405는 JSON인데 500은 일반 글자라서, 받는 쪽은 형식이 두 가지인 오류를 처리해야 한다. 이것도 3단계에서 다룬다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>7. Host 헤더 없는 요청: A는 규칙을 어겼다</h3>
+<p>HTTP/1.1 표준(RFC 9112 3.2절)은 <code>Host</code> 헤더가 없는 HTTP/1.1 요청에 서버가 반드시 400으로 답하라고 정한다. (근거: 문서)</p>
+<p>A는 그냥 200을 보냈고, B는 400을 보냈다. B에서 400을 보낸 것은 FastAPI가 아니라 요청을 해석하는 uvicorn(h11)이다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>8. HTTP 형식이 아닌 글자: A는 400을 만들었지만 받는 쪽은 알 수 없었다</h3>
+<p>HTTP 표준은 해석할 수 없는 요청에 400으로 답하라고 권한다(RFC 9112 2.2절). (근거: 문서)</p>
+<p>A는 <code>HELLO</code>를 받고 400 오류 페이지(HTML)를 만들었다. 그런데 상태 줄과 헤더 없이 HTML만 보냈다. (근거: 직접 확인(실행))</p>
+<p>원인은 이렇다. <code>http.server</code>는 요청 줄을 해석하면서 HTTP 버전을 읽는데, 버전을 읽기 전에 해석에 실패하면 버전 값이 기본값 <code>HTTP/0.9</code>로 남는다. HTTP/0.9는 상태 줄과 헤더가 없던 아주 오래된 버전이라서, <code>http.server</code>는 이 경우 상태 줄과 헤더를 빼고 본문만 보낸다. (근거: 직접 확인(소스))</p>
+<p>결과적으로 서버는 400을 보냈다고 생각하지만, HTTP/1.1로 응답을 해석하는 받는 쪽은 상태 코드를 읽을 수 없다. B는 400을 상태 줄과 함께 보냈다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>9. 쿼리 문자열: 같은 데이터, 다른 주소 해석</h3>
+<p><code>GET /books?view=all</code>에 A는 404, B는 200을 보냈다. (근거: 직접 확인(실행))</p>
+<p>A의 <code>self.path</code>에는 <code>?</code> 뒤의 쿼리 문자열까지 들어 있어서, <code>"/books"</code>와 글자가 달라 없는 주소로 처리됐다. B는 경로(<code>/books</code>)와 쿼리 문자열을 나눠서 경로만으로 주소를 찾는다. (근거: 직접 확인(실행). A의 원인은 코드에서 확인) 쿼리 문자열은 7단계(목록 나누기, 필터)에서 본격적으로 쓴다.</p>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 표준 라이브러리</td>
+<td>① 설치할 것이 없다<br>② 응답의 모든 글자가 코드에 드러나서 HTTP를 배우기 좋다</td>
+<td>① 실험 9개 중 4개(4, 6, 7, 8번)에서 HTTP 규칙을 어기거나, 받는 쪽이 결과를 판단할 수 없는 응답을 보냈다<br>② 오류 형식, 메서드 구분(501과 405), 주소 해석, 예외 처리를 모두 직접 챙겨야 한다</td>
+<td>HTTP 학습. Python 공식 문서도 <code>http.server</code>를 운영 환경에 쓰지 말라고 경고한다</td>
+<td>직접 확인(실행), 문서</td>
+</tr>
+<tr>
+<td>B. uvicorn + FastAPI</td>
+<td>① 405와 <code>Allow</code>, <code>Host</code> 검사, 예외 시 500, 쿼리 문자열 분리를 알아서 한다<br>② 404와 405의 오류 응답은 JSON이었다</td>
+<td>① 외부 패키지가 필요하다<br>② 기본 동작이 코드에 드러나지 않는다. 내가 등록한 경로가 HEAD를 받지 않는 것, 500과 해석기의 400은 본문이 JSON이 아니라 일반 글자인 것처럼, 실험해 보기 전에는 모르는 기본값이 있다</td>
+<td>실제 API 서버</td>
+<td>직접 확인(실행)</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 API는 어떻게 했나</h2>
+<p>공개 API 두 곳에 인증 정보 없이 읽기 요청을 보내서 확인했다(2026-12-01). 실행한 명령은 아래와 같다.</p>
+<pre><code>curl -s -i -X GET https://api.github.com/repos/octocat/this-repo-does-not-exist-12345
+curl -s -I https://api.github.com/
+curl -s -i -X DELETE https://api.github.com/
+curl -s -i -X GET https://api.stripe.com/v1/charges
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>서비스</th>
+<th>확인한 것</th>
+<th>내 결론과 같은가, 다르다면 왜인가</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub</td>
+<td>① 없는 저장소 조회: 404와 JSON 본문 <code>{"message": "Not Found", "documentation_url": "..."}</code><br>② <code>HEAD /</code>: 200<br>③ <code>DELETE /</code>: 405가 아니라 404</td>
+<td>① 오류도 JSON으로 보내는 점은 같다. 더해서 관련 문서 주소를 알려 준다<br>② HEAD를 지원한다. FastAPI의 <code>@app.get</code> 기본 동작과 다르다<br>③ 허용하지 않는 메서드에 405 대신 404를 보냈다. 추측: 어떤 주소가 있는지를 드러내지 않으려는 선택일 수 있다</td>
+</tr>
+<tr>
+<td>Stripe</td>
+<td>인증 없이 <code>GET /v1/charges</code>: 401과 JSON 본문 <code>{"error": {"message": "...", "type": "invalid_request_error"}}</code></td>
+<td>오류를 JSON으로 보내고, 무엇을 고치면 되는지(API 키를 <code>Authorization</code> 헤더에 넣으라는 것)를 문장으로 알려 준다. Q4(오류 응답)에서 참고할 모양이다</td>
+</tr>
+</tbody>
+</table>
+<p>두 서비스 모두 <code>Content-Type</code>이 <code>application/json</code>이었다. GitHub는 뒤에 <code>; charset=utf-8</code>을 붙였고 Stripe는 붙이지 않았다. JSON 표준(RFC 8259)은 시스템 사이에서 주고받는 JSON을 UTF-8로 쓰도록 정하고(8.1절), <code>application/json</code>에는 <code>charset</code> 값을 정의하지 않는다(11절). 그래서 붙이지 않아도 된다. (근거: 문서)</p>
+<h2>실제 사례</h2>
+<ul>
+<li>이 단계에서는 찾지 않았다. HTTP 규칙 위반이 장애로 이어진 사례는 12단계(로그)와 16단계(장애 실험)에서 함께 찾는다.</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인</h2>
+<p>1부의 확인 목록 중 이 단계와 직접 관련된 항목은 첫 항목(요구사항을 받아 메서드와 상태 코드를 설계하기)의 채점 기준 ①이다. "메서드와 상태 코드가 RFC 9110의 의미와 맞는가"를 판단하는 기초로, 이 단계에서 아래를 구분할 수 있게 됐다.</p>
+<ul>
+<li>404(주소가 없다), 405(이 주소에서 이 메서드는 안 된다), 501(서버가 이 메서드를 구현하지 않았다)</li>
+<li>400(요청 형식이 잘못됐다)과 500(서버 코드 문제)</li>
+<li>405에는 <code>Allow</code>, HTTP/1.1 요청에는 <code>Host</code>처럼 반드시 붙어야 하는 헤더</li>
+<li>서버가 상태 코드를 "만들었다"와 받는 쪽이 상태 코드를 "읽을 수 있다"는 다르다(6번, 8번)</li>
+</ul>
+<p>항목 전체는 2단계(주소 설계)와 3단계(오류 응답)를 마친 뒤 확인한다.</p>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>HTTP/2와 HTTP/3은 요청과 응답을 글자가 아니라 이진 형식으로 보낸다. 이번 실험은 HTTP/1.1만 봤다. 의미(메서드, 상태 코드, 헤더)는 같다고 알고 있지만 직접 확인하지 않았다.</li>
+<li><code>Connection: close</code>를 빼고 연결 하나로 요청을 여러 번 보내는(keep-alive) 경우에 두 서버가 어떻게 다른지는 실험하지 않았다.</li>
+<li>uvicorn을 <code>httptools</code>라는 다른 해석기로 실행하면 7번, 8번의 응답이 달라지는지는 확인하지 않았다. 이번 실험은 <code>--http h11</code>로 해석기를 고정했다.</li>
+</ul>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9110">RFC 9110 HTTP Semantics</a>: 메서드, 상태 코드, 헤더의 뜻. 501과 405의 구분과 GET·HEAD 지원은 9.1절, HEAD는 9.3.2절, <code>Accept</code>를 무시할 수 있다는 규칙은 12.4.1절과 12.5.1절, 405와 <code>Allow</code>는 15.5.6절</li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9112">RFC 9112 HTTP/1.1</a>: 요청 줄과 헤더의 모양. 해석할 수 없는 요청에 400을 권하는 내용은 2.2절, <code>Host</code>가 없을 때 400은 3.2절</li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc8259">RFC 8259 JSON</a>: <code>\u</code> 표기는 7절, UTF-8은 8.1절, <code>charset</code>은 11절</li>
+<li><a href="https://docs.python.org/3/library/http.server.html">Python <code>http.server</code> 문서</a>: 운영 환경에 쓰지 말라는 경고</li>
+<li><a href="https://fastapi.tiangolo.com/">FastAPI 공식 문서</a></li>
+</ul>
+</main>
+</body>
+</html>
