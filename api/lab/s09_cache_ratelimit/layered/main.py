@@ -218,6 +218,9 @@ def server_settings_from_env() -> None:
     from .auth_service import MODES
     from .pg_repo import LOCK_MODES
     _choice("BOOKS_STORE", "pg", ("pg", "memory"))
+    if os.environ.get("BOOKS_STORE", "pg") == "pg":
+        from .pg_repo import database_url
+        database_url()  # DB 주소가 비었거나 postgresql:// 가 아니면 RuntimeError(빈 문자열이면 libpq 기본값으로 접속하기 때문)
     _choice("BOOKS_LOCK_MODE", "for_update", LOCK_MODES)
     _choice("BOOKS_AUTH_MODE", "session", MODES)
     _positive_number("BOOKS_POOL_SIZE", "10", integer=True)

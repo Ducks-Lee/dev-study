@@ -180,7 +180,7 @@ ALTER TABLE members ADD CONSTRAINT members_active_within_limit CHECK (active BET
 ## 실험
 
 - 환경: Windows 11, Python 3.14.6, PostgreSQL 17.12(Docker, 같은 컴퓨터), psycopg 3.3.9, psycopg_pool 3.3.3, Alembic 1.20.1, SQLAlchemy 2.1.8, FastAPI 0.162.2, uvicorn 0.54.0
-- DB: 시험과 실험은 서버용 DB(`library`)가 아니라 시험 전용 DB(`library_test`)를 쓴다. 시험 전용 DB가 없으면 시험 도우미(`pg_support.py`)가 만든다. 그래서 시험과 실험을 돌려도 서버의 데이터는 바뀌지 않는다. 두 주소가 같은 DB를 가리키면 시험 도우미가 멈춘다. 주소의 호스트, 포트, DB 이름을 비교하고(계정만 다른 주소도 같은 DB로 본다), 접속할 수 있으면 실제 DB 이름과 서버 쪽 포트로 한 번 더 비교한다(시험 `test_guard.py`).
+- DB: 시험과 실험은 서버용 DB(`library`)가 아니라 시험 전용 DB(`library_test`)를 쓴다. 시험 전용 DB가 없으면 시험 도우미(`pg_support.py`)가 만든다. 두 주소가 같은 DB를 가리키면 시험 도우미가 멈춘다. 주소의 호스트, 포트, DB 이름을 비교하고(계정만 다른 주소도 같은 DB로 본다. 주소 뒤 `?dbname=`처럼 앞쪽 값을 덮는 매개변수까지 따른다), 시험 DB에 접속해 실제 DB 이름과 서버가 듣는 포트로 한 번 더 확인한다. 표를 비우기 직전과 마이그레이션 직전에도 그 일을 할 연결에서 다시 확인하고, 확인하지 못했으면 멈춘다(시험 `test_guard.py`). 이 보호는 주소와 접속 결과로 판단하므로 빈틈이 남을 수 있다. 가장 확실한 방법은 시험 계정에 서버용 DB의 표를 비우거나 바꿀 권한을 주지 않는 것이다.
 - 실행한 명령. PostgreSQL은 `api/lab` 폴더에서 `docker compose up -d`로 띄웠고, 나머지는 `api/lab/s05_db_transactions` 폴더에서 실행했다.
 
 ```

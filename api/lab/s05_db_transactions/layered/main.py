@@ -80,6 +80,9 @@ async def lifespan(app: FastAPI):
     서비스를 비우지 않으면, 같은 앱을 다시 시작했을 때(시험에서 TestClient 를 두 번 여는 경우 등) 닫힌 연결 묶음을 다시 쓴다.
     """
     global _service
+    if _service is None and os.environ.get("BOOKS_STORE", "pg") not in ("memory", "sqlite"):  # 서비스를 만드는 코드와 같은 조건(그 밖의 값은 PostgreSQL)
+        from .pg_repo import database_url
+        database_url()  # DB 주소가 비었거나 postgresql:// 가 아니면 여기서 멈춘다(서버가 뜨지 않는다)
     try:
         yield
     finally:

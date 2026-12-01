@@ -147,6 +147,9 @@ async def lifespan(app: FastAPI):
     """서버를 켤 때 설정을 확인하고, 끌 때 연결 묶음을 닫고 만들어 둔 구성도 비운다."""
     global _services
     cursor_key_from_env()  # 7단계: 커서 서명 키가 짧으면 여기서 멈춘다(서버가 뜨지 않는다)
+    if _services is None and os.environ.get("BOOKS_STORE", "pg") not in ("memory",):  # 서비스를 만드는 코드와 같은 조건(그 밖의 값은 PostgreSQL)
+        from .pg_repo import database_url
+        database_url()  # DB 주소가 비었거나 postgresql:// 가 아니면 여기서 멈춘다(서버가 뜨지 않는다)
     try:
         yield
     finally:

@@ -65,7 +65,12 @@ CHECK_ERRORS = {
 
 
 def database_url() -> str:
-    return os.environ.get("BOOKS_DATABASE_URL", DEFAULT_URL)
+    """서버용 DB 주소. 빈 문자열이나 postgresql:// 가 아닌 값이면 RuntimeError.
+    빈 문자열을 그대로 넘기면 libpq 가 기본값(이 컴퓨터의 5432번 포트, OS 계정 이름의 DB)으로 접속하기 때문이다."""
+    url = os.environ.get("BOOKS_DATABASE_URL", DEFAULT_URL)
+    if not url.startswith(("postgresql://", "postgres://")):
+        raise RuntimeError("BOOKS_DATABASE_URL 은 postgresql:// 로 시작해야 한다(쓰지 않으려면 변수를 지운다)")
+    return url
 
 
 class PgRepository:
