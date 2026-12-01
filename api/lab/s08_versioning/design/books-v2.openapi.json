@@ -46,6 +46,16 @@
       },
       "post": {
         "summary": "책 등록(관리자만)",
+        "security": [{"bearerAuth": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/BookInput"},
+              "example": {"title": "설계 문서의 예시 책", "author": "예시 저자", "isbn": "9780000000031", "copies": 2}
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "등록함",
@@ -70,7 +80,21 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "bearerAuth": {"type": "http", "scheme": "bearer", "description": "로그인으로 받은 access_token 을 Authorization: Bearer <토큰> 으로 보낸다"}
+    },
     "schemas": {
+      "BookInput": {
+        "type": "object",
+        "required": ["title", "author", "isbn", "copies"],
+        "additionalProperties": false,
+        "properties": {
+          "title": {"type": "string", "minLength": 1, "maxLength": 200},
+          "author": {"type": "string", "minLength": 1, "maxLength": 100},
+          "isbn": {"type": "string", "pattern": "^[0-9]{13}$"},
+          "copies": {"type": "integer", "minimum": 0, "maximum": 100}
+        }
+      },
       "Book": {
         "type": "object",
         "required": ["id", "title", "author", "isbn", "copies"],

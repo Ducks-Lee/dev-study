@@ -241,14 +241,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -543,14 +536,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -845,14 +831,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -909,7 +888,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ]
    }
   },
   "/v1/me": {
@@ -1092,7 +1076,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ]
    }
   },
   "/v1/members/{member_id}/suspend": {
@@ -1102,6 +1091,11 @@
     ],
     "summary": "Suspend",
     "operationId": "suspend_v1_members__member_id__suspend_post",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "member_id",
@@ -1462,6 +1456,12 @@
          "type": "string"
         }
        },
+       "Cache-Control": {
+        "description": "인증 정보(Authorization 헤더, 세션 쿠키)를 실은 요청의 응답과 401·403 은 no-store",
+        "schema": {
+         "type": "string"
+        }
+       },
        "Deprecation": {
         "description": "이 버전의 폐지 시각(RFC 9745, @유닉스 시각)",
         "schema": {
@@ -1481,12 +1481,12 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
+         "oneOf": [
           {
            "$ref": "#/components/schemas/ValidationProblem"
           },
           {
-           "$ref": "#/components/schemas/Problem"
+           "$ref": "#/components/schemas/CursorProblem"
           }
          ]
         }
@@ -1579,6 +1579,11 @@
     ],
     "summary": "Create Book",
     "operationId": "create_book_v1_books_post",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "requestBody": {
      "required": true,
      "content": {
@@ -1823,14 +1828,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -1947,6 +1945,12 @@
        }
       },
       "headers": {
+       "Cache-Control": {
+        "description": "인증 정보(Authorization 헤더, 세션 쿠키)를 실은 요청의 응답과 401·403 은 no-store",
+        "schema": {
+         "type": "string"
+        }
+       },
        "Deprecation": {
         "description": "이 버전의 폐지 시각(RFC 9745, @유닉스 시각)",
         "schema": {
@@ -2063,6 +2067,11 @@
     ],
     "summary": "Replace Book",
     "operationId": "replace_book_v1_books__book_id__put",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "book_id",
@@ -2350,14 +2359,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -2448,6 +2450,11 @@
     ],
     "summary": "Update Book",
     "operationId": "update_book_v1_books__book_id__patch",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "book_id",
@@ -2735,14 +2742,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -2833,6 +2833,11 @@
     ],
     "summary": "Delete Book",
     "operationId": "delete_book_v1_books__book_id__delete",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "book_id",
@@ -3094,6 +3099,11 @@
     ],
     "summary": "Get Member",
     "operationId": "get_member_v1_members__member_id__get",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "member_id",
@@ -3326,6 +3336,11 @@
     ],
     "summary": "Member Rentals",
     "operationId": "member_rentals_v1_members__member_id__rentals_get",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "member_id",
@@ -3868,14 +3883,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -3932,7 +3940,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ]
    }
   },
   "/v1/rentals/{rental_id}": {
@@ -3942,6 +3955,11 @@
     ],
     "summary": "Get Rental",
     "operationId": "get_rental_v1_rentals__rental_id__get",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "rental_id",
@@ -4172,6 +4190,11 @@
     ],
     "summary": "Return Rental",
     "operationId": "return_rental_v1_rentals__rental_id__patch",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "rental_id",
@@ -4459,14 +4482,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -4679,14 +4695,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -4855,14 +4864,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -5031,14 +5033,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -5077,7 +5072,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ]
    }
   },
   "/v2/me": {
@@ -5188,7 +5188,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ]
    }
   },
   "/v2/members/{member_id}/suspend": {
@@ -5198,6 +5203,11 @@
     ],
     "summary": "Suspend",
     "operationId": "suspend_v2_members__member_id__suspend_post",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "member_id",
@@ -5475,6 +5485,12 @@
         "schema": {
          "type": "string"
         }
+       },
+       "Cache-Control": {
+        "description": "인증 정보(Authorization 헤더, 세션 쿠키)를 실은 요청의 응답과 401·403 은 no-store",
+        "schema": {
+         "type": "string"
+        }
        }
       }
      },
@@ -5483,12 +5499,12 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
+         "oneOf": [
           {
            "$ref": "#/components/schemas/ValidationProblem"
           },
           {
-           "$ref": "#/components/schemas/Problem"
+           "$ref": "#/components/schemas/CursorProblem"
           }
          ]
         }
@@ -5545,6 +5561,11 @@
     ],
     "summary": "Create Book",
     "operationId": "create_book_v2_books_post",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "requestBody": {
      "required": true,
      "content": {
@@ -5681,14 +5702,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -5767,6 +5781,14 @@
          "$ref": "#/components/schemas/BookOut"
         }
        }
+      },
+      "headers": {
+       "Cache-Control": {
+        "description": "인증 정보(Authorization 헤더, 세션 쿠키)를 실은 요청의 응답과 401·403 은 no-store",
+        "schema": {
+         "type": "string"
+        }
+       }
       }
      },
      "404": {
@@ -5829,6 +5851,11 @@
     ],
     "summary": "Replace Book",
     "operationId": "replace_book_v2_books__book_id__put",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "book_id",
@@ -5990,14 +6017,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -6052,6 +6072,11 @@
     ],
     "summary": "Update Book",
     "operationId": "update_book_v2_books__book_id__patch",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "book_id",
@@ -6213,14 +6238,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -6275,6 +6293,11 @@
     ],
     "summary": "Delete Book",
     "operationId": "delete_book_v2_books__book_id__delete",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "book_id",
@@ -6428,6 +6451,11 @@
     ],
     "summary": "Get Member",
     "operationId": "get_member_v2_members__member_id__get",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "member_id",
@@ -6570,6 +6598,11 @@
     ],
     "summary": "Member Rentals",
     "operationId": "member_rentals_v2_members__member_id__rentals_get",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "member_id",
@@ -6878,14 +6911,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       }
@@ -6924,7 +6950,12 @@
        }
       }
      }
-    }
+    },
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ]
    }
   },
   "/v2/rentals/{rental_id}": {
@@ -6934,6 +6965,11 @@
     ],
     "summary": "Get Rental",
     "operationId": "get_rental_v2_rentals__rental_id__get",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "rental_id",
@@ -7074,6 +7110,11 @@
     ],
     "summary": "Return Rental",
     "operationId": "return_rental_v2_rentals__rental_id__patch",
+    "security": [
+     {
+      "bearerAuth": []
+     }
+    ],
     "parameters": [
      {
       "name": "rental_id",
@@ -7235,14 +7276,7 @@
       "content": {
        "application/problem+json": {
         "schema": {
-         "anyOf": [
-          {
-           "$ref": "#/components/schemas/ValidationProblem"
-          },
-          {
-           "$ref": "#/components/schemas/Problem"
-          }
-         ]
+         "$ref": "#/components/schemas/ValidationProblem"
         }
        }
       },
@@ -7862,17 +7896,26 @@
    },
    "ValidationProblem": {
     "additionalProperties": true,
+    "description": "요청 값 검증 오류(422). 어느 값이 왜 틀렸는지 errors 로 알려 준다. errors 가 빠지면 문서와 다른 응답이다.",
     "examples": [
      {
-      "detail": "ISBN 9791158391140 은 이미 등록돼 있습니다",
+      "detail": "요청 값 1개가 규칙에 맞지 않습니다. errors 를 보고 고치세요",
+      "errors": [
+       {
+        "code": "string_too_long",
+        "detail": "200글자 이하여야 합니다",
+        "pointer": "#/title"
+       }
+      ],
       "instance": "urn:uuid:5f0c…",
-      "status": 409,
-      "title": "이미 등록된 ISBN입니다",
-      "type": "https://example.com/problems/duplicate-isbn"
+      "status": 422,
+      "title": "요청 값이 올바르지 않습니다",
+      "type": "https://example.com/problems/validation-error"
      }
     ],
     "properties": {
      "type": {
+      "const": "https://example.com/problems/validation-error",
       "title": "Type",
       "type": "string"
      },
@@ -7910,6 +7953,58 @@
     ],
     "title": "ValidationProblem",
     "type": "object"
+   },
+   "CursorProblem": {
+    "additionalProperties": true,
+    "description": "읽을 수 없는 커서(422). 업무 규칙이 내는 오류라 errors 목록이 없다.",
+    "examples": [
+     {
+      "detail": "커서의 서명이 맞지 않습니다",
+      "instance": "urn:uuid:5f0c…",
+      "status": 422,
+      "title": "커서를 쓸 수 없습니다",
+      "type": "https://example.com/problems/invalid-cursor"
+     }
+    ],
+    "properties": {
+     "type": {
+      "const": "https://example.com/problems/invalid-cursor",
+      "title": "Type",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     },
+     "status": {
+      "title": "Status",
+      "type": "integer"
+     },
+     "detail": {
+      "title": "Detail",
+      "type": "string"
+     },
+     "instance": {
+      "title": "Instance",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "title",
+     "status",
+     "detail",
+     "instance"
+    ],
+    "title": "CursorProblem",
+    "type": "object"
+   }
+  },
+  "securitySchemes": {
+   "bearerAuth": {
+    "type": "http",
+    "description": "로그인(POST /auth/login)으로 받은 access_token 을 Authorization: Bearer <토큰> 으로 보낸다. 세션 방식이면 브라우저는 로그인 때 받은 쿠키로도 된다(이때 상태를 바꾸는 요청은 CSRF 헤더도 필요)",
+    "scheme": "bearer"
    }
   }
  }

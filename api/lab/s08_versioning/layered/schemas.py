@@ -99,15 +99,38 @@ class ValidationItem(BaseModel):
     parameter: str | None = Field(default=None, description="주소나 헤더 오류의 위치(예: query.sort)")
 
 
+# 문제 유형 주소. problems.py 의 TYPE_BASE + 이름과 같다(test_openapi_contract 가 확인한다)
+VALIDATION_TYPE = "https://example.com/problems/validation-error"
+CURSOR_TYPE = "https://example.com/problems/invalid-cursor"
+
+
 class ValidationProblem(Problem):
+    """요청 값 검증 오류(422). 어느 값이 왜 틀렸는지 errors 로 알려 준다. errors 가 빠지면 문서와 다른 응답이다."""
+    model_config = ConfigDict(extra="allow", json_schema_extra={"examples": [
+        {"type": VALIDATION_TYPE, "title": "요청 값이 올바르지 않습니다", "status": 422,
+         "detail": "요청 값 1개가 규칙에 맞지 않습니다. errors 를 보고 고치세요", "instance": "urn:uuid:5f0c…",
+         "errors": [{"detail": "200글자 이하여야 합니다", "code": "string_too_long", "pointer": "#/title"}]}]})
+    type: Literal["https://example.com/problems/validation-error"]
     errors: list[ValidationItem]
+
+
+class CursorProblem(Problem):
+    """읽을 수 없는 커서(422). 업무 규칙이 내는 오류라 errors 목록이 없다."""
+    model_config = ConfigDict(extra="allow", json_schema_extra={"examples": [
+        {"type": CURSOR_TYPE, "title": "커서를 쓸 수 없습니다", "status": 422,
+         "detail": "커서의 서명이 맞지 않습니다", "instance": "urn:uuid:5f0c…"}]})
+    type: Literal["https://example.com/problems/invalid-cursor"]
 
 
 PROBLEM_MEDIA = "application/problem+json"
 PROBLEM_REF = {"$ref": "#/components/schemas/Problem"}
 VALIDATION_REF = {"$ref": "#/components/schemas/ValidationProblem"}
-# 422 는 두 가지다. 요청 값 검증 오류(errors 목록이 있음)와, 읽을 수 없는 커서처럼 업무 규칙이 내는 422(errors 없음)
-UNPROCESSABLE = {"anyOf": [VALIDATION_REF, PROBLEM_REF]}
+CURSOR_REF = {"$ref": "#/components/schemas/CursorProblem"}
+# 422 는 두 가지다. type 으로 나뉜다.
+# - validation-error: 요청 값 검증 오류. errors 가 꼭 있다
+# - invalid-cursor: 읽을 수 없는 커서. errors 가 없다
+# 두 type 은 겹치지 않으므로 응답 하나는 둘 중 정확히 하나에만 맞는다. 커서를 받는 주소(책 목록)만 둘 다 적는다
+UNPROCESSABLE = {"oneOf": [VALIDATION_REF, CURSOR_REF]}
 
 DESCRIPTIONS = {
     400: "요청을 읽을 수 없음(JSON 문법 오류, 받지 않는 버전 값 등)",
@@ -138,12 +161,12 @@ def headers(*names: str) -> dict:
     return {name: HEADER_DOCS[name] for name in names}
 
 
-def errors(*codes: int) -> dict:
+def errors(*codes: int, cursor: bool = False) -> dict:
     """라우터의 responses= 에 넣을 오류 응답 문서. 500 을 뺀 모든 오류에 Cache-Control, 401 에는 WWW-Authenticate, 503 에는 Retry-After 를 적는다."""
     out = {}
     for code in codes:
         entry: dict = {"description": DESCRIPTIONS[code],
-                       "content": {PROBLEM_MEDIA: {"schema": UNPROCESSABLE if code == 422 else PROBLEM_REF}}}
+                       "content": {PROBLEM_MEDIA: {"schema": (UNPROCESSABLE if cursor else VALIDATION_REF) if code == 422 else PROBLEM_REF}}}
         # Cache-Control: 401·403 은 늘, 나머지는 인증 정보를 실은 요청일 때 no-store 가 붙는다(main.py 의 미들웨어)
         # 500 은 미들웨어 바깥(가장 바깥의 오류 처리)에서 만들어져 미들웨어가 붙이는 헤더가 없다
         names = [] if code == 500 else ["Cache-Control", *(["WWW-Authenticate"] if code == 401 else ["Retry-After"] if code == 503 else [])]
@@ -161,7 +184,7 @@ def ok(*header_names: str, description: str = "성공") -> dict:
 def component_schemas() -> dict:
     """문서의 components.schemas 에 넣을 오류 모양. errors() 가 $ref 로 가리킨다."""
     out = {}
-    for model in (Problem, ValidationProblem, ValidationItem):
+    for model in (Problem, ValidationProblem, CursorProblem, ValidationItem):
         schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
         out.update(schema.pop("$defs", {}))
         out[model.__name__] = schema

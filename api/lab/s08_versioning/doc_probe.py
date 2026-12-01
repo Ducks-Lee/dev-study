@@ -13,17 +13,21 @@ import os
 import sys
 from pathlib import Path
 
+import contract  # 시험 도구. 서비스 코드(layered)를 불러오지 않는다
+
 HERE = Path(__file__).resolve().parent
 
 
 def probe_list(p: str, admin: dict, member: dict, email: str, password: str) -> list[tuple[str, str, str, dict]]:
-    """보낼 요청 23개: (이름, 메서드, 주소, httpx 인자). p 는 주소 앞부분(/v1, /v2 또는 빈 문자열)."""
+    """보낼 요청 25개: (이름, 메서드, 주소, httpx 인자). p 는 주소 앞부분(/v1, /v2 또는 빈 문자열)."""
     book = {"title": "새 책", "author": "새 저자", "isbn": "9780000000017", "copies": 1}
     return [
         ("목록", "GET", f"{p}/books", {}),
         ("목록 잘못된 정렬", "GET", f"{p}/books?sort=isbn", {}),
         ("목록 잘못된 커서", "GET", f"{p}/books?cursor=bad", {}),
         ("책 한 권", "GET", f"{p}/books/1", {}),
+        ("목록 로그인함", "GET", f"{p}/books", {"headers": member}),       # 인증 정보를 실은 읽기: Cache-Control: no-store
+        ("책 한 권 로그인함", "GET", f"{p}/books/1", {"headers": member}),
         ("없는 책", "GET", f"{p}/books/999999", {}),
         ("숫자가 아닌 책 번호", "GET", f"{p}/books/abc", {}),
         ("등록 로그인 없음", "POST", f"{p}/books", {"json": book}),
@@ -54,7 +58,7 @@ def run_probes(client, doc: dict, probes: list, check, extra_headers: dict | Non
             kwargs = {**kwargs, "headers": {**kwargs.get("headers", {}), **extra_headers}}
         res = client.request(method, path, **kwargs)
         client.cookies.clear()  # 로그인 성공 응답의 세션 쿠키가 뒤 요청(로그인 없이 내 정보)에 붙지 않게 한다
-        body = res.json() if res.content else None
+        body = contract.body_of(res)  # 형식과 본문 유무를 먼저 보고 읽는다. JSON 이 아닌 응답에서도 멈추지 않는다
         out.append({"name": name, "method": method, "path": path, "status": res.status_code,
                     "problems": check(doc, method, path, res.status_code, dict(res.headers), body)})
     return out
@@ -67,7 +71,6 @@ def main() -> None:
     sys.path.append(str(HERE))  # contract.py. 앱 폴더의 layered 가 먼저 잡히도록 뒤에 둔다
     logging.disable(logging.CRITICAL)
 
-    import contract
     from auth_fixtures import ADMIN, MEMBER1, SEED_PASSWORD, bearer, login, make_client, make_services
     from layered import main as app_main
     from layered.memory_repo import MemoryRepository

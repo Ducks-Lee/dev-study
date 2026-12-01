@@ -44,6 +44,7 @@ from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import schemas
@@ -171,11 +172,11 @@ def build_router(get_library: Callable[[], LibraryService], get_auth: Callable[[
     Library = Annotated[LibraryService, Depends(get_library)]
     Auth = Annotated[AuthService, Depends(get_auth)]
 
-    def doc(status: int, *names: str, errs: tuple[int, ...] = (), description: str = "성공") -> dict:
+    def doc(status: int, *names: str, errs: tuple[int, ...] = (), description: str = "성공", cursor: bool = False) -> dict:
         """주소 하나의 응답 문서: 성공 응답의 헤더와 오류 응답. 버전 헤더는 성공과 오류 모두에 붙을 수 있다."""
         out = {status: schemas.ok(*names, *version_headers, description=description)}
         codes = sorted(set(errs) | ({400} if version_errors else set()))
-        for code, entry in errors(*codes).items():
+        for code, entry in errors(*codes, cursor=cursor).items():
             if version_headers:
                 entry = {**entry, "headers": {**entry.get("headers", {}), **schemas.headers(*version_headers)}}
             out[code] = entry
@@ -184,7 +185,14 @@ def build_router(get_library: Callable[[], LibraryService], get_auth: Callable[[
     def shape_of(request: Request) -> int:
         return shape if shape is not None else request.state.api.shape
 
-    def read_token(request: Request, auth: Auth) -> str:
+    # 8단계: 문서에 인증 방식(Bearer)을 적으려고 둔 의존성이다. 이 의존성을 쓰는 주소에는 문서에 보안 요구가 붙는다.
+    # 값은 쓰지 않는다. 헤더 해석은 아래 read_token 이 직접 한다(오류 문구와 길이 상한, 세션 방식의 쿠키 경로를 지키려고)
+    bearer_doc = HTTPBearer(scheme_name="bearerAuth", auto_error=False,
+                            description="로그인(POST /auth/login)으로 받은 access_token 을 Authorization: Bearer <토큰> 으로 보낸다. "
+                                        "세션 방식이면 브라우저는 로그인 때 받은 쿠키로도 된다(이때 상태를 바꾸는 요청은 CSRF 헤더도 필요)")
+
+    def read_token(request: Request, auth: Auth,
+                   _doc: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_doc)] = None) -> str:
         """요청에서 토큰을 꺼낸다. 헤더가 있으면 헤더, 없으면(세션 방식만) 쿠키."""
         header = request.headers.get("authorization")
         if header is not None:
@@ -306,7 +314,8 @@ def build_router(get_library: Callable[[], LibraryService], get_auth: Callable[[
                                                      f"헤더로 버전을 고르는 방식이면 다음 요청에도 {schemas.HEADER} 헤더를 같게 보낸다")]
     Page = Annotated[int | None, Query(ge=1, le=MAX_PAGE)]
     list_route = router.get("/books", response_model=list_model, response_model_exclude_unset=True,
-                            responses=doc(200, "Link", errs=(422,), description=list_description), name="list_books")
+                            responses=doc(200, "Link", "Cache-Control", errs=(422,), description=list_description, cursor=True),
+                            name="list_books")
 
     if shape == 1:
         # 모양 1 전용 주소(/v1/books, 버전 없는 /books): include_total 을 받지 않고, page_size 기본은 상한(100)이다
@@ -335,7 +344,7 @@ def build_router(get_library: Callable[[], LibraryService], get_auth: Callable[[
         response.headers["Location"] = f"{request.url.path}/{created.id}"
         return asdict(created)
 
-    @router.get("/books/{book_id}", response_model=BookOut, responses=doc(200, errs=(404,)))
+    @router.get("/books/{book_id}", response_model=BookOut, responses=doc(200, "Cache-Control", errs=(404,)))
     def get_book(book_id: BookId, svc: Library) -> dict:
         return asdict(svc.get_book(book_id))
 

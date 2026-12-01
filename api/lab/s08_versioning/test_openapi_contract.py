@@ -4,8 +4,11 @@
 - Snapshot: 코드에서 만든 문서(path 방식)가 openapi_snapshot.json 과 같다. 다르면 python dump_openapi.py 로 새로 만들고 차이를 검토한다
 - 문서 대조: 네 버전 방식 모두, 요청 23개(doc_probe.probe_list)와 그 밖의 요청 몇 개의 응답이 문서와 어긋나지 않는다
   (주소, 상태 코드, 본문 형식, 본문 모양, 의미 있는 헤더)
-- 설계 우선: 손으로 먼저 쓴 design/books-v2.openapi.json 의 약속(책 목록, 책 등록)을 실제 응답이 지킨다
-- 대조 도구 자체: 문서에 없는 상태 코드, 다른 본문 형식, 다른 모양, 적지 않은 헤더를 실제로 잡아낸다
+- 설계 우선: 손으로 먼저 쓴 design/books-v2.openapi.json 의 약속(책 목록, 책 등록)을 실제 응답이 지키고,
+  그 문서의 요청 본문 약속으로 실제 서버에 등록할 수 있다
+- 인증 방식: 보호된 주소에는 문서에 Bearer 보안 요구가 붙고, 공개 주소에는 붙지 않는다
+- 422 의 두 모양: validation-error 는 errors 가 꼭 있고, invalid-cursor 는 errors 없이도 된다
+- 대조 도구 자체: 문서에 없는 상태 코드, 다른 본문 형식(JSON 이 아닌 글자 포함), 다른 모양(null 포함), 빠진 본문, 적지 않은 헤더를 실제로 잡아낸다
 
 실행 (s08_versioning 폴더에서): python -W ignore -m unittest test_openapi_contract -v
 """
@@ -16,11 +19,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import httpx
+from fastapi import FastAPI
+from fastapi.responses import PlainTextResponse
+from fastapi.testclient import TestClient
+
 import contract
+import problems
 import dump_openapi
 from auth_fixtures import ADMIN, MEMBER1, SEED_PASSWORD, bearer, login, make_client, make_services
 from doc_probe import probe_list, run_probes
-from layered import main, versions
+from layered import main, schemas, versions
 from layered.memory_repo import MemoryRepository
 
 HERE = Path(__file__).resolve().parent
@@ -66,6 +75,63 @@ class Snapshot(unittest.TestCase):
         doc = json.loads(dump_openapi.render())
         self.assertTrue(doc["components"]["schemas"]["BookOut"]["examples"])
         self.assertTrue(doc["components"]["schemas"]["BookIn"]["examples"])
+
+    def test_protected_operations_declare_bearer(self):
+        """보호된 주소(토큰이 있어야 하는 주소)에만 문서에 Bearer 보안 요구가 붙는다. 쿠키로 로그인하는 길은 문서 밖에서 그대로 된다."""
+        for mode in ("path", "header", "date", "none"):
+            with self.subTest(mode=mode):
+                doc = main.create_app(mode).openapi()
+                self.assertEqual(doc["components"]["securitySchemes"]["bearerAuth"]["type"], "http")
+                self.assertEqual(doc["components"]["securitySchemes"]["bearerAuth"]["scheme"], "bearer")
+                secured = {(m.upper(), path) for path, item in doc["paths"].items() for m, op in item.items()
+                           if op.get("security") == [{"bearerAuth": []}]}
+                plain = {(m.upper(), path) for path, item in doc["paths"].items() for m, op in item.items()
+                         if "security" not in op}
+                p = "/v2" if mode == "path" else ""
+                for op in [("GET", f"{p}/me"), ("POST", f"{p}/books"), ("PUT", f"{p}/books/{{book_id}}"),
+                           ("DELETE", f"{p}/books/{{book_id}}"), ("GET", f"{p}/members/{{member_id}}"),
+                           ("POST", f"{p}/rentals"), ("PATCH", f"{p}/rentals/{{rental_id}}"), ("POST", f"{p}/auth/logout")]:
+                    self.assertIn(op, secured)
+                for op in [("GET", f"{p}/books"), ("GET", f"{p}/books/{{book_id}}"), ("POST", f"{p}/auth/login"),
+                           ("POST", f"{p}/auth/refresh")]:
+                    self.assertIn(op, plain)
+                self.assertEqual(len(secured) + len(plain), sum(len(item) for item in doc["paths"].values()))
+
+    def test_secured_operations_really_need_a_token(self):
+        """문서에 보안 요구가 붙은 주소는 실제로 토큰 없이 401 이다(문서만 붙이고 실제로는 열려 있지 않은지)."""
+        app = main.create_app("path")
+        c = make_client(make_services(MemoryRepository()), app)
+        try:
+            for path, item in app.openapi()["paths"].items():
+                for method, op in item.items():
+                    if op.get("security"):
+                        url = path.replace("{book_id}", "1").replace("{member_id}", "1").replace("{rental_id}", "1")
+                        with self.subTest(op=f"{method.upper()} {path}"):
+                            self.assertEqual(c.request(method.upper(), url, json={}).status_code, 401)
+        finally:
+            main.set_services(None)
+
+    def test_422_kinds_are_told_apart_by_type(self):
+        """422 문서는 type 으로 두 모양을 나눈다. errors 가 빠진 validation-error 는 문서와 다른 응답이다."""
+        doc = json.loads(dump_openapi.render())
+        self.assertEqual(schemas.VALIDATION_TYPE, problems.TYPE_BASE + "validation-error")
+        self.assertEqual(schemas.CURSOR_TYPE, problems.TYPE_BASE + "invalid-cursor")
+        base = {"title": "t", "status": 422, "detail": "d", "instance": "urn:uuid:x"}
+        item = {"detail": "d", "code": "missing", "pointer": "#/title"}
+        cases = [
+            ({**base, "type": schemas.VALIDATION_TYPE, "errors": [item]}, True),
+            ({**base, "type": schemas.VALIDATION_TYPE}, False),                       # errors 가 빠짐
+            ({**base, "type": schemas.VALIDATION_TYPE, "errors": "틀림"}, False),       # errors 모양이 틀림
+            ({**base, "type": schemas.CURSOR_TYPE}, True),                             # 커서 오류는 errors 가 없다
+            ({**base, "type": problems.TYPE_BASE + "duplicate-isbn"}, False),         # 422 가 아닌 type
+        ]
+        for body, ok in cases:
+            with self.subTest(body=body):
+                found = contract.check(doc, "GET", "/v2/books", 422, {"content-type": "application/problem+json"}, body)
+                self.assertEqual(found == [], ok, found)
+        # 커서를 받지 않는 주소(책 등록)의 422 는 검증 오류뿐이다
+        cursor_body = {**base, "type": schemas.CURSOR_TYPE}
+        self.assertTrue(contract.check(doc, "POST", "/v2/books", 422, {"content-type": "application/problem+json"}, cursor_body))
 
     def test_legacy_paths_hidden_and_v1_marked(self):
         doc = json.loads(dump_openapi.render())
@@ -158,6 +224,20 @@ class DesignFirst(Quiet):
         ]
         self.assertNoProblems(run_probes(c, DESIGN, requests, contract.check))
 
+    def test_design_request_body_is_usable(self):
+        """설계 문서의 요청 본문 약속: 네 필드가 모두 필요하고, 그 약속대로 만든 요청은 실제 서버가 받는다."""
+        example = DESIGN["paths"]["/v2/books"]["post"]["requestBody"]["content"]["application/json"]["example"]
+        self.assertEqual(contract.check_request(DESIGN, "POST", "/v2/books", "application/json", example), [])
+        self.assertTrue(contract.check_request(DESIGN, "POST", "/v2/books", None, None))          # 본문 없음
+        missing = contract.check_request(DESIGN, "POST", "/v2/books", "application/json", {"title": "x"})
+        for field in ("author", "isbn", "copies"):
+            self.assertTrue(any(field in p for p in missing), missing)
+        self.assertEqual(DESIGN["paths"]["/v2/books"]["post"]["security"], [{"bearerAuth": []}])
+        c, _, admin, _ = self.client("path")
+        res = c.post("/v2/books", json=example, headers=admin)
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertEqual(c.post("/v2/books", json={"title": "x"}, headers=admin).status_code, 422)
+
     def test_design_catches_renamed_field(self):
         """코드가 필드 이름을 바꾸면(author → writer) 설계 문서와의 대조가 잡는다."""
         c, _, _, _ = self.client("path")
@@ -189,6 +269,45 @@ class ContractTool(unittest.TestCase):
             with self.subTest(kind=kind):
                 problems = contract.check(self.DOC, *args)
                 self.assertTrue(problems and problems[0].startswith(kind), problems)
+
+    def test_body_of_checks_media_before_parsing(self):
+        self.assertIs(contract.body_of(httpx.Response(204)), contract.NO_BODY)
+        self.assertIsNone(contract.body_of(httpx.Response(200, content=b"null", headers=self.JSON)))
+        text = contract.body_of(httpx.Response(200, content=b"oops", headers={"content-type": "text/plain"}))
+        self.assertIsInstance(text, contract.RawText)
+        broken = contract.body_of(httpx.Response(200, content=b"{", headers=self.JSON))
+        self.assertIsInstance(broken, contract.RawText)
+
+    def test_catches_text_null_and_missing_body(self):
+        cases = [
+            (({"content-type": "text/plain"}, contract.RawText("oops")), "문서와 다른 본문 형식"),
+            ((self.JSON, contract.RawText("{")), "문서와 다른 본문 형식"),
+            ((self.JSON, None), "문서의 모양과 다른 본문"),        # JSON null 도 검사한다
+            (({}, contract.NO_BODY), "문서에 있는 본문이 없음"),
+        ]
+        for (headers, body), kind in cases:
+            with self.subTest(kind=kind, body=body):
+                found = contract.check(self.DOC, "GET", "/items/1", 200, headers, body)
+                self.assertTrue(found and found[0].startswith(kind), found)
+
+    def test_run_probes_reports_text_response_instead_of_crashing(self):
+        """text/plain 응답이 와도 대조가 멈추지 않고 어긋남으로 센다."""
+        app = FastAPI()
+
+        @app.get("/items/{id}")
+        def item(id: int):
+            return PlainTextResponse("not json")
+
+        results = run_probes(TestClient(app), self.DOC, [("글자 응답", "GET", "/items/1", {})], contract.check)
+        self.assertTrue(results[0]["problems"][0].startswith("문서와 다른 본문 형식"), results)
+
+    def test_request_check(self):
+        doc = {"paths": {"/x": {"post": {"requestBody": {"required": True, "content": {"application/json": {"schema": {
+            "type": "object", "required": ["a"], "properties": {"a": {"type": "integer"}}}}}}, "responses": {}}}}}
+        self.assertEqual(contract.check_request(doc, "POST", "/x", "application/json", {"a": 1}), [])
+        self.assertTrue(contract.check_request(doc, "POST", "/x", None, None)[0].startswith("문서가 요구하는 요청 본문이 없음"))
+        self.assertTrue(contract.check_request(doc, "POST", "/x", "application/json", {})[0].startswith("문서의 모양과 다른 요청 본문"))
+        self.assertTrue(contract.check_request(doc, "POST", "/x", "text/plain", "a")[0].startswith("문서와 다른 요청 본문 형식"))
 
     def test_vague_schema_is_reported(self):
         doc = {"paths": {"/x": {"get": {"responses": {"200": {"description": "ok", "content": {
