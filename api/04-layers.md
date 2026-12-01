@@ -306,7 +306,7 @@ curl -sL https://alistair.cockburn.us/hexagonal-architecture/
 - 같은 규칙이 여러 경로에 흩어진 큰 코드에서 규칙 변경에 드는 차이는 재지 않았다. 규칙 변경도 두 건만 재 봤다.
 - 공통 시험이 다루지 않는 곳에서 구조와 저장소마다 동작이 다를 수 있다. 확인한 예: ① 지운 책 번호를 다시 쓰는지(SQLite는 다시 쓰고 메모리 저장소는 안 씀) ② 제목에 널 문자가 들어 있을 때(교차검토에서 SQLite 구성은 500, 메모리 저장소는 201로 보고됨. 직접 재현하지는 않았다) ③ 자동 API 문서(`/openapi.json`)의 제목
 - 이 예제의 경로 함수는 모두 일반 함수(`def`)다. `async def` 경로와 비동기 DB 드라이버를 쓰면 계층마다 `async`가 퍼지는데, 그 비용은 보지 않았다.
-- 업무 영역이 여러 개로 늘었을 때 "계층별 폴더"와 "업무 영역별 폴더" 중 어느 쪽이 나은지는 예제가 커진 뒤(20단계 무렵) 다시 본다.
+- 업무 영역이 여러 개로 늘었을 때 "계층별 폴더"와 "업무 영역별 폴더" 중 어느 쪽이 나은지는 이 학습에서 다루지 않는다. 프로그램 하나 안의 구조는 [아키텍처 학습](../architecture/README.md)이 맡는다(모듈러 모놀리식, 포트와 어댑터).
 - 의존성을 모아서 관리하는 도구(DI 컨테이너)는 쓰지 않았다. 이 크기에서는 `main.py`의 몇 줄로 충분했다.
 
 ## 참고 답
@@ -321,3 +321,5 @@ curl -sL https://alistair.cockburn.us/hexagonal-architecture/
 - [Alistair Cockburn, Hexagonal Architecture](https://alistair.cockburn.us/hexagonal-architecture/)
 - [Python `typing.Protocol` 문서](https://docs.python.org/3/library/typing.html#typing.Protocol)
 - [디자인 패턴 준비 단계: 인터페이스와 조합](../patterns/00-preparation.md)
+- [아키텍처 학습 2단원: 계층형 구조](../architecture/02-layered.md): 같은 주제를 프로그램 구조 쪽에서 더 깊게 다룬다. 계층 구조끼리 비교하고, 의존 방향을 어긴 곳을 검사 도구로 센다.
+- 의존 방향 검사 도구: `architecture/tools/check_deps.py`. 사용법은 [아키텍처 학습 안내](../architecture/README.md)의 "실행 방법" 표에 있다. 이 단계의 `layered/` 폴더처럼 "도메인이 다른 계층을 가져다 쓰지 않는다"는 약속을 사람이 눈으로 보는 대신 도구로 확인할 수 있다.
