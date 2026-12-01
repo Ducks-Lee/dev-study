@@ -1,0 +1,358 @@
+"""구조 B의 시작점: 계층들을 조립해 앱을 만든다. 표현 계층에 속한다.
+
+8단계: 앱을 create_app(버전 방식)으로 만든다. 버전 방식마다 라우터를 붙이는 법(mount_versions)과
+응답에 붙는 버전 헤더(version_headers 미들웨어)가 다르다. 실험과 시험은 create_app 으로 네 방식을 모두 만든다.
+
+조립 순서: 인프라(저장소, 비밀번호 해시, JWT) → 응용(LibraryService, AuthService) → 표현(라우터와 오류 처리기).
+어떤 구현을 쓸지는 이 파일 한 곳에서만 정한다.
+
+환경 변수로 구성을 고른다.
+- BOOKS_VERSIONING:     path(기본) / header / date / none   (8단계, versions.py 머리말 참고)
+- BOOKS_STORE:          pg(기본) / memory
+- BOOKS_LOCK_MODE:      none / for_update(기본)   (pg 일 때만)
+- BOOKS_DATABASE_URL:   PostgreSQL 주소(기본: api-lab 의 5470번 포트, DB library_s08)
+- BOOKS_POOL_SIZE:      연결 묶음의 최대 연결 수(기본 10)
+- BOOKS_POOL_TIMEOUT:   연결을 빌리려고 기다리는 최대 초(기본 30). 넘으면 503 + Retry-After
+- BOOKS_AUTH_MODE:      session(기본) / jwt / jwt_denylist   (auth_service.py 머리말 참고)
+- BOOKS_ACCESS_TTL:     JWT 접근 토큰 수명(초, 기본 900)
+- BOOKS_SESSION_TTL:    세션 수명(초, 기본 28800)
+- BOOKS_JWT_SECRET:     JWT 서명 키(32바이트 이상). 없으면 서버를 켤 때마다 무작위로 만든다
+- BOOKS_CSRF_SECRET:    CSRF 토큰을 만드는 키. 없으면 서버를 켤 때마다 무작위로 만든다(다시 켜면 쿠키 로그인은 다시 해야 한다)
+- BOOKS_CURSOR_SECRET:  목록 커서에 서명하는 키(32바이트 이상). 없으면 서버를 켤 때마다 무작위로 만든다
+                        (다시 켜면 예전 커서는 모두 422. 서버를 여러 대 띄우면 모두 같은 키를 줘야 한다)
+- BOOKS_HIDE_FOREIGN:   1(기본): 남의 대여 기록에 404 / 0: 403
+- BOOKS_DEBUG_ROUTES:   1 이면 실습용 주소(POST /_debug/reset, GET /_debug/stats)를 연다. 없으면 두 주소는 404 다.
+                        이 두 주소는 로그인 없이 쓸 수 있으므로(표를 비우고 예제 회원을 다시 만든다) 실습할 때만 켠다
+- BOOKS_SEED_PASSWORD:  POST /_debug/reset 이 예제 회원 세 명(관리자 포함)에게 똑같이 줄 비밀번호. 없으면 예제 회원은 로그인할 수 없다.
+                        실제 비밀번호를 쓰지 말고, 이 실습에서만 쓰는 값을 직접 정한다
+
+실행 (s08_versioning 폴더에서, PostgreSQL 을 먼저 띄우고 마이그레이션한 뒤):
+    python -m uvicorn layered.main:app --port 8073 --http h11
+"""
+
+import logging
+import os
+import secrets
+import threading
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Annotated, Callable
+
+from fastapi import FastAPI, Header, Request, Response
+from fastapi.openapi.utils import get_openapi
+from psycopg_pool import PoolTimeout
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+import problems
+
+from . import schemas, versions
+from .api import MAX_TOKEN_LENGTH, SESSION_COOKIE, build_router
+from .auth_service import AuthService
+from .cursor_codec import HmacCursorCodec
+from .domain import DomainError, Principal
+from .jwt_codec import JwtCodec
+from .passwords import Argon2Hasher
+from .ports import PasswordHasher
+from .services import LibraryService
+
+usage_log = logging.getLogger("s08_versions")  # 버전별 사용량 기록. 폐지하기 전에 예전 버전을 누가 얼마나 쓰는지 센다
+
+
+@dataclass
+class Services:
+    library: LibraryService
+    auth: AuthService
+    hasher: PasswordHasher
+    seed_password: str | None = None
+    debug_routes: bool = False
+    _seed_hashes: dict[str, str] | None = field(default=None, repr=False)
+
+    def seed_hashes(self) -> dict[str, str]:
+        """예제 회원의 비밀번호 해시. argon2 계산은 느리므로 처음 한 번만 만들고 다시 쓴다."""
+        if self._seed_hashes is None:
+            from .pg_repo import INITIAL_MEMBERS
+            if self.seed_password is None:
+                self._seed_hashes = {}
+            else:
+                # 회원마다 따로 해시하므로 소금도 회원마다 다르다(같은 비밀번호여도 저장값이 다르다)
+                self._seed_hashes = {email: self.hasher.hash(self.seed_password) for _, _, email, _ in INITIAL_MEMBERS}
+        return self._seed_hashes
+
+
+def cursor_key_from_env() -> bytes:
+    """커서 서명 키. 환경 변수가 없으면 무작위로 만들고, 있는데 32바이트보다 짧으면 멈춘다.
+    서버를 켤 때(lifespan) 한 번 불러서, 잘못된 설정이 첫 요청의 500 이 아니라 시작 실패로 드러나게 한다."""
+    value = os.environ.get("BOOKS_CURSOR_SECRET")
+    if value is None:  # 빈 문자열은 "없음"이 아니라 짧은 키로 보고 아래 길이 검사에서 멈춘다
+        return secrets.token_bytes(32)
+    key = value.encode()
+    if len(key) < 32:
+        raise RuntimeError(f"BOOKS_CURSOR_SECRET 는 32바이트 이상이어야 한다(지금 {len(key)}바이트)")
+    return key
+
+
+def build_services_from_env() -> Services:
+    store = os.environ.get("BOOKS_STORE", "pg")
+    if store == "memory":
+        from .memory_repo import MemoryRepository
+        repo = MemoryRepository()
+    else:
+        from .pg_repo import PgRepository
+        repo = PgRepository(lock_mode=os.environ.get("BOOKS_LOCK_MODE", "for_update"),
+                            pool_size=int(os.environ.get("BOOKS_POOL_SIZE", "10")),
+                            pool_timeout=float(os.environ.get("BOOKS_POOL_TIMEOUT", "30")))
+    hasher = Argon2Hasher()
+    secret = os.environ.get("BOOKS_JWT_SECRET") or secrets.token_urlsafe(48)
+    auth = AuthService(repo, hasher, mode=os.environ.get("BOOKS_AUTH_MODE", "session"), codec=JwtCodec(secret),
+                       access_ttl=float(os.environ.get("BOOKS_ACCESS_TTL", "900")),
+                       session_ttl=float(os.environ.get("BOOKS_SESSION_TTL", str(8 * 3600))),
+                       csrf_key=os.environ["BOOKS_CSRF_SECRET"].encode() if os.environ.get("BOOKS_CSRF_SECRET") else None)
+    cursor_key = cursor_key_from_env()
+    library = LibraryService(repo, hide_foreign=os.environ.get("BOOKS_HIDE_FOREIGN", "1") != "0",
+                             cursors=HmacCursorCodec(cursor_key))
+    return Services(library, auth, hasher, os.environ.get("BOOKS_SEED_PASSWORD"),
+                    debug_routes=os.environ.get("BOOKS_DEBUG_ROUTES") == "1")
+
+
+_services: Services | None = None
+_build_lock = threading.Lock()
+
+
+def get_services() -> Services:
+    """첫 요청 때 만든다. 모듈을 불러오기만 해서는 DB에 접속하지 않게 하려는 것이다."""
+    global _services
+    if _services is None:
+        with _build_lock:
+            if _services is None:
+                _services = build_services_from_env()
+    return _services
+
+
+def set_services(services: Services | None) -> None:
+    """시험에서 다른 구성을 끼워 넣을 때 쓴다."""
+    global _services
+    _services = services
+
+
+def get_library() -> LibraryService:
+    return get_services().library
+
+
+def get_auth() -> AuthService:
+    return get_services().auth
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """서버를 켤 때 설정을 확인하고, 끌 때 연결 묶음을 닫고 만들어 둔 구성도 비운다."""
+    global _services
+    cursor_key_from_env()  # 7단계: 커서 서명 키가 짧으면 여기서 멈춘다(서버가 뜨지 않는다)
+    try:
+        yield
+    finally:
+        with _build_lock:
+            repo = getattr(getattr(_services, "library", None), "repo", None)
+            if hasattr(repo, "close"):
+                repo.close()
+            _services = None
+
+
+def _fixed(shape: int, label: str) -> Callable:
+    """주소로 버전을 정하는 방식(path, none): 라우터마다 버전이 하나로 정해져 있다."""
+    selected = versions.Selected(shape, label, "path" if label.startswith("v") or label == "legacy" else "fixed")
+
+    def dep(request: Request) -> None:
+        request.state.api = selected
+    return dep
+
+
+VersionHeader = Annotated[str | None, Header(alias=versions.HEADER, description="API 버전. 없으면 기본값")]
+
+
+def _by_number(request: Request, api_version: VersionHeader = None) -> None:
+    """header 방식: Api-Version: 1 또는 2. 없으면 1. 헤더를 인자로 받아 문서에 매개변수로 드러낸다."""
+    request.state.api = versions.parse_number(api_version)
+
+
+def _caller(request: Request) -> Principal | None:
+    """날짜 방식에서 계정에 고정된 버전을 찾으려고, 토큰이 있으면 누구인지 확인한다. 토큰이 틀리면 로그인하지 않은 요청으로 본다.
+    (로그인이 꼭 필요한 주소는 그 주소의 인증 단계가 401 로 막는다. 여기서는 버전만 고른다)"""
+    auth = get_auth()
+    header = request.headers.get("authorization")
+    token = None
+    if header is not None:
+        scheme, _, value = header.partition(" ")
+        token = value.strip() if scheme.lower() == "bearer" and len(value) <= MAX_TOKEN_LENGTH else None
+    elif auth.mode == "session":
+        token = request.cookies.get(SESSION_COOKIE)
+        token = token if token is not None and len(token) <= MAX_TOKEN_LENGTH else None
+    if not token:
+        return None
+    try:
+        return auth.authenticate(token)
+    except DomainError:
+        return None
+
+
+def _by_date(request: Request, api_version: VersionHeader = None) -> None:
+    """date 방식: Api-Version: <출시 날짜>. 없으면 로그인한 회원은 계정에 고정된 날짜, 아니면 가장 오래된 날짜."""
+    value = api_version
+    if value is not None:
+        request.state.api = versions.parse_date(value)
+        return
+    who = _caller(request)
+    if who is None:
+        request.state.api = versions.from_release(versions.OLDEST_RELEASE, "default")
+    else:
+        request.state.api = versions.from_release(get_library().pinned_api_version(who, versions.LATEST_RELEASE), "pinned")
+
+
+def _replace_default_422(operation: dict) -> None:
+    """FastAPI 는 매개변수가 있는 주소에 422(HTTPValidationError, application/json)를 저절로 적는다.
+    이 서비스에서 주소 값(경로 매개변수)이 틀리면 404 이고, 나머지 검증 오류는 problem+json 이다. 그 차이를 문서에 맞춘다.
+    - 경로 매개변수만 있는 주소: 422 가 나올 수 없으므로 지운다(헤더 매개변수는 버전 헤더라서 틀리면 400 이다)
+    - 그 밖: problem+json 의 ValidationProblem 으로 바꾼다"""
+    found = operation.get("responses", {}).get("422")
+    if not found or "application/json" not in found.get("content", {}):
+        return
+    params = operation.get("parameters", [])
+    if "requestBody" not in operation and all(p.get("in") in ("path", "header") for p in params):
+        del operation["responses"]["422"]
+    else:
+        operation["responses"]["422"] = schemas.errors(422)[422]
+
+
+def _add_server_errors(operation: dict) -> None:
+    """모든 주소에서 날 수 있는 서버 쪽 오류를 적는다.
+    - 500: 예상하지 못한 오류. 미들웨어 바깥에서 만들어져 헤더가 없다
+    - 503: 모든 주소가 DB 를 쓰므로 DB 연결이 부족하면 어디서나 날 수 있다. 그 주소의 다른 오류 응답에 적힌 헤더(버전 헤더 등)도 함께 적는다"""
+    responses = operation["responses"]
+    responses.setdefault("500", schemas.errors(500)[500])
+    if "503" in responses:
+        return
+    entry = schemas.errors(503)[503]
+    others = [v for k, v in responses.items() if k.startswith("4")]
+    if others:
+        entry = {**entry, "headers": {**others[0].get("headers", {}), **entry["headers"]}}
+    responses["503"] = entry
+
+
+def mount_versions(app: FastAPI, mode: str) -> None:
+    """버전 방식에 따라 라우터를 붙인다. 규칙(응용·도메인)과 저장소는 모든 버전이 함께 쓴다. 다른 것은 응답 모양뿐이다."""
+    deprecated = ("Deprecation", "Sunset", "Link")  # Link: 폐지 안내 링크(rel="deprecation")
+    if mode == "path":
+        # 버전 없는 주소는 6단계 클라이언트가 쓰던 주소다. 모양 1로 남기고 문서에서는 숨긴다(/v1 과 같다)
+        app.include_router(build_router(get_library, get_auth, 1, _fixed(1, "legacy"), deprecated), include_in_schema=False)
+        app.include_router(build_router(get_library, get_auth, 1, _fixed(1, "v1"), deprecated), prefix="/v1", tags=["v1"])
+        app.include_router(build_router(get_library, get_auth, 2, _fixed(2, "v2")), prefix="/v2", tags=["v2"])
+    elif mode == "header":
+        app.include_router(build_router(get_library, get_auth, None, _by_number, (versions.HEADER, *deprecated), version_errors=True))
+    elif mode == "date":
+        app.include_router(build_router(get_library, get_auth, None, _by_date, (versions.HEADER, *deprecated), version_errors=True))
+    elif mode == "none":
+        app.include_router(build_router(get_library, get_auth, 2, _fixed(2, "none")))
+    else:
+        raise RuntimeError(f"BOOKS_VERSIONING 은 {', '.join(versions.MODES)} 중 하나여야 한다(지금 {mode!r})")
+
+
+def create_app(mode: str = "path") -> FastAPI:
+    app = FastAPI(title="도서 대여 서비스 (8단계: 문서화와 버전 관리)", version=f"versioning={mode}", lifespan=lifespan,
+                  description=f"버전 방식: {mode}. 응답의 모르는 필드는 무시하고, 값 목록(등급 등)에 모르는 값이 와도 받아 주세요. "
+                              "이 두 가지를 지키면 필드 추가와 값 추가는 버전을 올리지 않고 내보냅니다.")
+    app.state.versioning = mode
+    problems.install(app)
+    mount_versions(app, mode)
+    vary = {"header": [versions.HEADER], "date": [versions.HEADER, "Authorization", "Cookie"]}.get(mode, [])
+
+    @app.middleware("http")
+    async def version_headers(request: Request, call_next):
+        """고른 버전을 응답에 알리고(헤더 방식, 날짜 방식), 폐지 예정 버전이면 Deprecation, Sunset, 안내 Link 를 붙이고, 사용량을 기록한다.
+        Vary: 같은 주소라도 버전 헤더(날짜 방식은 계정도)에 따라 응답이 달라지므로, 캐시가 그 값까지 구분하게 한다(RFC 9110 12.5.5절)."""
+        response = await call_next(request)
+        if vary:
+            response.headers["Vary"] = versions.add_vary(response.headers.get("Vary"), vary)
+        selected = getattr(request.state, "api", None)
+        if selected is not None:
+            if mode in ("header", "date"):
+                response.headers[versions.HEADER] = selected.label
+            policy = versions.DEPRECATIONS.get(selected.shape) if mode != "none" else None
+            if policy is not None:
+                response.headers.update(policy.headers())
+                response.headers["Link"] = versions.add_link(response.headers.get("Link"), policy.link())
+            route = request.scope.get("route")
+            usage_log.info("api_version=%s how=%s method=%s route=%s status=%s", selected.label, selected.how,
+                           request.method, getattr(route, "path", "?"), response.status_code)
+        return response
+
+    @app.middleware("http")
+    async def no_store_private_responses(request: Request, call_next):
+        """인증 정보(Authorization 헤더나 세션 쿠키)를 실은 요청의 응답과, 401·403 응답은 캐시에 저장하지 못하게 한다.
+
+        쿠키로 인증한 요청에는 Authorization 헤더가 없어서, HTTP 캐시 규칙(RFC 9111 3.5절)의 "Authorization 이 있으면
+        공유 캐시에 저장하지 않는다"가 적용되지 않는다. 그러면 중간 캐시가 한 회원의 응답(GET /me, 대여 기록)을 저장해
+        다른 사람에게 줄 수 있다. 인증이 필요 없는 조회(책 목록 등)는 인증 정보 없이 오면 그대로 둔다.
+        """
+        response = await call_next(request)
+        has_credentials = "authorization" in request.headers or SESSION_COOKIE in request.cookies
+        if has_credentials or response.status_code in (401, 403):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def _debug_services() -> Services:
+        services = get_services()
+        if not services.debug_routes:
+            raise StarletteHTTPException(404)  # 주소가 없는 것처럼 답한다(problems.py 의 404 처리기를 탄다)
+        return services
+
+    @app.post("/_debug/reset", status_code=204, include_in_schema=False)
+    def debug_reset() -> Response:
+        """실습용: 표를 비우고 예제 데이터를 넣는다. BOOKS_DEBUG_ROUTES=1 일 때만 연다.
+        JWT 서명 키도 새로 만든다. 차단 목록이 비워져도 초기화 전에 로그아웃한 JWT 가 다시 통하지 않게 하려는 것이다."""
+        services = _debug_services()
+        services.library.repo.reset(services.seed_hashes())
+        services.auth.forget_issued_tokens()
+        return Response(status_code=204)
+
+    @app.get("/_debug/stats", include_in_schema=False)
+    def debug_stats() -> dict:
+        """실습용: 지금 구성과, 서버가 시작된 뒤 저장소에 보낸 SQL 문장 수. BOOKS_DEBUG_ROUTES=1 일 때만 연다."""
+        services = _debug_services()
+        repo = services.library.repo
+        return {"store": type(repo).__name__, "auth_mode": services.auth.mode, "versioning": mode,
+                "hide_foreign": services.library.hide_foreign, "queries": getattr(repo, "query_count", None)}
+
+    @app.exception_handler(DomainError)
+    async def domain_error(request: Request, exc: DomainError):
+        return problems.business_problem(type(exc).__name__, exc.message, exc.info)
+
+    @app.exception_handler(versions.UnsupportedVersion)
+    async def unsupported_version(request: Request, exc: versions.UnsupportedVersion):
+        return problems.problem(400, f"{versions.HEADER} 헤더 값 {exc.value!r} 은 받지 않는 버전입니다. supported 의 값 중 하나를 보내세요",
+                                type_slug="unsupported-version", title="받지 않는 버전입니다", supported=exc.supported)
+
+    @app.exception_handler(PoolTimeout)
+    async def pool_timeout(request: Request, exc: PoolTimeout):
+        return problems.problem(503, "DB 연결이 모두 쓰이는 중이라 처리하지 못했습니다. 잠시 뒤 다시 보내세요",
+                                type_slug="db-busy", title="DB 연결이 부족합니다", headers={"Retry-After": "1"})
+
+    def openapi() -> dict:
+        """FastAPI 가 만든 문서에 오류 응답 모양(Problem, ValidationProblem)을 더한다. errors() 가 이 이름으로 가리킨다.
+        FastAPI 기본 문서에 들어가는 HTTPValidationError(422 기본 모양)는 이 서비스가 쓰지 않으므로 뺀다."""
+        if app.openapi_schema is None:
+            doc = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
+            found = doc.setdefault("components", {}).setdefault("schemas", {})
+            for unused in ("HTTPValidationError", "ValidationError"):
+                found.pop(unused, None)
+            found.update(schemas.component_schemas())
+            for item in doc.get("paths", {}).values():
+                for operation in item.values():
+                    _replace_default_422(operation)
+                    _add_server_errors(operation)
+            app.openapi_schema = doc
+        return app.openapi_schema
+
+    app.openapi = openapi
+    return app
+
+
+app = create_app(os.environ.get("BOOKS_VERSIONING", "path"))

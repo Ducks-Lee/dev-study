@@ -14,3 +14,8 @@ argon2-cffi-bindings==25.1.0
 PyJWT==2.13.0
 cffi==2.0.0
 pycparser==3.0
+jsonschema==4.26.0
+referencing==0.37.0
+jsonschema-specifications==2025.9.1
+rpds-py==2026.6.3
+attrs==26.1.0

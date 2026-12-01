@@ -1,0 +1,940 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>8. 문서화와 버전 관리 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>8. 문서화와 버전 관리</h1>
+<p>1부(기본 설계)의 여덟 번째 단계다. 앱 개발자가 이 API를 쓰기 시작한다. 이제는 두 가지가 문제다. 하나는 개발자가 나에게 묻지 않고도 API를 쓸 수 있게 문서를 주는 것이고, 다른 하나는 이미 쓰는 앱을 깨지 않고 응답 형식을 바꾸는 것이다. 7단계에서 실제로 일어난 일(목록 응답이 배열에서 객체로 바뀜)을 예로 삼아, 문서를 코드와 맞게 지키는 방법과 버전을 붙이는 네 가지 방식을 비교한다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q10. API를 쓰는 개발자가 나에게 묻지 않고도 쓸 수 있는가?</li>
+<li>Q11. 응답 형식을 바꿀 때, 이미 쓰고 있는 사용자가 깨지지 않는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 앱 개발자가 이 API로 앱을 만들기 시작한다. 그런데 책 목록의 응답 형식을 바꿔야 한다.</li>
+<li>실제로 일어난 일: 6단계까지 <code>GET /books</code>는 책 배열(<code>[...]</code>)을 줬다. 7단계는 같은 주소에서 객체(<code>{"items": [...], "next_cursor": ...}</code>)를 주게 바꿨다. 6단계 응답 모양으로 만든 앱이 있었다면, 7단계를 배포하는 순간 그 앱의 목록 화면이 깨진다(실험 3에서 확인).</li>
+<li>지금 코드에서 불편한 점</li>
+<li>FastAPI가 만드는 문서(<code>/openapi.json</code>, <code>/docs</code>)가 실제 응답과 다르다. 7단계 앱에 요청 23개를 보내 보니 23개 응답 모두 문서와 한 곳 이상 어긋났다(실험 1).</li>
+<li>응답 모양을 바꾸는 방법이 "같은 주소에서 그냥 바꾸기" 하나뿐이다.</li>
+<li>이 단계에서 정하는 것</li>
+<li>문서가 실제 응답과 어긋나지 않게 지키는 방법</li>
+<li>버전을 어디에 붙일지(주소, 헤더, 날짜, 붙이지 않음)</li>
+<li>어떤 변경이 앱을 깨는지, 그리고 오래된 버전을 없애기 전에 알리는 방법</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>OpenAPI 문서: 코드 우선과 설계 우선</h3>
+<p>OpenAPI는 "이 API에 어떤 주소가 있고, 무엇을 보내면 무엇이 돌아오는지"를 JSON이나 YAML로 적는 표준 형식이다. 이 문서가 있으면 사람이 읽는 화면(<code>/docs</code>)과 클라이언트 코드 생성기, 대조 시험 도구가 모두 같은 문서를 쓴다.</p>
+<table>
+<thead>
+<tr>
+<th>구분</th>
+<th>코드 우선</th>
+<th>설계 우선</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>순서</td>
+<td>코드를 쓰면 프레임워크가 문서를 만든다(FastAPI의 기본 방식)</td>
+<td>문서를 먼저 써서 앱 개발자와 합의하고, 코드를 문서에 맞춘다</td>
+</tr>
+<tr>
+<td>문서와 코드가 어긋나는 곳</td>
+<td>프레임워크가 모르는 것. 예: 직접 만든 오류 응답, 미들웨어가 붙이는 헤더</td>
+<td>코드 전체. 문서는 사람이 쓰므로 코드가 바뀌어도 그대로다</td>
+</tr>
+<tr>
+<td>예제 파일</td>
+<td><code>lab/s08_versioning/layered/schemas.py</code>(응답 모양 선언), <code>openapi_snapshot.json</code>(만들어진 문서를 고정한 파일)</td>
+<td><code>lab/s08_versioning/design/books-v2.openapi.json</code>(책 목록과 책 등록만 손으로 쓴 문서)</td>
+</tr>
+</tbody>
+</table>
+<p>두 방식 모두 "문서와 실제 응답이 맞는가"를 시험으로 확인하지 않으면 어긋난다. 이 단계는 그 확인을 시험 세 가지로 만든다(아래 "문서를 지키는 시험 세 가지").</p>
+</section>
+<section class="card">
+<h3>깨지는 변경과 깨지지 않는 변경: 누구 기준인가</h3>
+<p>GitHub 문서는 변경을 둘로 나눈다(문서: GitHub "API Versions").</p>
+<table>
+<thead>
+<tr>
+<th>GitHub이 "깨지는 변경"으로 꼽은 것</th>
+<th>GitHub이 "깨지지 않는 변경(추가)"으로 꼽은 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 작업(주소) 삭제 ② 매개변수 삭제·이름 변경 ③ 응답 필드 삭제·이름 변경 ④ 필수 매개변수 추가 ⑤ 선택 매개변수를 필수로 ⑥ 매개변수나 응답 필드의 타입 변경 ⑦ 값 목록(enum)의 값 삭제 ⑧ 기존 매개변수에 새 검사 규칙 ⑨ 인증·권한 요구 변경</td>
+<td>① 작업 추가 ② 선택 매개변수 추가 ③ 선택 요청 헤더 추가 ④ 응답 필드 추가 ⑤ 응답 헤더 추가 ⑥ 값 목록에 값 추가</td>
+</tr>
+</tbody>
+</table>
+<p>이 목록은 "클라이언트가 모르는 필드와 모르는 값을 무시한다"는 전제 위에 있다. 실험 3에서 이 전제를 지키지 않는 엄격한 클라이언트를 만들어 보니, 오른쪽 칸의 변경(필드 추가, 값 추가)에도 깨졌다. 그래서 "깨지지 않는 변경"은 서버만 보고 정할 수 없다. 문서에 "모르는 필드는 무시하고, 값 목록에 모르는 값이 오면 받아 달라"는 약속을 적어야 서버가 그 변경을 버전 없이 내보낼 수 있다. Stripe도 값 목록을 "닫힌 것"과 "열린 것"으로 나누고, 열린 값 목록에는 값을 더할 수 있으니 클라이언트가 모르는 값을 처리하라고 문서에 적는다(문서: Stripe "Enums").</p>
+</section>
+<section class="card">
+<h3>버전을 고르는 네 방식</h3>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>클라이언트가 버전을 고르는 법</th>
+<th>예</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 주소</td>
+<td><code>/v1/books</code>, <code>/v2/books</code></td>
+<td>Google API(주요 버전을 주소 첫 부분에 넣으라고 규정, 문서: AIP-185), Stripe의 <code>/v1</code></td>
+</tr>
+<tr>
+<td>B. 헤더</td>
+<td><code>Api-Version: 2</code> (또는 <code>Accept: application/vnd.example.v2+json</code> 같은 미디어 타입)</td>
+<td>이 예제의 header 방식</td>
+</tr>
+<tr>
+<td>C. 날짜</td>
+<td><code>Api-Version: 2026-12-01</code>. 헤더가 없으면 계정에 고정된 날짜</td>
+<td>Stripe의 <code>Stripe-Version</code>, GitHub의 <code>X-GitHub-Api-Version</code></td>
+</tr>
+<tr>
+<td>D. 버전 없음</td>
+<td>고르지 않는다. 깨지는 변경을 하지 않고 추가만 한다</td>
+<td>이 예제의 none 방식</td>
+</tr>
+</tbody>
+</table>
+<p>미디어 타입 방식은 이 예제에서 만들지 않았다. <code>Accept</code> 헤더 해석(품질 값 <code>q=</code> 등)이 더해질 뿐, 캐시와 문서에 미치는 영향은 헤더 방식(B)과 같은 종류라고 보았다(추측).</p>
+</section>
+<section class="card">
+<h3>기능 폐지 예고 헤더</h3>
+<p>오래된 버전을 없애기 전에 응답 헤더로 알린다. 형식은 RFC 원문으로 확인했다.</p>
+<table>
+<thead>
+<tr>
+<th>헤더</th>
+<th>형식</th>
+<th>원문</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Deprecation</code></td>
+<td>구조화 필드의 Date 형식. <code>@</code> 뒤에 유닉스 시각. 예: <code>Deprecation: @1688169599</code></td>
+<td>RFC 9745 2.1절</td>
+</tr>
+<tr>
+<td><code>Sunset</code></td>
+<td>HTTP-date. 예: <code>Sunset: Sat, 31 Dec 2018 23:59:59 GMT</code></td>
+<td>RFC 8594 3절 (<code>Sunset = HTTP-date</code>)</td>
+</tr>
+<tr>
+<td><code>Link: &lt;안내 문서&gt;; rel="deprecation"</code></td>
+<td>폐지 정책이나 옮겨 가는 방법을 적은 문서 주소</td>
+<td>RFC 9745 3절</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>RFC 9745 4절: Sunset 시각은 Deprecation 시각보다 이르면 안 된다.</li>
+<li>RFC 9745 5절: 폐지 예고는 동작을 바꾸지 않는다. 예고된 자원도 예전처럼 쓸 수 있다.</li>
+<li>두 헤더의 날짜 형식이 다르다. RFC 9745 4절도 "역사적 이유로 Sunset은 다른 날짜 형식을 쓴다"고 적는다.</li>
+<li>GitHub 문서는 자기 <code>Deprecation</code> 헤더 값을 HTTP-date 형식(예: <code>Wed, 27 Nov 2019 14:34:29 GMT</code>)으로 적는다(문서: GitHub "API Versions"). RFC 9745의 <code>@유닉스 시각</code> 형식과 다르다. 추측: RFC 9745는 2025년에 나왔으므로, 그 전 초안 시절의 형식을 그대로 쓴다. 실제 응답에서는 확인하지 못했다(실험 5에서 이 헤더가 오지 않았다).</li>
+</ul>
+</section>
+<h2>비교한 방식</h2>
+<section class="card">
+<h3>예제 코드의 구성</h3>
+<p><code>lab/s08_versioning/</code>은 7단계 코드를 모두 복사해서 시작했다. 7단계의 시험(인증, 목록 나누기 등)이 8단계 코드에서도 그대로 통과해야, 버전을 붙이는 일이 다른 기능을 깨지 않았다는 근거가 되기 때문이다. 목록 시험은 주소만 <code>/books</code>에서 <code>/v2/books</code>로 바꿨다(버전 없는 <code>/books</code>는 이제 모양 1이다).</p>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>계층</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>layered/versions.py</code></td>
+<td>표현</td>
+<td>버전 이름과 응답 모양, 출시 날짜 목록, 버전 헤더 해석, 폐지 예고 값(Deprecation, Sunset, 안내 링크)</td>
+</tr>
+<tr>
+<td><code>layered/schemas.py</code></td>
+<td>표현</td>
+<td>응답 모양 선언(BookOut, BookListV2 등), 오류 응답 모양(Problem, ValidationProblem), 문서에 적을 헤더와 예시</td>
+</tr>
+<tr>
+<td><code>layered/api.py</code></td>
+<td>표현</td>
+<td>라우터. <code>build_router(..., shape)</code>가 목록 모양(1이면 배열, 2면 객체, None이면 요청마다 결정)을 받는다</td>
+</tr>
+<tr>
+<td><code>layered/main.py</code></td>
+<td>조립 지점(표현 계층의 맨 바깥)</td>
+<td>저장소 구현(인프라)과 DB 연결 부족 예외를 불러와 끼우는 유일한 파일이다. <code>create_app(버전 방식)</code>. 방식마다 라우터를 붙이는 법, 버전 헤더·폐지 헤더·사용량 기록 미들웨어, 문서 후처리</td>
+</tr>
+<tr>
+<td><code>layered/services.py</code></td>
+<td>응용</td>
+<td><code>pinned_api_version</code>: 로그인한 회원의 계정에 고정된 버전(날짜 방식)</td>
+</tr>
+<tr>
+<td><code>layered/ports.py</code></td>
+<td>도메인</td>
+<td>저장소 약속에 <code>pin_api_version</code> 추가</td>
+</tr>
+<tr>
+<td><code>layered/pg_repo.py</code>, <code>layered/memory_repo.py</code></td>
+<td>인프라</td>
+<td>계정 고정 값 읽고 쓰기. PostgreSQL은 <code>UPDATE ... SET api_version = COALESCE(api_version, %s) ... RETURNING</code> 한 문장</td>
+</tr>
+<tr>
+<td><code>migrations/versions/0005_members_api_version.py</code></td>
+<td>인프라</td>
+<td><code>members.api_version</code> 열</td>
+</tr>
+<tr>
+<td><code>contract.py</code>, <code>doc_probe.py</code>, <code>dump_openapi.py</code>, <code>compat_clients.py</code></td>
+<td>시험 도구</td>
+<td>문서와 응답 대조, 대조 요청 23개, 문서 고정 파일 만들기, 예전 앱 흉내</td>
+</tr>
+<tr>
+<td><code>design/books-v2.openapi.json</code></td>
+<td>설계 문서</td>
+<td>손으로 먼저 쓴 책 목록·등록 약속</td>
+</tr>
+</tbody>
+</table>
+<p>규칙(대여 한도, 권한, 커서 검사)과 저장소는 버전과 관계없이 하나다. 버전에 따라 다른 것은 표현 계층의 응답 모양뿐이다. 도메인과 응용 계층은 <code>versions.py</code>를 불러오지 않는다. 표현 계층 중 인프라를 불러오는 곳은 조립 지점인 <code>main.py</code>뿐이다(<code>versions.py</code>, <code>schemas.py</code>, <code>api.py</code>는 불러오지 않는다).</p>
+</section>
+<section class="card">
+<h3>두 응답 모양</h3>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>모양 1 (6단계까지)</th>
+<th>모양 2 (7단계)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /books</code> 본문</td>
+<td>책 배열 <code>[{...}, ...]</code></td>
+<td>객체 <code>{"items": [...], "page_size": 20, "sort": "id", "next_cursor": ...}</code></td>
+</tr>
+<tr>
+<td>다음 페이지</td>
+<td>Link 헤더(<code>rel="next"</code>)로만</td>
+<td>본문 <code>next_cursor</code>와 Link 헤더</td>
+</tr>
+<tr>
+<td><code>page_size</code>를 안 보내면</td>
+<td>100권(상한)</td>
+<td>20권</td>
+</tr>
+<tr>
+<td><code>include_total</code></td>
+<td>받지 않음(보내면 422. path 방식의 <code>/v1</code> 문서에도 없다)</td>
+<td>받음</td>
+</tr>
+<tr>
+<td>다른 주소(책 한 권, 대여, 로그인)</td>
+<td>두 모양이 같다</td>
+<td></td>
+</tr>
+<tr>
+<td>책의 <code>created_at</code>(7단계에 더한 필드)</td>
+<td>있다</td>
+<td>있다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>모양 1에도 <code>created_at</code>을 넣었다. 필드 추가는 깨지지 않는 변경으로 보고 모든 버전에 함께 넣는 GitHub 방식을 따랐다. 그 대가로, 모르는 필드를 거절하는 엄격한 앱은 모양 1에서도 깨진다(실험 3).</li>
+<li>모양 1의 <code>page_size</code> 기본값을 100으로 둔 이유: 6단계는 책을 모두 줬다. 모양 1이 "전체"에 가장 가깝게 주려면 상한만큼 줘야 한다. 그래도 책이 100권을 넘으면 예전 앱은 앞의 100권만 본다(실험 3 "기본값이 바뀔 때").</li>
+</ul>
+</section>
+<section class="card">
+<h3>문서화: 7단계 문서의 빈 곳과 8단계에서 채운 것</h3>
+<table>
+<thead>
+<tr>
+<th>7단계 문서의 빈 곳(실험 1에서 찾음)</th>
+<th>8단계에서 한 일</th>
+<th>파일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>응답 본문이 "아무 객체"로만 적힘(처리 함수가 <code>-&gt; dict</code>만 적음)</td>
+<td><code>response_model</code>로 응답 모양을 선언</td>
+<td><code>schemas.py</code>, <code>api.py</code></td>
+</tr>
+<tr>
+<td>422 응답이 FastAPI 기본 모양(<code>HTTPValidationError</code>, <code>application/json</code>)으로 적힘. 실제는 RFC 9457 <code>application/problem+json</code></td>
+<td>오류 응답을 직접 적고(<code>errors()</code>), 기본 422를 문서에서 빼거나 바꿈</td>
+<td><code>schemas.py</code>, <code>main.py</code>의 <code>_replace_default_422</code></td>
+</tr>
+<tr>
+<td>401, 403, 404, 409, 400, 415가 문서에 없음</td>
+<td>주소마다 날 수 있는 오류를 적음. 500(예상 밖 오류)과 503(DB 연결 부족)은 모든 주소에 더함</td>
+<td><code>api.py</code>의 <code>doc()</code>, <code>main.py</code>의 <code>_add_server_errors</code></td>
+</tr>
+<tr>
+<td>Link, Location, Cache-Control 헤더가 문서에 없음</td>
+<td>응답마다 헤더를 적음</td>
+<td><code>schemas.headers()</code></td>
+</tr>
+<tr>
+<td>커서를 이어 쓰는 규칙, 모양별 기본값이 문서에 없음</td>
+<td>매개변수 설명(<code>description</code>)에 적음</td>
+<td><code>api.py</code></td>
+</tr>
+<tr>
+<td>예시가 없음</td>
+<td>모델의 <code>examples</code>로 예시 요청과 응답을 넣음</td>
+<td><code>schemas.py</code>, <code>api.py</code>의 <code>BookIn</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>response_model</code>을 붙이면 FastAPI가 응답을 그 모양으로 거른다(문서: FastAPI "Response Model"). 그래서 도메인에 필드를 더하고 <code>schemas.py</code>에 더하지 않으면 그 필드는 응답에서 조용히 빠진다. 이 경우는 실험하지 않았다.</p>
+<p>500 응답은 가장 바깥의 오류 처리에서 만들어져 미들웨어를 거치지 않는다. 그래서 다른 오류와 달리 <code>Cache-Control</code>, <code>Vary</code>, 버전 헤더가 없다(직접 확인(실행)). 문서의 500 항목에도 헤더를 적지 않았다. 7단계 코드도 같은 구조다.</p>
+</section>
+<section class="card">
+<h3>문서를 지키는 시험 세 가지</h3>
+<table>
+<thead>
+<tr>
+<th>시험</th>
+<th>무엇을 잡는가</th>
+<th>파일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>문서 고정(스냅샷)</td>
+<td>코드에서 새로 만든 문서가 고정한 파일(<code>openapi_snapshot.json</code>)과 다르면 실패한다. 의도한 변경이면 <code>python dump_openapi.py</code>로 다시 만들고 <code>git diff</code>로 바뀐 곳을 검토한다</td>
+<td><code>test_openapi_contract.py</code>의 <code>Snapshot</code></td>
+</tr>
+<tr>
+<td>응답 대조</td>
+<td>실제 응답이 문서와 어긋나면 실패한다(주소, 상태 코드, 본문 형식, 본문 모양, 의미 있는 헤더 8개). 네 버전 방식 모두</td>
+<td><code>ResponsesMatchDoc</code>, 도구는 <code>contract.py</code></td>
+</tr>
+<tr>
+<td>설계 문서 대조</td>
+<td>손으로 먼저 쓴 약속을 실제 응답이 지키지 않으면 실패한다. 필드 이름을 바꾸면 잡는지도 시험한다</td>
+<td><code>DesignFirst</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>스냅샷은 "문서가 바뀌었다"는 사실만 알려 준다. 그 변경이 앱을 깨는지는 사람이 판단한다. 두 문서를 비교해 깨지는 변경을 골라 주는 도구(예: oasdiff)도 있다. 이 단계에서는 써 보지 않았다.</li>
+<li>문서에서 요청을 자동으로 만들어 보내는 도구(예: schemathesis)도 있다. 이 단계에서는 쓰지 않았다. 이유는 두 가지다. ① 대조 도구를 직접 만들어 무엇을 비교하는지 보이는 것이 학습 목적이다. ② 인증이 필요한 주소와 업무 오류(409 등)를 내려면 준비 데이터가 필요해서 도구 설정이 길어진다(추측). 12단계(시험 정리)에서 다시 판단한다.</li>
+<li>대조 도구(<code>contract.py</code>)가 보지 않는 것</li>
+<li>문서에 적은 헤더가 실제로 오는지(반대 방향)</li>
+<li>요청 쪽: 매개변수의 기본값, 문서에 있지만 실제로는 거절되는 매개변수, 요청 본문 모양, 인증 방식 선언</li>
+<li>본문이 없거나 <code>Content-Type</code>이 없는 응답의 본문 검사</li>
+<li>예시 값이 실제와 같은지</li>
+<li>이 빈 곳 때문에 놓친 예가 있다. 교차검토에서 path 방식의 <code>/v1/books</code> 문서가 <code>page_size</code> 기본값을 20으로 적고(실제는 100), 보내면 422가 나는 <code>include_total</code>을 받는 값으로 적은 것이 드러났다. 응답만 대조하는 도구는 이것을 잡지 못한다. 모양 1 전용 처리 함수를 따로 두어 고치고, 문서 값과 실제 동작을 비교하는 시험(<code>test_v1_list_doc_matches_its_defaults</code>)을 더했다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>버전 방식 A: 주소 (<code>BOOKS_VERSIONING=path</code>, 기본)</h3>
+<pre><code>GET /books       → 모양 1 (6단계 앱이 쓰던 주소. 문서에서는 숨김)
+GET /v1/books    → 모양 1 (Deprecation, Sunset, 안내 Link)
+GET /v2/books    → 모양 2
+</code></pre>
+<ul>
+<li>버전 없는 <code>/books</code>를 모양 1로 남긴 이유: 이미 배포된 앱은 버전을 모르고 <code>/books</code>를 부른다. 이 주소를 모양 2로 바꾸면 그 앱이 깨진다.</li>
+<li>7단계 앱을 이미 쓰는 사람이 있었다면 문제가 남는다. 그 사람은 <code>/books</code>에서 모양 2를 받아 왔는데, 8단계에서 모양 1로 돌아간다. 깨지는 변경을 한 번 내보내면, 되돌려도 그사이에 새 모양에 맞춘 사람이 깨진다. 이 예제는 "7단계 앱을 쓰는 사람은 없었다"고 가정했다.</li>
+<li>라우터를 세 번 붙인다(<code>main.py</code>의 <code>mount_versions</code>). 규칙과 저장소는 같고, 라우터에 넘기는 <code>shape</code>만 다르다.</li>
+<li><code>Location</code>도 요청한 버전의 주소로 준다. <code>POST /v2/books</code>의 응답은 <code>Location: /v2/books/5</code>다(7단계는 늘 <code>/books/5</code>였다).</li>
+</ul>
+</section>
+<section class="card">
+<h3>버전 방식 B: 헤더 (<code>BOOKS_VERSIONING=header</code>)</h3>
+<pre><code>GET /books                     → 모양 1 (헤더가 없으면 가장 오래된 버전)
+GET /books  Api-Version: 2     → 모양 2
+GET /books  Api-Version: 9     → 400 (unsupported-version, 받는 값 목록 supported)
+</code></pre>
+<ul>
+<li>헤더가 없으면 1로 보는 이유: 헤더를 모르는 예전 앱을 지키려는 것이다. GitHub도 헤더가 없으면 가장 오래된 버전(2022-11-28)으로 본다고 문서에 적는다(문서: GitHub "API Versions").</li>
+<li>응답에 <code>Api-Version</code>(쓴 버전)과 <code>Vary: Api-Version</code>을 붙인다. 같은 주소라도 헤더에 따라 응답이 다르므로, 캐시가 헤더 값까지 구분하게 하는 것이다(RFC 9110 12.5.5절).</li>
+<li>버전 헤더는 모든 주소에서 확인한다. 받지 않는 값이면 로그인이 필요한 주소에서도 401보다 400이 먼저 나온다.</li>
+<li>Link 헤더의 다음 페이지 주소에는 버전이 들어 있지 않다. 그 주소만 따라가고 <code>Api-Version</code>을 다시 보내지 않으면 기본 버전(모양 1)으로 돌아간다. 그래서 문서의 <code>cursor</code> 설명에 "다음 요청에도 같은 버전 헤더를 보낸다"고 적었다. path 방식은 주소에 버전이 있어 이 문제가 없다.</li>
+<li>문서에는 <code>/books</code> 하나만 보이고, 목록 응답 모양은 "배열 또는 객체(anyOf)"로 적힌다. 문서만 보고는 어느 버전에서 어느 모양이 오는지 알 수 없다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>버전 방식 C: 날짜와 계정 고정 (<code>BOOKS_VERSIONING=date</code>)</h3>
+<pre><code>GET /books  Api-Version: 2026-12-01   → 모양 2 (출시 날짜 목록: 2025-12-01 → 모양 1, 2026-12-01 → 모양 2)
+GET /books  (로그인 없음, 헤더 없음)     → 가장 오래된 날짜(2025-12-01)
+GET /books  (로그인함, 헤더 없음)       → 계정에 고정된 날짜. 고정된 값이 없으면 첫 요청 때 최신 날짜로 고정
+</code></pre>
+<ul>
+<li>Stripe가 2017년 글에서 설명한 방식을 흉내 냈다. 사용자가 처음 요청할 때 계정을 그때의 최신 버전에 고정하고, 그 뒤 요청은 헤더가 없어도 그 버전으로 처리한다. 요청마다 <code>Stripe-Version</code> 헤더로 바꿀 수 있다(사례: Stripe 블로그).</li>
+<li>고정 값은 <code>members.api_version</code>(마이그레이션 0005)에 저장한다. 이미 고정돼 있으면 읽기만 한다. 고정이 없을 때는 <code>UPDATE ... SET api_version = COALESCE(api_version, 최신 날짜)</code> 한 문장으로 쓴다. 같은 회원의 첫 요청 두 개가 겹치면 뒤 요청이 행 잠금을 기다린 뒤 앞 요청이 쓴 값을 받는다. 이 경우를 시험(<code>test_two_first_requests_at_once_pin_one_value</code>)으로 확인했다.</li>
+<li>그래도 로그인한 요청마다 고정 값을 읽는 SELECT 한 번이 더 든다. 이 비용은 재지 않았다.</li>
+<li>저장된 날짜가 지금 목록에 없으면(지원을 끝낸 날짜) 가장 오래된 날짜로 본다.</li>
+<li>토큰이 틀리면 버전을 고를 때만 로그인하지 않은 요청으로 본다. 로그인이 꼭 필요한 주소는 원래대로 401로 막힌다.</li>
+<li>응답이 계정마다 달라질 수 있어서 <code>Vary: Api-Version, Authorization, Cookie</code>를 붙인다.</li>
+<li>Stripe는 버전마다 응답을 바꾸는 "변환 모듈"을 쌓아 두고, 최신 응답에서 거꾸로 변환해 옛 버전 응답을 만든다고 설명한다(사례: Stripe 블로그). 이 예제는 버전이 둘뿐이라 변환 모듈 없이 <code>shape</code> 값으로 나눴다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>버전 방식 D: 버전 없음 (<code>BOOKS_VERSIONING=none</code>)</h3>
+<p><code>/books</code>는 늘 최신 모양(2)이다. 7단계가 실제로 한 일이 이것이다. 깨지는 변경을 하지 않는다면 가장 단순하다. 깨지는 변경을 하는 순간 예전 앱이 깨진다(실험 2, 3).</p>
+</section>
+<section class="card">
+<h3>폐지 예고와 사용량 기록</h3>
+<ul>
+<li>버전이 모양 1로 정해진 응답(성공, 4xx, 503)에 붙는 헤더. 500, 받지 않는 버전에 대한 400, 어느 주소에도 맞지 않는 404에는 붙지 않는다(버전을 고르기 전이거나 미들웨어를 거치지 않는다)</li>
+</ul>
+<pre><code>Deprecation: @1796083200
+Sunset: Tue, 01 Jun 2027 00:00:00 GMT
+Link: &lt;https://example.com/docs/deprecations/books-v1&gt;; rel=&quot;deprecation&quot;; type=&quot;text/html&quot;
+</code></pre>
+<ul>
+<li>목록 응답은 다음 페이지 링크도 Link 헤더로 준다. 두 링크를 쉼표로 이어 한 헤더에 넣는다(RFC 8288). 예: <code>Link: &lt;/v1/books?...cursor=...&gt;; rel="next", &lt;https://example.com/...&gt;; rel="deprecation"; type="text/html"</code></li>
+<li>사용량 기록: 버전이 정해지고 응답이 미들웨어로 돌아온 요청마다, <code>api_version=v1 how=path method=GET route=/books status=200</code> 한 줄을 로거 <code>s08_versions</code>에 INFO로 남긴다. 이 줄을 세면 버전별 요청 수가 나온다(실험 4).</li>
+<li>이 예제에는 Sunset 날짜가 지나면 모양 1 주소를 닫는 코드가 없다. 안내 링크(<code>example.com</code>)도 예시 주소다.</li>
+<li>기록에 회원 번호는 넣지 않았다. 폐지 전에 "누구에게 연락할지"를 알려면 호출자(앱 이름이나 계정)가 필요하다. 무엇을 남길지는 로그 정리(12단계)에서 정한다.</li>
+</ul>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에, 각 방식에서 어떤 결과가 나올지 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 7단계 앱에 요청 23개를 보내면, 문서와 어긋나는 응답이 몇 개일까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. 헤더 방식에서 Vary를 무시하는 캐시를 거치면, 예전 앱과 새 앱이 각자 맞는 모양을 받을까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 응답에 필드 하나를 더하면 예전 앱이 깨질까 (엄격한 앱, 관대한 앱)</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 오류 상태 코드를 409에서 422로 바꾸면 예전 앱은 어떻게 될까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 모양 1 목록의 page_size 기본값을 100으로 두면, 책 120권일 때 예전 앱은 몇 권을 볼까</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Python 3.14.6, FastAPI 0.162.2, pydantic 2.13.4, jsonschema 4.26.0. 실험 1–4는 메모리 저장소(DB 없음)</li>
+<li>실행한 명령 (<code>api/lab/s08_versioning</code> 폴더에서)</li>
+</ul>
+<pre><code>python experiment.py --out results.txt
+python external_check.py --out external_results.txt
+</code></pre>
+<ul>
+<li><code>experiment.py</code>는 자식 프로세스의 출력도 UTF-8로 맞춘다. 교차검토 때, PowerShell에서 인코딩 설정 없이 실행하면 7단계 앱을 부르는 자식 프로세스의 출력(cp949)을 읽지 못해 멈추는 것이 드러나 고쳤다. 고친 뒤 PowerShell에서 설정 없이 실행해 끝까지 도는 것을 확인했다.</li>
+<li>시간을 재는 실험이 아니다. 같은 입력이면 늘 같은 결과가 나온다. 실험 1–4를 두 번 실행해 결과 파일이 글자 하나까지 같은 것을 확인했고, 그래서 회차를 나누지 않았다. 같은 결과를 시험(<code>test_compat.py</code>, <code>test_openapi_contract.py</code>, <code>test_versioning.py</code>)이 고정한다.</li>
+<li>결과 원본: <code>lab/s08_versioning/results.txt</code>, <code>lab/s08_versioning/external_results.txt</code></li>
+</ul>
+<section class="card">
+<h3>실험 1. 문서와 실제 응답 대조</h3>
+<p>같은 요청 23개(성공, 검증 오류, 인증·권한 오류, 업무 오류, 없는 자원)를 보내고, 응답마다 문서와 어긋난 곳을 셌다. 대조 요청 목록은 <code>doc_probe.py</code>의 <code>probe_list</code>다.</p>
+<table>
+<thead>
+<tr>
+<th>대상</th>
+<th>어긋난 응답</th>
+<th>문서에 없는 상태 코드</th>
+<th>다른 본문 형식</th>
+<th>다른 본문 모양</th>
+<th>모양이 없는 본문</th>
+<th>문서에 없는 헤더</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7단계 앱</td>
+<td>23개 중 23개</td>
+<td>11</td>
+<td>3</td>
+<td>0</td>
+<td>8</td>
+<td>10</td>
+</tr>
+<tr>
+<td>8단계 path(/v1, /v2 각각)</td>
+<td>23개 중 0개</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>8단계 header, date, none</td>
+<td>각 23개 중 0개</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>7단계에서 어긋난 곳</li>
+<li>상태 코드 11개: 401, 403, 404, 409, 400, 415가 문서에 없었다.</li>
+<li>본문 형식 3개: 422의 문서는 <code>application/json</code>인데 실제는 <code>application/problem+json</code>이었다.</li>
+<li>모양 없음 8개: 성공 응답의 모양이 "아무 객체"로만 적혀 있었다.</li>
+<li>헤더 10개: Location 2개, Cache-Control 8개가 문서에 없었다.</li>
+<li>7단계의 "다른 본문 모양 0"은 문서가 맞아서가 아니다. 문서가 모양을 적지 않아 무엇이 와도 검사를 통과했기 때문이다. 그래서 "모양이 없는 본문"을 따로 셌다.</li>
+<li>8단계의 0에는 한계가 있다. 문서를 고칠 때 이 23개 요청을 보며 고쳤다. 그래서 23개 밖의 요청 7개(페이지 번호 목록, 권수 줄이기 409, 틀린 새로 고침 토큰 401, 로그아웃 204, 받지 않는 버전 400, DB 연결 부족 503 등)를 시험(<code>test_requests_outside_the_probe_list</code>)으로 따로 대조했다. 처음 돌렸을 때 503 응답의 버전 헤더 4개(Link, Deprecation, Sunset, Api-Version)가 문서에 없어서 실패했고, 고친 뒤 통과했다(이 실패는 시험을 돌린 기록으로만 남아 있고 결과 파일은 없다). 교차검토 뒤에 500 응답도 이 시험에 더했다. 대조하지 않은 응답에는 여전히 빈 곳이 있을 수 있다.</li>
+<li>대조한 대상: path 방식의 <code>/v1</code>, <code>/v2</code>와 header, date, none 방식. path 방식의 버전 없는 <code>/books</code>는 문서에서 숨겼으므로 대조하지 않았다(<code>/v1</code>과 같은 라우터를 쓴다). 문서 고정 파일(스냅샷)도 path 방식 하나만 고정한다.</li>
+<li>헤더는 이 서비스가 의미를 담아 보내는 8개만 봤다. <code>Vary</code>, <code>Content-Type</code> 같은 일반 헤더가 문서에 있는지는 보지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 버전 방식 비교</h3>
+<p>"예전 앱"은 6단계 문서를 보고 만든 앱이다. 버전을 모르고 <code>/books</code>를 헤더 없이 부른다. "새 앱"은 모양 2를 원한다(path는 <code>/v2/books</code>, header는 <code>Api-Version: 2</code>, date는 <code>Api-Version: 2026-12-01</code>).</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>라우트 수</th>
+<th>문서의 작업 수</th>
+<th>버전까지 따진 조합 수</th>
+<th>문서 크기</th>
+<th>문서의 목록 모양</th>
+<th>예전 앱이 받음</th>
+<th>새 앱이 받음</th>
+<th>Vary를 무시하는 캐시에서 두 앱이 각자 맞는 모양을 받음</th>
+<th>Vary를 지키는 캐시에서 두 앱이 각자 맞는 모양을 받음</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. path</td>
+<td>48</td>
+<td>32</td>
+<td>32</td>
+<td>151,288 바이트</td>
+<td>/v1 배열, /v2 객체</td>
+<td>배열</td>
+<td>객체</td>
+<td>맞음</td>
+<td>맞음</td>
+</tr>
+<tr>
+<td>B. header</td>
+<td>16</td>
+<td>16</td>
+<td>32</td>
+<td>121,082 바이트</td>
+<td>배열 또는 객체(문서에 두 모양이 함께 나온다, anyOf)</td>
+<td>배열</td>
+<td>객체</td>
+<td>틀림</td>
+<td>맞음</td>
+</tr>
+<tr>
+<td>C. date</td>
+<td>16</td>
+<td>16</td>
+<td>32</td>
+<td>121,078 바이트</td>
+<td>배열 또는 객체(anyOf)</td>
+<td>배열</td>
+<td>객체</td>
+<td>틀림</td>
+<td>맞음</td>
+</tr>
+<tr>
+<td>D. none</td>
+<td>16</td>
+<td>16</td>
+<td>16</td>
+<td>58,583 바이트</td>
+<td>객체</td>
+<td>객체(깨짐)</td>
+<td>객체</td>
+<td>틀림</td>
+<td>틀림</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>라우트 수: 서버에 등록된 주소와 메서드 쌍(실습용 <code>/_debug</code> 제외). path는 버전 없는 주소, <code>/v1</code>, <code>/v2</code> 세 벌이라 48이다.</li>
+<li>버전까지 따진 조합 수: 문서의 작업 수 × 한 주소 뒤에 숨은 버전 수. header와 date는 문서에 16개만 보이지만, 버전이 둘이라 시험할 조합은 32개다. path는 조합이 모두 문서에 드러난다.</li>
+<li>숫자 세 종류는 세는 기준이 다르다. 라우트 수는 서버에 등록된 것(문서에서 숨긴 주소 포함, <code>/_debug</code> 제외)이고, 작업 수와 문서 크기는 문서에 보이는 것이다.</li>
+<li>캐시 칸: 로그인하지 않은 목록 요청만 보았다. 날짜 방식의 계정 고정은 이 캐시 흉내에 들어 있지 않다. 공유 캐시 하나를 흉내 내어(<code>experiment.py</code>의 <code>cache_run</code>), 예전 앱과 새 앱이 차례로 같은 캐시를 거치게 했다. 두 순서 모두에서 각자 맞는 모양을 받았으면 "맞음"이다.</li>
+<li>header와 date는 주소가 같다. 그래서 <code>Vary</code>를 무시하는 캐시는 먼저 저장한 응답을 다른 버전의 앱에게 준다.</li>
+<li>path는 주소가 달라서 캐시가 <code>Vary</code>를 몰라도 맞다.</li>
+<li>none은 캐시와 관계없이 예전 앱이 객체를 받는다.</li>
+<li>이 흉내의 전제: 목록 응답에는 지금 <code>Cache-Control</code>이 없다. 그래서 "캐시가 목록을 저장한다"고 가정했다. 실제 캐시가 저장할지, 얼마나 오래 둘지는 9단계(HTTP 캐시)에서 다룬다. 실제 프록시나 CDN으로는 확인하지 않았다.</li>
+<li>날짜 방식의 계정 고정(같은 실험에서 확인)</li>
+<li>로그인 없이 헤더 없음: <code>Api-Version: 2025-12-01</code>(가장 오래된 날짜)</li>
+<li>회원의 첫 요청(헤더 없음): <code>Api-Version: 2026-12-01</code>, 본문은 객체. 계정이 최신 날짜로 고정됐다</li>
+<li>같은 회원이 헤더로 예전 날짜를 고르면 그 날짜가 먼저다</li>
+<li>응답의 <code>Vary: Api-Version, Authorization, Cookie</code></li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3. 하위 호환: 예전 앱이 깨지는가</h3>
+<p>예전 앱을 두 종류로 흉내 냈다(<code>compat_clients.py</code>).</p>
+<ul>
+<li>엄격한 앱: 문서에 적힌 모양 그대로인지 검사한다. 모르는 필드가 있으면 거절하고, 타입을 바꿔 주지 않고, 값 목록은 문서에 적힌 값만 받는다. 오류는 상태 코드로 나눠 처리한다.</li>
+<li>관대한 앱: 자기가 쓰는 필드(번호, 제목, 저자, 권수)만 읽고 나머지는 무시한다. <code>"2"</code>처럼 숫자로 바꿀 수 있는 문자열은 숫자로 받는다(pydantic 기본 동작). 값 목록에 모르는 값이 오면 "모름"으로 받는다. 오류는 problem의 <code>type</code>으로 나눠 처리한다.</li>
+</ul>
+<p>결과는 세 가지로 적었다. "깨지지 않음", "오류로 드러남"(해석 실패나 요청 거절로 앱이 오류를 냄), "조용히 틀림"(오류 없이 결과가 달라짐).</p>
+<p>응답이 바뀔 때. "실제 변경"은 지금 서버 응답 그대로이고, "흉내"는 실제 응답에서 한 곳만 바꾼 것이다.</p>
+<table>
+<thead>
+<tr>
+<th>변경</th>
+<th>출처</th>
+<th>엄격한 앱</th>
+<th>관대한 앱</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>기준: 6단계 응답 모양(지금 <code>/v1</code> 응답에서 <code>created_at</code>을 뺀 것)</td>
+<td>변경 없음</td>
+<td>깨지지 않음</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>필드 추가(7단계의 <code>created_at</code>, 지금 <code>/v1</code> 응답)</td>
+<td>실제 변경</td>
+<td>오류로 드러남</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>필드 이름 변경(author → writer)</td>
+<td>흉내</td>
+<td>오류로 드러남</td>
+<td>오류로 드러남</td>
+</tr>
+<tr>
+<td>앱이 쓰지 않는 필드 삭제(isbn)</td>
+<td>흉내</td>
+<td>오류로 드러남</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>타입 변경: 숫자 → 숫자 문자열(copies 2 → "2")</td>
+<td>흉내</td>
+<td>오류로 드러남</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>타입 변경: 숫자 → 객체</td>
+<td>흉내</td>
+<td>오류로 드러남</td>
+<td>오류로 드러남</td>
+</tr>
+<tr>
+<td>null 허용으로 변경(title이 null)</td>
+<td>흉내</td>
+<td>오류로 드러남</td>
+<td>오류로 드러남</td>
+</tr>
+<tr>
+<td>배열을 객체로 감쌈(7단계의 실제 변경, 지금 <code>/v2</code> 응답)</td>
+<td>실제 변경</td>
+<td>오류로 드러남</td>
+<td>오류로 드러남</td>
+</tr>
+<tr>
+<td>값 목록에 값 추가(등급 vip)</td>
+<td>흉내</td>
+<td>오류로 드러남</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>오류 상태 코드 변경(409 → 422, 본문의 status도 422, type은 그대로)</td>
+<td>흉내</td>
+<td>조용히 틀림</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>오류 type 변경(duplicate-isbn → isbn-taken, 상태 코드는 409)</td>
+<td>흉내</td>
+<td>깨지지 않음</td>
+<td>조용히 틀림</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>오류 두 줄의 "조용히 틀림": 앱이 "이미 등록된 ISBN" 대신 "알 수 없는 오류"를 보여 준다. 해석은 성공해서 앱이 오류를 내지 않는다.</li>
+<li>엄격한 앱은 GitHub이 "깨지지 않는 변경"으로 꼽은 필드 추가와 값 추가에도 깨졌다. 관대한 앱이 깨진 변경은 GitHub 목록의 "깨지는 변경"(이름 변경, 타입 변경, 모양 변경)과 겹친다.</li>
+<li>오류 처리는 기준을 무엇으로 삼느냐에 따라 깨지는 변경이 다르다. 상태 코드로 나누는 앱은 상태 코드 변경에, type으로 나누는 앱은 type 변경에 깨진다.</li>
+</ul>
+<p>요청 규칙이 바뀔 때. 예전 앱의 책 등록 요청(제목 120글자)을, 요청 모델만 바꾼 작은 FastAPI 앱에 실제로 보냈다. 오류 처리기는 이 서비스의 <code>problems.py</code> 그대로다.</p>
+<table>
+<thead>
+<tr>
+<th>변경</th>
+<th>상태 코드</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>기준: 지금 규칙</td>
+<td>201</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>선택 입력 추가(language, 없어도 됨)</td>
+<td>201</td>
+<td>깨지지 않음</td>
+</tr>
+<tr>
+<td>필수 입력 추가(language, 꼭 보내야 함)</td>
+<td>422 (<code>#/language missing</code>)</td>
+<td>오류로 드러남</td>
+</tr>
+<tr>
+<td>검사 강화(제목 200글자 → 50글자 이하)</td>
+<td>422 (<code>#/title string_too_long</code>)</td>
+<td>오류로 드러남</td>
+</tr>
+<tr>
+<td>새 앱이 새 필드(language)를 예전 서버에 보냄</td>
+<td>422 (<code>#/language extra_forbidden</code>)</td>
+<td>오류로 드러남</td>
+</tr>
+<tr>
+<td>허용 값 줄임(정렬 값 title을 뺌)</td>
+<td>422 (<code>#/sort literal_error</code>)</td>
+<td>오류로 드러남</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>다섯째 줄(새 앱이 새 필드)은 반대 방향의 호환이다. 이 서비스는 3단계부터 모르는 필드를 422로 거절한다(오타를 잡으려는 것이다). 그 대가로, 새 필드를 보내는 새 앱은 그 필드를 모르는 예전 서버에서 거절된다. 서버를 여러 대 차례로 배포하는 동안 생길 수 있는 일이다(배포는 15단계).</li>
+<li>정렬 값은 실제로는 주소의 조회 값(<code>?sort=</code>)인데, 이 실험에서는 본문 필드로 흉내 냈다. 그래서 오류 위치가 <code>#/sort</code>로 나왔다. 실제 조회 값이면 위치가 <code>query.sort</code>로 나온다. 상태 코드(422)는 같다고 보았다(추측).</li>
+</ul>
+<p>기본값이 바뀔 때. 책 120권을 넣고 예전 앱처럼 <code>GET /books</code>를 매개변수 없이 불렀다.</p>
+<ul>
+<li>받은 책: 100권. 상태 코드 200, Link 헤더에 <code>rel="next"</code>가 있다.</li>
+<li>두 앱에는 <code>created_at</code>을 뺀 응답(6단계 모양)을 줬다. 필드 추가의 영향은 위 표에서 따로 보았고, 여기서는 권수 상한의 영향만 본다.</li>
+<li>두 앱 모두 해석에 성공했다. Link 헤더를 모르는 앱은 나머지 20권을 보지 못한다. 결과는 "조용히 틀림"이다.</li>
+<li>모양을 지켜도 의미(전체 목록)는 지키지 못했다. 6단계 앱을 완전히 지키려면 모양 1에서 상한 없이 전부 줘야 하는데, 그것은 7단계가 막으려던 일이다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 폐지 예고와 사용량 기록</h3>
+<ul>
+<li>모양 1 응답 헤더: <code>Deprecation: @1796083200</code>(2026-12-01T00:00:00Z), <code>Sunset: Tue, 01 Jun 2027 00:00:00 GMT</code>, <code>Link: &lt;https://example.com/docs/deprecations/books-v1&gt;; rel="deprecation"; type="text/html"</code></li>
+<li>RFC 9745 4절(Sunset이 Deprecation보다 이르면 안 됨)을 지킨다. 모양 2 응답(<code>/v2/books</code>)에는 Deprecation이 없다.</li>
+<li>버전 없는 주소 3번, <code>/v1</code> 5번, <code>/v2</code> 12번 요청한 뒤 기록을 세었다: <code>legacy 3번, v1 5번, v2 12번</code>.</li>
+<li>이 기록은 "버전별 요청 수"까지만 알려 준다. 어느 앱이 보냈는지는 남기지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 외부 API 관찰 (2026-12-01, 인증 없는 GET만)</h3>
+<p><code>GET https://api.github.com/repos/python/cpython</code>에 <code>X-GitHub-Api-Version</code> 헤더를 바꿔 가며 보냈다.</p>
+<table>
+<thead>
+<tr>
+<th>보낸 값</th>
+<th>상태 코드</th>
+<th>응답의 <code>x-github-api-version-selected</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>보내지 않음</td>
+<td>200</td>
+<td>2022-11-28</td>
+</tr>
+<tr>
+<td>2022-11-28</td>
+<td>200</td>
+<td>2022-11-28</td>
+</tr>
+<tr>
+<td>2026-03-10</td>
+<td>200</td>
+<td>2022-11-28</td>
+</tr>
+<tr>
+<td>2020-01-01</td>
+<td>200</td>
+<td>2022-11-28</td>
+</tr>
+<tr>
+<td>abc</td>
+<td>200</td>
+<td>2022-11-28</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>문서와 비교해 볼 점이 둘 있었다.</li>
+<li>GitHub 문서는 지원 버전을 2026-03-10과 2022-11-28로 적는데, 2026-03-10을 보내도 2022-11-28이 골라졌다.</li>
+<li>문서는 "더 이상 지원하지 않는 버전"을 보내면 410 Gone을 받는다고 적는다. 목록에 없는 날짜(2020-01-01)와 날짜가 아닌 값(abc)에는 200이 왔다. 다만 이 두 값이 문서가 말하는 "지원을 끝낸 버전"에 들어가는지는 문서로 알 수 없다. 그래서 "이 값들에는 410이 오지 않았다"까지만 말할 수 있다.</li>
+<li>관찰 범위는 인증 없는 요청, 주소 하나(<code>/repos/python/cpython</code>), 이날 하루다. 인증한 요청이나 다른 주소에서도 그런지는 확인하지 않았다. 추측: 인증 없는 요청에는 버전 선택을 하지 않는다.</li>
+<li>응답의 <code>Vary</code>에 <code>X-GitHub-Api-Version</code>이 없었다(<code>Accept, Accept-Encoding, Accept, X-Requested-With</code>). 위 관찰처럼 이 요청들에서는 버전 헤더가 응답을 바꾸지 않았으므로, 이것만으로 GitHub이 Vary를 빠뜨렸다고 볼 수는 없다.</li>
+<li><code>Deprecation</code>, <code>Sunset</code> 헤더는 오지 않았다.</li>
+<li><code>GET https://www.googleapis.com/discovery/v1/apis?name=books&amp;preferred=true</code>는 200이고, Books API의 버전이 <code>v1</code>이었다. 응답의 <code>discoveryRestUrl</code>에 있는 <code>version=v1</code>은 설명 문서를 고르는 조회 값이다. Books API 자체의 주소에 <code>v1</code>이 들어가는지는 이 응답으로 확인하지 않았다. 주소 방식이라는 근거는 AIP-185 문서다.</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 주소</td>
+<td>① 버전마다 문서가 따로 보인다 ② 캐시가 Vary를 몰라도 맞다 ③ 브라우저 주소창이나 로그만 봐도 버전이 보인다</td>
+<td>① 라우트가 버전 수만큼 늘어난다(16 → 48) ② 버전이 바뀌면 주소가 바뀌므로, 저장해 둔 링크(Location 등)도 버전에 묶인다</td>
+<td>깨지는 변경이 드물고, 공개 API처럼 캐시와 문서가 중요한 경우</td>
+<td>①②: 직접 확인(실행, 실험 2). ③: 추측</td>
+</tr>
+<tr>
+<td>B. 헤더</td>
+<td>① 주소가 하나로 유지된다 ② 라우트가 늘지 않는다</td>
+<td>① 문서에서 버전별 모양이 섞인다(anyOf) ② Vary를 무시하는 캐시를 거치면 틀린 모양을 받는다 ③ 숨은 조합(32개)을 시험해야 한다</td>
+<td>주소를 바꾸기 어려운 경우(예: 이미 퍼진 링크)</td>
+<td>①②③: 직접 확인(실행, 실험 2)</td>
+</tr>
+<tr>
+<td>C. 날짜와 계정 고정</td>
+<td>① 깨지는 변경을 작게 자주 낼 수 있다 ② 헤더 없는 요청도 계정마다 안전한 버전을 받는다</td>
+<td>① 계정 상태가 필요하다(표 열, 첫 요청 때 쓰기) ② 응답이 계정마다 달라 공유 캐시가 나눠 쓰기 어렵다(Vary에 Authorization, Cookie) ③ 버전이 쌓이면 변환 코드를 오래 유지해야 한다</td>
+<td>계정 단위로 쓰는 API(결제처럼 모든 요청이 인증됨)</td>
+<td>①: 사례(Stripe 블로그). ②: 직접 확인(실행). ③: 사례(Stripe 블로그는 변환 모듈을 둔다고 설명)</td>
+</tr>
+<tr>
+<td>D. 버전 없음, 추가만</td>
+<td>① 가장 단순하다(문서 크기 58,583 바이트, 라우트 16) ② 버전 유지 비용이 없다</td>
+<td>① 깨지는 변경을 할 수 없다 ② "추가는 안전하다"는 클라이언트가 관대하게 읽을 때만 맞다</td>
+<td>클라이언트를 내가 통제하거나, 관대한 읽기를 약속받은 경우</td>
+<td>①②: 직접 확인(실행, 실험 2, 3)</td>
+</tr>
+<tr>
+<td>오류를 상태 코드로 나누기 대 type으로 나누기(클라이언트 쪽)</td>
+<td>상태 코드: 단순하다. type: 상태 코드가 바뀌어도 버틴다</td>
+<td>상태 코드: 코드가 바뀌면 조용히 틀린다. type: type 이름이 바뀌면 조용히 틀린다</td>
+<td>type 이름을 바꾸지 않는다고 약속할 수 있으면 type</td>
+<td>직접 확인(실행, 실험 3)</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 API는 어떻게 했나</h2>
+<table>
+<thead>
+<tr>
+<th>서비스</th>
+<th>선택한 방식</th>
+<th>내 결론과 같은가, 다르다면 왜인가</th>
+<th>출처</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stripe</td>
+<td>주소(<code>/v1</code>)와 날짜 버전(<code>Stripe-Version</code> 헤더)을 함께 쓴다. 계정에 기본 버전이 있고(문서), 첫 요청 때 그때의 최신 버전에 고정된다(2017년 블로그 설명). 2024-09-30.acacia부터는 매달 깨지지 않는 버전을, 1년에 두 번 깨지는 변경을 담은 주요 버전을 낸다</td>
+<td>날짜 방식(C)과 같다. 모든 요청이 인증되므로 계정 고정이 자연스럽다. 추측: 공유 캐시를 거의 쓰지 않는 결제 API라서 Vary 비용이 작다</td>
+<td>문서: Stripe API Reference "Versioning", "Upgrade your integration". 사례: Stripe 블로그(2017)</td>
+</tr>
+<tr>
+<td>GitHub</td>
+<td>날짜 버전(<code>X-GitHub-Api-Version</code>). 헤더가 없으면 2022-11-28. 새 버전이 나오면 이전 버전을 24개월 이상 지원</td>
+<td>헤더 없으면 가장 오래된 버전이라는 점은 이 예제의 header·date 방식과 같다. 실험 5에서는 어떤 값을 보내도 2022-11-28이 골라졌다(인증 없는 요청, 주소 하나 한정)</td>
+<td>문서: GitHub "API Versions". 사례: GitHub 블로그(2022-11-28). 직접 확인(실행): <code>external_results.txt</code></td>
+</tr>
+<tr>
+<td>Google</td>
+<td>주요 버전을 주소에 넣는다(<code>v1</code>). <code>v1.1</code> 같은 작은 버전은 드러내지 않고, 깨지지 않는 변경은 같은 버전 안에서 바로 반영한다</td>
+<td>주소 방식(A)에 "버전 안에서는 추가만"(D)을 더한 것이다. 이 예제의 path 방식과 같은 생각이다</td>
+<td>문서: Google AIP-185. 직접 확인(실행): Discovery API가 Books API 버전을 <code>v1</code>로 알려 줌</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 사례</h2>
+<ul>
+<li>Stripe, "APIs as infrastructure: future-proofing Stripe with versioning"(2017-08-05, Brandur Leach). 은행 계좌의 <code>verified</code> 불리언을 <code>status</code> 필드로 바꾼 일(2014년)을 깨지는 변경의 예로 든다. 날짜로 이름 붙인 버전, 첫 요청 때 계정 고정, 요청마다 헤더로 바꾸기, 최신 응답을 버전 변경 모듈로 거꾸로 변환하는 구조를 설명한다. 글에 따르면 6년 동안 깨지는 변경 100개 가까이를 이 방식으로 냈다. 주소의 <code>/v1</code>은 당분간 바꿀 생각이 없다고 적었다. https://stripe.com/blog/api-versioning</li>
+<li>GitHub, "To infinity and beyond: enabling the future of GitHub's REST API with API versioning"(2022-11-28, Tim Rogers). 날짜 기반 버전을 도입하면서, 새 버전이 나와도 이전 버전을 적어도 24개월 지원하고, 끝낼 때는 블로그와 이메일로 알린다고 밝혔다. https://github.blog/developer-skills/github/to-infinity-and-beyond-enabling-the-future-of-githubs-rest-api-with-api-versioning/</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<ul>
+<li>[ ] 기존 사용자를 깨지 않고 응답 필드 이름을 바꾸는 계획을 세울 수 있다. (1부 목록의 항목)</li>
+<li>[ ] 코드에서 만든 OpenAPI 문서와 실제 응답이 어긋나는 곳을 찾아 고치고, 다시 어긋나면 시험이 실패하게 만들 수 있다.</li>
+<li>[ ] 버전을 주소, 헤더, 날짜 중 어디에 둘지 고르고, 캐시와 문서, 시험에 미치는 영향으로 이유를 말할 수 있다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>실제 프록시나 CDN이 <code>Vary: Api-Version</code>을 어떻게 다루는지(키를 나누는지, 아예 저장하지 않는지). 이 단계는 흉내 낸 캐시로만 봤다. 9단계에서 다룬다.</li>
+<li>깨지는 변경을 자동으로 골라 주는 문서 비교 도구(예: oasdiff)와, 문서로 요청을 만들어 보내는 도구(예: schemathesis)가 이 예제에서 무엇을 더 잡는지.</li>
+<li>버전이 셋 이상 쌓일 때의 유지 비용. Stripe식 변환 모듈을 만들면 코드가 어떻게 바뀌는지는 만들어 보지 않았다.</li>
+<li>GitHub에 인증한 요청을 보내면 버전 선택과 410 응답이 문서대로 동작하는지.</li>
+<li>사용량 기록에 호출자(앱 이름, 계정)를 남길 때 개인 정보와 비용을 어떻게 다룰지. 12단계(로그)에서 다룬다.</li>
+<li>응답 필드 하나만 폐지 예고하는 방법. <code>Deprecation</code> 헤더는 자원(주소) 단위라서 필드 하나를 가리키지 못한다. 문서에 <code>deprecated: true</code>를 적는 방법(OpenAPI 스키마의 <code>deprecated</code>)은 써 보지 않았다.</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>Q10: 코드에서 문서를 만들어도, 프레임워크가 모르는 부분(직접 만든 오류 응답, 미들웨어가 붙이는 헤더, 응답 모양)은 문서에 빠진다. 7단계 앱은 요청 23개의 응답이 모두 문서와 어긋났다. 응답 모양과 오류, 헤더를 코드에 선언하고 문서 고정 파일과 응답 대조 시험으로 지키니, 대조한 요청 23개에서 어긋남이 0이 됐다. 그래도 "묻지 않고 쓸 수 있다"고 말하기에는 빈 곳이 남는다. 응답 대조는 요청 쪽(매개변수 기본값, 요청 본문, 인증 방식)을 보지 않아서, <code>/v1</code> 목록의 기본값이 문서와 다른 것을 교차검토에서 사람이 찾았다. 문서만 읽고 처음부터 요청을 만들어 보는 시험은 하지 않았다.</p>
+<p>Q11: 깨지는지는 클라이언트가 어떻게 읽느냐에 달렸다. 필드 추가와 값 추가는 모르는 것을 무시하는 앱에는 안전했지만 엄격한 앱은 깼다. 그래서 문서에 "모르는 필드와 값은 무시하라"를 약속으로 적고, 추가는 버전 없이 낸다. 이름 변경, 타입 변경, 모양 변경(7단계의 배열 → 객체)은 새 버전으로 낸다. 버전을 둘 곳으로 이 예제는 주소(<code>/v1</code>, <code>/v2</code>)를 고른다. 주소가 다르면 캐시가 Vary를 몰라도 맞는 모양을 주고, 버전별 문서가 따로 보이기 때문이다(실험 2). 예전 버전에는 Deprecation, Sunset 헤더와 안내 링크를 붙이고, 버전별 요청 수를 기록으로 센 뒤에 없앤다. 모양을 지켜도 기본값 같은 의미는 바뀔 수 있다(모양 1의 100권 상한). 그런 변경은 문서와 폐지 안내에 적는다.</p>
+<p>응답 필드 이름을 바꾸는 계획(1부 확인 항목에 대한 참고): ① 같은 버전에 새 이름 필드를 더하고 옛 이름도 함께 준다(추가라서 관대한 앱은 깨지지 않는다) ② 문서에서 옛 필드를 폐지 예정으로 표시하고 안내한다 ③ 옛 이름을 뺀 모양은 새 버전에만 넣는다 ④ 예전 버전의 요청 수를 기록으로 보며 Sunset 날짜에 맞춰 없앤다. 필드 단위 사용량은 기록만으로 알 수 없다는 한계가 있다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li>RFC 9745, The Deprecation HTTP Response Header Field: https://www.rfc-editor.org/rfc/rfc9745</li>
+<li>RFC 8594, The Sunset HTTP Header Field: https://www.rfc-editor.org/rfc/rfc8594</li>
+<li>RFC 8288, Web Linking (Link 헤더): https://www.rfc-editor.org/rfc/rfc8288</li>
+<li>RFC 9110, HTTP Semantics, 12.5.5절 Vary: https://www.rfc-editor.org/rfc/rfc9110#section-12.5.5</li>
+<li>RFC 9111, HTTP Caching, 3.5절(Authorization이 있는 요청의 저장): https://www.rfc-editor.org/rfc/rfc9111#section-3.5</li>
+<li>OpenAPI Specification 3.1: https://spec.openapis.org/oas/v3.1.0</li>
+<li>FastAPI, Response Model: https://fastapi.tiangolo.com/tutorial/response-model/</li>
+<li>GitHub Docs, API Versions: https://docs.github.com/en/rest/about-the-rest-api/api-versions</li>
+<li>Stripe API Reference, Versioning와 Enums: https://docs.stripe.com/api/versioning</li>
+<li>Stripe Docs, Upgrade your integration: https://docs.stripe.com/upgrades</li>
+<li>Google AIP-185, API Versioning: https://google.aip.dev/185</li>
+<li>확인한 명령: 외부 관찰은 <code>python external_check.py --out external_results.txt</code>(인증 없는 GET 6번: GitHub 5번, Google 1번), 문서 원문은 위 주소를 내려받아 읽었다.</li>
+</ul>
+</main>
+</body>
+</html>

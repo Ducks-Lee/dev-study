@@ -1,0 +1,54 @@
+"""시험 전용 DB 보호 장치 시험. 서버용 DB를 시험이 비우지 않게 막는지 본다."""
+import unittest
+from urllib.parse import urlsplit, urlunsplit
+
+import pg_support
+from pg_support import guard_connected, guard_urls, needs_pg
+
+
+def _with(url: str, **changes) -> str:
+    parts = urlsplit(url)
+    host, port = changes.pop("host", parts.hostname), changes.pop("port", parts.port)
+    user = changes.pop("user", parts.username)
+    password = changes.pop("password", parts.password)
+    auth = f"{user}:{password}@" if password else (f"{user}@" if user else "")
+    netloc = f"{auth}{host}" + (f":{port}" if port else "")
+    return urlunsplit(parts._replace(netloc=netloc, **changes))
+
+
+class UrlGuard(unittest.TestCase):
+    SERVER = "postgresql://app:example-pass@127.0.0.1:5470/library"
+
+    def test_only_credentials_differ_is_rejected(self):
+        other = _with(self.SERVER, user="admin", password="other-example")
+        with self.assertRaises(SystemExit):
+            guard_urls(self.SERVER, other)
+
+    def test_host_case_and_default_port_are_same_db(self):
+        with self.assertRaises(SystemExit):
+            guard_urls("postgresql://a@DB.example:5432/library", "postgresql://b@db.example/library")
+
+    def test_different_db_name_passes(self):
+        guard_urls(self.SERVER, _with(self.SERVER, path="/library_test"))
+
+    def test_different_port_passes(self):
+        guard_urls(self.SERVER, _with(self.SERVER, port=5471))
+
+
+@needs_pg
+class ConnectedGuard(unittest.TestCase):
+    def test_same_db_by_other_spelling_is_rejected(self):
+        """주소 표기만 다른(localhost 와 127.0.0.1) 같은 DB는 주소 비교를 통과하지만 접속 확인에서 걸린다."""
+        url = pg_support.TEST_URL
+        host = urlsplit(url).hostname
+        other = _with(url, host="localhost" if host == "127.0.0.1" else "127.0.0.1")
+        guard_urls(url, other)  # 주소만으로는 다르게 보인다
+        with self.assertRaises(SystemExit):
+            guard_connected(url, other)
+
+    def test_real_server_and_test_db_pass(self):
+        guard_connected(pg_support.SERVER_URL, pg_support.TEST_URL)
+
+
+if __name__ == "__main__":
+    unittest.main()

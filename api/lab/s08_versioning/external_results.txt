@@ -1,0 +1,14 @@
+# 외부 API 관찰 (2026-12-01 11:19 UTC)
+
+## GitHub: GET https://api.github.com/repos/python/cpython (인증 없음)
+| 보낸 X-GitHub-Api-Version | 상태 코드 | x-github-api-version-selected | Vary | Deprecation | Sunset |
+|---|---|---|---|---|---|
+| (보내지 않음) | 200 | 2022-11-28 | Accept,Accept-Encoding, Accept, X-Requested-With | (없음) | (없음) |
+| 2022-11-28 | 200 | 2022-11-28 | Accept,Accept-Encoding, Accept, X-Requested-With | (없음) | (없음) |
+| 2026-03-10 | 200 | 2022-11-28 | Accept,Accept-Encoding, Accept, X-Requested-With | (없음) | (없음) |
+| 2020-01-01 | 200 | 2022-11-28 | Accept,Accept-Encoding, Accept, X-Requested-With | (없음) | (없음) |
+| abc | 200 | 2022-11-28 | Accept,Accept-Encoding, Accept, X-Requested-With | (없음) | (없음) |
+
+## Google API Discovery: GET https://www.googleapis.com/discovery/v1/apis?name=books&preferred=true (인증 없음)
+- 상태 코드 200
+- id=books:v1 version=v1 discoveryRestUrl=https://books.googleapis.com/$discovery/rest?version=v1
