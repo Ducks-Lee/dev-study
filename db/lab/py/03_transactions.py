@@ -2,9 +2,16 @@
 
 두 세션(A, B)이 정해진 순서로 번갈아 움직이는 상황을 재현한다.
 실행 (db/lab 폴더에서, 컨테이너가 켜진 상태):
-    python py/03_transactions.py            # 전체 실험
+    python py/03_transactions.py              # 전체 실험
     python py/03_transactions.py lost_update  # 실험 하나만
 필요한 패키지: python -m pip install --user "psycopg[binary]"
+
+주의
+- 실습 전용 DB를 전제로 한다. accounts, doctors, counter, big 테이블을 지우고 다시 만든다.
+- 모든 연결은 자동 커밋 모드다. 트랜잭션은 SQL의 BEGIN/COMMIT으로 직접 연다.
+  BEGIN 없이 실행한 문장은 그 문장 하나가 곧 하나의 트랜잭션이다.
+- 한 세션이 잠금을 기다려야 하는 실험은 그 세션을 별도 스레드에서 돌리고,
+  DB에 "정말 기다리기 시작했는지"(pg_blocking_pids)를 확인한 뒤 다음 단계로 넘어간다.
 """
 
 import sys
@@ -20,7 +27,6 @@ DSN = "host=localhost port=5432 dbname=study user=study password=study"
 # ---------- 공통 도구 ----------
 
 def connect():
-    """자동 커밋 모드로 연결한다. 트랜잭션은 SQL의 BEGIN/COMMIT으로 직접 연다."""
     return psycopg.connect(DSN, autocommit=True)
 
 
@@ -32,7 +38,7 @@ def one(conn, sql, params=None):
 def reset():
     with connect() as c:
         c.execute("""
-            DROP TABLE IF EXISTS accounts, doctors, counter;
+            DROP TABLE IF EXISTS accounts, doctors, counter, big;
             CREATE TABLE accounts (
                 id      int PRIMARY KEY,
                 owner   text NOT NULL,
@@ -48,6 +54,37 @@ def reset():
 
 def log(who, msg):
     print(f"  [{who}] {msg}")
+
+
+def wait_until_blocked(watcher, waiter_pid, blocker_pid, timeout=5.0):
+    """waiter 세션이 blocker 세션 때문에 잠금을 기다리기 시작할 때까지 확인한다."""
+    deadline = time.perf_counter() + timeout
+    while time.perf_counter() < deadline:
+        blockers = one(watcher, "SELECT pg_blocking_pids(%s)", (waiter_pid,))
+        if blocker_pid in blockers:
+            return
+        time.sleep(0.01)
+    raise RuntimeError(f"{waiter_pid} 세션이 {blocker_pid} 세션을 기다리는 상태가 되지 않았다")
+
+
+class Worker(threading.Thread):
+    """별도 스레드에서 함수를 실행하고, 예외가 나면 join() 때 메인으로 다시 던진다."""
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn, self.error, self.result = fn, None, None
+
+    def run(self):
+        try:
+            self.result = self.fn()
+        except BaseException as e:  # noqa: BLE001 - 메인에 전달하려고 모두 잡는다
+            self.error = e
+
+    def join(self, timeout=None):
+        super().join(timeout)
+        if self.error:
+            raise self.error
+        return self.result
 
 
 # ---------- 실험 ----------
@@ -89,85 +126,90 @@ def non_repeatable_read():
         print(f"  -- {level}")
         with connect() as a, connect() as b:
             b.execute(f"BEGIN ISOLATION LEVEL {level}")
-            first = one(b, "SELECT balance FROM accounts WHERE id = 1")
-            log("B", f"첫 번째 읽기: {first}")
-            a.execute("UPDATE accounts SET balance = 50 WHERE id = 1")
-            log("A", "철수 잔액을 50으로 바꾸고 커밋")
-            second = one(b, "SELECT balance FROM accounts WHERE id = 1")
-            log("B", f"두 번째 읽기: {second}")
+            log("B", f"첫 번째 읽기: {one(b, 'SELECT balance FROM accounts WHERE id = 1')}")
+            a.execute("UPDATE accounts SET balance = 50 WHERE id = 1")  # 자동 커밋
+            log("A", "철수 잔액을 50으로 바꿈 (문장 하나라서 바로 커밋됨)")
+            log("B", f"두 번째 읽기: {one(b, 'SELECT balance FROM accounts WHERE id = 1')}")
             b.execute("COMMIT")
 
 
 def lost_update():
     """실험 4. 읽고-계산하고-쓰는 방식은 동시에 하면 한쪽 변경이 사라진다. 막는 방법 세 가지."""
 
-    def read_modify_write(level, lock_clause=""):
+    def plain(level):
         reset()
         with connect() as a, connect() as b:
             for s in (a, b):
                 s.execute(f"BEGIN ISOLATION LEVEL {level}")
-            va = one(a, f"SELECT balance FROM accounts WHERE id = 1 {lock_clause}")
+            va = one(a, "SELECT balance FROM accounts WHERE id = 1")
             log("A", f"읽음: {va}")
-            if lock_clause:
-                # B는 A가 끝날 때까지 기다리므로 별도 스레드에서 실행한다.
-                result = {}
+            vb = one(b, "SELECT balance FROM accounts WHERE id = 1")
+            log("B", f"읽음: {vb}")
+            a.execute("UPDATE accounts SET balance = %s WHERE id = 1", (va + 10,))
+            a.execute("COMMIT")
+            log("A", f"{va + 10}으로 쓰고 커밋")
+            try:
+                b.execute("UPDATE accounts SET balance = %s WHERE id = 1", (vb + 10,))
+                b.execute("COMMIT")
+                log("B", f"{vb + 10}으로 쓰고 커밋")
+            except errors.SerializationFailure as e:
+                log("B", f"오류 {e.sqlstate}: {e.diag.message_primary}")
+                b.execute("ROLLBACK")
+            log("결과", f"최종 잔액 {one(a, 'SELECT balance FROM accounts WHERE id = 1')} (기대값 120)")
 
-                def run_b():
-                    t0 = time.perf_counter()
-                    vb = one(b, f"SELECT balance FROM accounts WHERE id = 1 {lock_clause}")
-                    result["wait"] = time.perf_counter() - t0
-                    b.execute("UPDATE accounts SET balance = %s WHERE id = 1", (vb + 10,))
-                    b.execute("COMMIT")
-                    result["vb"] = vb
+    def for_update():
+        reset()
+        with connect() as a, connect() as b, connect() as w:
+            a.execute("BEGIN")
+            b.execute("BEGIN")
+            va = one(a, "SELECT balance FROM accounts WHERE id = 1 FOR UPDATE")
+            log("A", f"FOR UPDATE로 읽음: {va}")
 
-                t = threading.Thread(target=run_b)
-                t.start()
-                time.sleep(0.3)
-                log("B", "읽으려 했지만 A의 잠금 때문에 기다리는 중")
-                a.execute("UPDATE accounts SET balance = %s WHERE id = 1", (va + 10,))
-                a.execute("COMMIT")
-                log("A", f"{va + 10}으로 쓰고 커밋")
-                t.join()
-                log("B", f"{result['wait'] * 1000:.0f} ms 기다린 뒤 읽음: {result['vb']}, {result['vb'] + 10}으로 쓰고 커밋")
-            else:
-                vb = one(b, "SELECT balance FROM accounts WHERE id = 1")
-                log("B", f"읽음: {vb}")
-                a.execute("UPDATE accounts SET balance = %s WHERE id = 1", (va + 10,))
-                a.execute("COMMIT")
-                log("A", f"{va + 10}으로 쓰고 커밋")
-                try:
-                    b.execute("UPDATE accounts SET balance = %s WHERE id = 1", (vb + 10,))
-                    b.execute("COMMIT")
-                    log("B", f"{vb + 10}으로 쓰고 커밋")
-                except errors.SerializationFailure as e:
-                    log("B", f"오류 {e.sqlstate}: {e.diag.message_primary}")
-                    b.execute("ROLLBACK")
+            def run_b():
+                vb = one(b, "SELECT balance FROM accounts WHERE id = 1 FOR UPDATE")
+                b.execute("UPDATE accounts SET balance = %s WHERE id = 1", (vb + 10,))
+                b.execute("COMMIT")
+                return vb
+
+            t = Worker(run_b)
+            t.start()
+            wait_until_blocked(w, b.info.backend_pid, a.info.backend_pid)
+            log("B", "FOR UPDATE로 읽으려다 A의 잠금 때문에 기다리는 중 (DB에서 확인)")
+            a.execute("UPDATE accounts SET balance = %s WHERE id = 1", (va + 10,))
+            a.execute("COMMIT")
+            log("A", f"{va + 10}으로 쓰고 커밋")
+            vb = t.join()
+            log("B", f"잠금이 풀린 뒤 읽음: {vb}, {vb + 10}으로 쓰고 커밋")
+            log("결과", f"최종 잔액 {one(a, 'SELECT balance FROM accounts WHERE id = 1')} (기대값 120)")
+
+    def in_sql():
+        reset()
+        with connect() as a, connect() as b, connect() as w:
+            a.execute("BEGIN")
+            b.execute("BEGIN")
+            a.execute("UPDATE accounts SET balance = balance + 10 WHERE id = 1")
+            t = Worker(lambda: (b.execute("UPDATE accounts SET balance = balance + 10 WHERE id = 1"),
+                                b.execute("COMMIT")))
+            t.start()
+            wait_until_blocked(w, b.info.backend_pid, a.info.backend_pid)
+            log("B", "같은 행 UPDATE가 A를 기다리는 중 (DB에서 확인)")
+            a.execute("COMMIT")
+            t.join()
             log("결과", f"최종 잔액 {one(a, 'SELECT balance FROM accounts WHERE id = 1')} (기대값 120)")
 
     print("  -- (가) READ COMMITTED, 읽고 계산해서 쓰기")
-    read_modify_write("READ COMMITTED")
+    plain("READ COMMITTED")
     print("  -- (나) READ COMMITTED + SELECT ... FOR UPDATE (읽을 때 잠금)")
-    read_modify_write("READ COMMITTED", "FOR UPDATE")
+    for_update()
     print("  -- (다) REPEATABLE READ, 읽고 계산해서 쓰기")
-    read_modify_write("REPEATABLE READ")
+    plain("REPEATABLE READ")
     print("  -- (라) 계산을 DB에 맡기기: UPDATE ... SET balance = balance + 10")
-    reset()
-    with connect() as a, connect() as b:
-        a.execute("BEGIN")
-        b.execute("BEGIN")
-        a.execute("UPDATE accounts SET balance = balance + 10 WHERE id = 1")
-        t = threading.Thread(target=lambda: (b.execute("UPDATE accounts SET balance = balance + 10 WHERE id = 1"),
-                                             b.execute("COMMIT")))
-        t.start()
-        time.sleep(0.3)
-        a.execute("COMMIT")
-        t.join()
-        log("결과", f"최종 잔액 {one(a, 'SELECT balance FROM accounts WHERE id = 1')} (기대값 120)")
+    in_sql()
 
 
 def write_skew():
     """실험 5. 서로 다른 행을 고쳐도 함께 지켜야 할 규칙(당직자 1명 이상)이 깨질 수 있다."""
-    for level in ("REPEATABLE READ", "SERIALIZABLE"):
+    for level in ("READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"):
         reset()
         print(f"  -- {level}")
         with connect() as a, connect() as b:
@@ -191,27 +233,28 @@ def lock_wait_and_deadlock():
     """실험 6. 같은 행을 고치면 기다린다. 서로 상대를 기다리면 교착 상태가 되어 한쪽이 취소된다."""
     reset()
     print("  -- (가) 같은 행 수정: 기다림")
-    with connect() as a, connect() as b, connect() as watcher:
+    with connect() as a, connect() as b, connect() as w:
         a.execute("BEGIN")
         a.execute("UPDATE accounts SET balance = balance - 10 WHERE id = 1")
-        result = {}
 
         def run_b():
             t0 = time.perf_counter()
             b.execute("UPDATE accounts SET balance = balance - 10 WHERE id = 1")
-            result["wait"] = time.perf_counter() - t0
+            return time.perf_counter() - t0
 
-        t = threading.Thread(target=run_b)
+        t = Worker(run_b)
         t.start()
-        time.sleep(1.0)
-        waits = watcher.execute("""
-            SELECT pid, wait_event_type, wait_event, left(query, 60)
-            FROM pg_stat_activity WHERE wait_event_type = 'Lock'
-        """).fetchall()
-        log("관찰", f"잠금을 기다리는 세션: {waits}")
+        wait_until_blocked(w, b.info.backend_pid, a.info.backend_pid)
+        row = w.execute("""
+            SELECT pid, wait_event_type, wait_event, pg_blocking_pids(pid)
+            FROM pg_stat_activity WHERE pid = %s
+        """, (b.info.backend_pid,)).fetchone()
+        log("관찰", f"B(pid={row[0]}): wait_event_type={row[1]}, wait_event={row[2]}, "
+                    f"막고 있는 세션={row[3]} (A의 pid={a.info.backend_pid})")
+        time.sleep(0.5)  # 일부러 0.5초 더 붙잡아 둔다
         a.execute("COMMIT")
-        t.join()
-        log("B", f"A가 커밋할 때까지 {result['wait'] * 1000:.0f} ms 기다림")
+        waited = t.join()
+        log("B", f"A가 커밋할 때까지 {waited * 1000:.0f} ms 기다림 (A를 일부러 붙잡아 둔 시간)")
 
     print("  -- (나) lock_timeout: 정한 시간 이상 기다리지 않기")
     with connect() as a, connect() as b:
@@ -227,36 +270,35 @@ def lock_wait_and_deadlock():
 
     print("  -- (다) 교착 상태: A는 1번→2번, B는 2번→1번 순서로 잠금")
     reset()
-    with connect() as a, connect() as b:
+    with connect() as a, connect() as b, connect() as w:
         deadlock_timeout = one(a, "SHOW deadlock_timeout")
         a.execute("BEGIN")
         b.execute("BEGIN")
         a.execute("UPDATE accounts SET balance = balance - 1 WHERE id = 1")
         b.execute("UPDATE accounts SET balance = balance - 1 WHERE id = 2")
-        result = {}
 
-        def run(s, name, row):
+        def run(s, row):
             t0 = time.perf_counter()
             try:
                 s.execute("UPDATE accounts SET balance = balance - 1 WHERE id = %s", (row,))
                 s.execute("COMMIT")
-                result[name] = f"{(time.perf_counter() - t0) * 1000:.0f} ms 뒤 성공"
+                return f"{(time.perf_counter() - t0) * 1000:.0f} ms 뒤 성공"
             except errors.DeadlockDetected as e:
                 s.execute("ROLLBACK")
-                result[name] = f"{(time.perf_counter() - t0) * 1000:.0f} ms 뒤 교착 상태로 취소 ({e.sqlstate})"
+                return f"{(time.perf_counter() - t0) * 1000:.0f} ms 뒤 교착 상태로 취소 ({e.sqlstate})"
 
-        ta = threading.Thread(target=run, args=(a, "A", 2))
-        tb = threading.Thread(target=run, args=(b, "B", 1))
+        ta = Worker(lambda: run(a, 2))
         ta.start()
-        time.sleep(0.1)
+        wait_until_blocked(w, a.info.backend_pid, b.info.backend_pid)  # A가 B를 기다리기 시작함
+        time.sleep(0.1)  # B는 0.1초 늦게 A를 기다리기 시작한다
+        tb = Worker(lambda: run(b, 1))
         tb.start()
-        ta.join()
-        tb.join()
-        log("결과", f"deadlock_timeout={deadlock_timeout}, A: {result['A']}, B: {result['B']}")
+        ra, rb = ta.join(), tb.join()
+        log("결과", f"deadlock_timeout={deadlock_timeout}, A(먼저 기다림): {ra}, B(0.1초 늦게 기다림): {rb}")
 
 
 def mvcc_versions():
-    """실험 7. 수정하면 새 행 버전이 생기고, 읽는 쪽은 쓰는 쪽을 기다리지 않는다."""
+    """실험 7. 수정하면 새 행 버전이 생기고, 일반 조회는 수정 중인 행을 기다리지 않는다."""
     reset()
     with connect() as a, connect() as b:
         show = "SELECT ctid, xmin, xmax, balance FROM accounts WHERE id = 1"
@@ -266,82 +308,106 @@ def mvcc_versions():
         log("A", f"수정 후 커밋 전, A가 보는 행: {a.execute(show).fetchone()}")
         t0 = time.perf_counter()
         row = b.execute(show).fetchone()
-        log("B", f"같은 순간 B가 보는 행: {row} ({(time.perf_counter() - t0) * 1000:.1f} ms, 기다리지 않음)")
+        log("B", f"같은 순간 B가 보는 행: {row} (클라이언트에서 잰 시간 {(time.perf_counter() - t0) * 1000:.1f} ms)")
         a.execute("COMMIT")
         log("커밋 뒤", a.execute(show).fetchone())
 
 
 def long_tx_blocks_vacuum():
-    """실험 8. 오래 열린 트랜잭션이 있으면 VACUUM이 옛 행 버전을 치우지 못한다."""
+    """실험 8. 오래 열린 트랜잭션이 옛 행 버전을 볼 수 있으면 VACUUM이 그 버전을 치우지 못한다."""
     reset()
     with connect() as a, connect() as b:
-        a.execute("CREATE TABLE IF NOT EXISTS big AS SELECT g AS id, 0 AS v FROM generate_series(1, 100000) g")
+        a.execute("CREATE TABLE big AS SELECT g AS id, 0 AS v FROM generate_series(1, 100000) g")
         a.execute("VACUUM big")
+        size0 = one(a, "SELECT pg_size_pretty(pg_relation_size('big'))")
+        log("준비", f"10만 행 테이블, 크기 {size0}")
         b.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
-        one(b, "SELECT count(*) FROM big")
-        log("B", "REPEATABLE READ 트랜잭션을 열어 둠")
+        one(b, "SELECT count(*) FROM big")  # 이 순간 B의 스냅샷이 찍힌다
+        log("B", "REPEATABLE READ 트랜잭션을 열고 한 번 조회함 (스냅샷 고정)")
         a.execute("UPDATE big SET v = v + 1")
-        log("A", "10만 행 수정")
-        a.execute("VACUUM big")
-        n_dead = one(a, "SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = 'big'")
-        size1 = one(a, "SELECT pg_size_pretty(pg_relation_size('big'))")
-        log("VACUUM 1", f"남은 죽은 행 버전: {n_dead}, 테이블 크기: {size1}")
-        b.execute("COMMIT")
-        log("B", "트랜잭션 종료")
-        a.execute("VACUUM big")
-        n_dead = one(a, "SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = 'big'")
-        size2 = one(a, "SELECT pg_size_pretty(pg_relation_size('big'))")
-        log("VACUUM 2", f"남은 죽은 행 버전: {n_dead}, 테이블 크기: {size2}")
+        log("A", f"10만 행 수정 → 크기 {one(a, 'SELECT pg_size_pretty(pg_relation_size(%s))', ('big',))}")
+        notices = []
+        a.add_notice_handler(lambda d: notices.append(d.message_primary or ""))
+        for label in ("VACUUM 1 (B가 열려 있음)", "VACUUM 2 (B 종료 뒤)"):
+            if label.startswith("VACUUM 2"):
+                b.execute("COMMIT")
+            notices.clear()
+            a.execute("VACUUM (VERBOSE) big")
+            # VERBOSE 출력에서 "tuples: N removed, N remain, N are dead but not yet removable" 줄을 뽑는다
+            tuples_line = next((ln.strip() for m in notices for ln in m.splitlines()
+                                if ln.strip().startswith("tuples:")), "(tuples 줄을 찾지 못함)")
+            log(label, f"{tuples_line} / 크기 {one(a, 'SELECT pg_size_pretty(pg_relation_size(%s))', ('big',))}")
         a.execute("DROP TABLE big")
 
 
 def contention_throughput():
-    """실험 9. 8개 작업자가 같은 카운터를 각 200번 올릴 때, 방식별 시간과 재시도 수."""
-    workers, per_worker = 8, 200
+    """실험 9. 8개 작업자가 같은 카운터를 각 200번 올릴 때, 구현 방식과 격리 수준별 시간과 재시도 수."""
+    workers, per_worker, rounds = 8, 200, 3
 
-    def run(method):
+    # 이름: (격리 수준 또는 None, 읽고 계산해서 쓰기 여부, FOR UPDATE 여부)
+    methods = {
+        "1문장 UPDATE (자동 커밋)":            (None, False, False),
+        "BEGIN+UPDATE+COMMIT, READ COMMITTED":  ("READ COMMITTED", False, False),
+        "BEGIN+UPDATE+COMMIT, REPEATABLE READ": ("REPEATABLE READ", False, False),
+        "BEGIN+UPDATE+COMMIT, SERIALIZABLE":    ("SERIALIZABLE", False, False),
+        "읽고 쓰기 + FOR UPDATE, READ COMMITTED": ("READ COMMITTED", True, True),
+        "읽고 쓰기, REPEATABLE READ":             ("REPEATABLE READ", True, False),
+        "읽고 쓰기, SERIALIZABLE":                ("SERIALIZABLE", True, False),
+    }
+
+    def run(level, read_modify, lock):
         reset()
+        conns = [connect() for _ in range(workers)]  # 연결 생성은 시간 측정에서 뺀다
         retries = [0] * workers
+        start = threading.Barrier(workers + 1)
 
         def worker(i):
-            with connect() as c:
-                for _ in range(per_worker):
-                    while True:
-                        try:
-                            if method == "atomic":
+            c = conns[i]
+            start.wait()
+            for _ in range(per_worker):
+                while True:
+                    try:
+                        if level is None:
+                            c.execute("UPDATE counter SET n = n + 1 WHERE id = 1")
+                        else:
+                            c.execute(f"BEGIN ISOLATION LEVEL {level}")
+                            if read_modify:
+                                n = one(c, "SELECT n FROM counter WHERE id = 1" + (" FOR UPDATE" if lock else ""))
+                                c.execute("UPDATE counter SET n = %s WHERE id = 1", (n + 1,))
+                            else:
                                 c.execute("UPDATE counter SET n = n + 1 WHERE id = 1")
-                            elif method == "for_update":
-                                c.execute("BEGIN")
-                                n = one(c, "SELECT n FROM counter WHERE id = 1 FOR UPDATE")
-                                c.execute("UPDATE counter SET n = %s WHERE id = 1", (n + 1,))
-                                c.execute("COMMIT")
-                            elif method == "serializable_retry":
-                                c.execute("BEGIN ISOLATION LEVEL SERIALIZABLE")
-                                n = one(c, "SELECT n FROM counter WHERE id = 1")
-                                c.execute("UPDATE counter SET n = %s WHERE id = 1", (n + 1,))
-                                c.execute("COMMIT")
-                            break
-                        except errors.SerializationFailure:
-                            c.execute("ROLLBACK")
-                            retries[i] += 1
+                            c.execute("COMMIT")
+                        break
+                    except errors.SerializationFailure:
+                        c.execute("ROLLBACK")
+                        retries[i] += 1
 
-        t0 = time.perf_counter()
-        threads = [threading.Thread(target=worker, args=(i,)) for i in range(workers)]
+        threads = [Worker(lambda i=i: worker(i)) for i in range(workers)]
         for t in threads:
             t.start()
+        start.wait()
+        t0 = time.perf_counter()
         for t in threads:
             t.join()
         elapsed = time.perf_counter() - t0
-        with connect() as c:
-            final = one(c, "SELECT n FROM counter WHERE id = 1")
+        final = one(conns[0], "SELECT n FROM counter WHERE id = 1")
+        for c in conns:
+            c.close()
         return elapsed, final, sum(retries)
 
-    for method in ("atomic", "for_update", "serializable_retry"):
-        results = [run(method) for _ in range(3)]
-        results.sort(key=lambda r: r[0])
-        elapsed, final, retries = results[1]
-        log(method, f"가운데 값 {elapsed * 1000:.0f} ms, 최종 값 {final} (기대값 {workers * per_worker}), "
-                    f"재시도 {retries}번 / 3회 시간: {[round(r[0] * 1000) for r in sorted(results, key=lambda r: r[0])]} ms")
+    names = list(methods)
+    results = {name: [] for name in names}
+    for r in range(rounds):
+        order = names[r:] + names[:r]  # 회차마다 실행 순서를 돌려서 순서 효과를 줄인다
+        for name in order:
+            results[name].append(run(*methods[name]))
+
+    for name in names:
+        runs = sorted(results[name], key=lambda x: x[0])
+        mid = runs[len(runs) // 2]
+        log(name, f"가운데 {mid[0] * 1000:.0f} ms (3회 {[round(x[0] * 1000) for x in runs]} ms), "
+                  f"최종 값 {mid[1]} / 기대값 {workers * per_worker}, "
+                  f"재시도 3회 {[x[2] for x in runs]}번 (시간 순)")
 
 
 EXPERIMENTS = {

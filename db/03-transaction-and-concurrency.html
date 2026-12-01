@@ -32,9 +32,9 @@
 <p>트랜잭션이 보장하는 네 가지를 ACID라고 부른다.</p>
 <ul>
 <li><strong>원자성</strong>: 묶음 안의 변경은 전부 반영되거나 전부 취소된다(실험 1).</li>
-<li><strong>일관성</strong>: 제약조건 같은 규칙을 어기는 상태로 끝나지 않는다(실험 1).</li>
+<li><strong>일관성</strong>: 제약조건으로 정한 규칙을 어기는 상태로는 커밋되지 않는다(실험 1).</li>
 <li><strong>격리성</strong>: 동시에 실행되는 트랜잭션이 서로의 중간 상태를 어디까지 보는지 정한다(실험 2–6).</li>
-<li><strong>지속성</strong>: 커밋한 내용은 서버가 꺼져도 남는다. 5단계(로그와 복구)에서 다룬다.</li>
+<li><strong>지속성</strong>: 커밋한 내용은 서버가 꺼져도 남는다. 단, 커밋을 디스크에 늦게 기록하도록 설정(<code>synchronous_commit = off</code>)하면 최근 커밋이 사라질 수 있다. 5단계(로그와 복구)에서 다룬다.</li>
 </ul>
 </section>
 <section class="card">
@@ -60,7 +60,7 @@
 </tr>
 <tr>
 <td>갱신 손실</td>
-<td>둘이 같은 값을 읽고 각자 고쳐 쓰면 한쪽 변경이 사라짐</td>
+<td>둘이 같은 값을 읽고, 각자 프로그램에서 계산해 덮어쓰면 한쪽 변경이 사라짐</td>
 <td>잔액 +10을 두 번 했는데 +10만 남음</td>
 </tr>
 <tr>
@@ -74,7 +74,7 @@
 <section class="card">
 <h3>3. 격리 수준</h3>
 <p>격리 수준은 "위 문제 중 어디까지 막을지"를 고르는 설정이다. 강할수록 안전하지만 기다림이나 실패가 늘어난다.</p>
-<p>PostgreSQL 기준으로 정리하면 이렇다(실험 2–5에서 직접 확인).</p>
+<p>PostgreSQL 기준으로 정리하면 이렇다.</p>
 <table>
 <thead>
 <tr>
@@ -89,23 +89,23 @@
 <tr>
 <td>READ UNCOMMITTED</td>
 <td>막음 (READ COMMITTED와 똑같이 동작)</td>
-<td>생김</td>
-<td>생김</td>
-<td>생김</td>
+<td>가능</td>
+<td>가능</td>
+<td>가능</td>
 </tr>
 <tr>
 <td>READ COMMITTED (기본값)</td>
 <td>막음</td>
-<td>생김</td>
-<td>생김</td>
-<td>생김</td>
+<td>가능</td>
+<td>가능</td>
+<td>가능</td>
 </tr>
 <tr>
 <td>REPEATABLE READ</td>
 <td>막음</td>
 <td>막음</td>
 <td>오류로 알려 줌</td>
-<td>생김</td>
+<td>가능</td>
 </tr>
 <tr>
 <td>SERIALIZABLE</td>
@@ -116,30 +116,56 @@
 </tr>
 </tbody>
 </table>
-<p>"오류로 알려 줌"은 DB가 조용히 고쳐 주는 것이 아니다. 한쪽 트랜잭션을 실패시키므로, 프로그램이 다시 시도해야 한다(실험 4, 9).</p>
+<ul>
+<li>표의 칸 대부분은 실험 2–5에서 직접 확인했다. READ UNCOMMITTED의 반복 불가능한 읽기, 갱신 손실, 쓰기 왜곡 칸은 문서 근거다. (READ COMMITTED와 똑같이 동작하기 때문이다.)</li>
+<li>"가능"은 상황에 따라 생길 수 있다는 뜻이다. 매번 생기는 것은 아니다.</li>
+<li>"오류로 알려 줌"은 DB가 조용히 고쳐 주는 것이 아니다. 한쪽 트랜잭션을 실패시키므로, 프로그램이 다시 시도해야 한다(실험 4, 9).</li>
+<li>문서에 따르면 PostgreSQL의 REPEATABLE READ는 유령 읽기(같은 조건으로 다시 조회하면 새 행이 나타나는 현상)도 막는다. 직접 실험하지는 않았다.</li>
+</ul>
 </section>
 <section class="card">
 <h3>4. MVCC: 행의 버전을 여러 개 두는 방식</h3>
-<p>PostgreSQL은 행을 고칠 때 제자리에서 덮어쓰지 않는다. 새 버전을 만들고, 옛 버전에는 "이 트랜잭션이 지웠다"고 표시만 한다(실험 7).</p>
+<p>PostgreSQL은 행을 고칠 때 제자리에서 덮어쓰지 않는다. 새 버전을 만들고, 옛 버전에는 "이 트랜잭션이 지웠다"고 표시한다(실험 7).</p>
 <ul>
-<li>각 행 버전에는 "만든 트랜잭션 번호"(<code>xmin</code>)와 "지운 트랜잭션 번호"(<code>xmax</code>)가 붙는다.</li>
-<li>각 트랜잭션은 시작 시점 등에 찍은 "스냅샷"을 기준으로 자기에게 보이는 버전만 읽는다.</li>
-<li>그래서 <strong>읽는 쪽은 쓰는 쪽을 기다리지 않고, 쓰는 쪽도 읽는 쪽을 기다리지 않는다.</strong></li>
-<li>대신 옛 버전이 쌓이므로 <code>VACUUM</code>이 치워야 한다. 아직 누군가 옛 버전을 볼 수 있으면 치우지 못한다(실험 8).</li>
+<li>각 행 버전에는 "만든 트랜잭션 번호"(<code>xmin</code>)와 "지우거나 잠근 트랜잭션 번호"(<code>xmax</code>)가 붙는다.</li>
+<li>실험 7에서 <code>xmax</code>는 그 행을 수정한(옛 버전을 지운) 트랜잭션 번호였다.</li>
+<li><code>SELECT ... FOR UPDATE</code>처럼 행을 잠그기만 해도 <code>xmax</code>에 기록이 남는다.</li>
+<li>일반 조회(<code>SELECT</code>)는 "스냅샷"을 기준으로 자기에게 보이는 버전만 읽는다.</li>
+<li>READ COMMITTED는 SQL 문장마다 새 스냅샷을 찍는다.</li>
+<li>REPEATABLE READ는 트랜잭션의 첫 문장에서 찍은 스냅샷을 끝까지 쓴다. 실험 3의 차이가 여기서 나온다.</li>
+<li>그래서 <strong>일반 조회는 수정 중인 행을 기다리지 않고, 수정도 일반 조회를 기다리지 않는다.</strong></li>
+<li>대신 옛 버전이 쌓이므로 <code>VACUUM</code>이 치워야 한다. 아직 누군가의 스냅샷에서 옛 버전이 보일 수 있으면 치우지 못한다(실험 8).</li>
 </ul>
-<p>READ COMMITTED는 SQL 문장마다 새 스냅샷을 찍고, REPEATABLE READ는 트랜잭션의 첫 문장에서 찍은 스냅샷을 끝까지 쓴다. 실험 3의 차이가 여기서 나온다.</p>
+<p>수정(<code>UPDATE</code>)과 <code>SELECT ... FOR UPDATE</code>는 스냅샷만 보지 않는다. 대상 행을 다른 트랜잭션이 먼저 고쳤으면 그 트랜잭션이 끝날 때까지 기다린다. 그 뒤의 동작은 격리 수준마다 다르다.</p>
+<ul>
+<li>READ COMMITTED: 새로 커밋된 버전을 기준으로 조건을 다시 확인하고 진행한다(실험 4의 나, 라).</li>
+<li>REPEATABLE READ와 SERIALIZABLE: 내 스냅샷 이후에 다른 트랜잭션이 고친 행이면 <code>40001</code> 오류를 낸다(실험 4의 다).</li>
+</ul>
 </section>
 <section class="card">
 <h3>5. 잠금</h3>
-<p>MVCC가 있어도 <strong>같은 행을 둘이 동시에 고치는 것</strong>은 막아야 한다. 이때는 행 잠금을 쓴다.</p>
+<p>정리하면 두 장치가 하는 일이 다르다.</p>
+<ul>
+<li><strong>스냅샷</strong>은 "어느 시점의 데이터가 보이는가"를 정한다.</li>
+<li><strong>행 잠금</strong>은 "누가 먼저 그 행을 고칠 수 있는가"를 정한다.</li>
+</ul>
+<p>잠금의 동작은 이렇다.</p>
 <ul>
 <li>행을 고치면 그 행에 잠금이 걸린다. 다른 트랜잭션이 같은 행을 고치려 하면 앞 트랜잭션이 끝날 때까지 기다린다(실험 6).</li>
 <li><code>SELECT ... FOR UPDATE</code>는 읽는 순간 미리 잠근다. "읽고 계산해서 쓰기"를 안전하게 만든다(실험 4).</li>
 <li>서로 상대가 잡은 잠금을 기다리면 <strong>교착 상태</strong>가 된다. DB가 이를 찾아내 한쪽을 취소한다(실험 6).</li>
+<li>일반 조회도 기다리는 경우가 있다. 테이블 전체를 막는 작업(예: <code>ALTER TABLE</code>, <code>VACUUM FULL</code>)이 걸어 두는 가장 강한 테이블 잠금과는 충돌한다.</li>
 </ul>
 </section>
 <h2>실험</h2>
-<p>실험 스크립트는 두 연결(A, B)을 열고, 정해진 순서대로 SQL을 번갈아 실행한다. 기다리는 쪽은 별도 스레드에서 돌린다.</p>
+<p>실험 방법:</p>
+<ul>
+<li>스크립트는 연결을 여러 개 열고, 정해진 순서대로 SQL을 번갈아 실행한다. 기다려야 하는 세션은 별도 스레드에서 돌린다.</li>
+<li>모든 연결은 자동 커밋 모드다. <code>BEGIN</code> 없이 실행한 문장은 그 문장 하나가 바로 커밋된다.</li>
+<li>한 세션이 기다리는 단계에서는, DB에 "그 세션이 정말 상대를 기다리기 시작했는지"(<code>pg_blocking_pids</code>)를 확인한 뒤 다음 단계로 넘어간다.</li>
+<li>실험 6(가)에는 관찰용 세 번째 연결이 있고, 실험 9는 작업자마다 연결을 하나씩(총 8개) 쓴다.</li>
+<li>기다린 시간 같은 숫자는 이 실행에서 관측한 값이다. 실행할 때마다 조금씩 다르다.</li>
+</ul>
 <section class="card">
 <h3>실험 1. 이체 도중 규칙을 어기면 전부 취소된다</h3>
 <p><code>balance &gt;= 0</code> 제약조건이 있는 계좌에서, 잔액 100인 철수가 영희에게 150을 보내려 했다.</p>
@@ -149,7 +175,12 @@
 <li><code>ROLLBACK</code></li>
 </ol>
 <p>결과는 철수 100, 영희 100이다. 1번의 +150도 함께 취소됐다.</p>
-<p>규칙을 DB의 제약조건으로 두면, 프로그램에 버그가 있어도 규칙을 어긴 데이터가 저장되지 않는다.</p>
+<p>제약조건이 막아 주는 범위는 정해져 있다.</p>
+<ul>
+<li>막는 것: 규칙을 어기는 값(음수 잔액)이 저장되는 것.</li>
+<li>못 막는 것: 영희에게 +150만 하고 철수 쪽 차감을 빠뜨린 프로그램 버그. 이 상태도 <code>balance &gt;= 0</code>은 만족한다.</li>
+<li>못 막는 것: "당직자 최소 1명"처럼 여러 행을 함께 봐야 하는 규칙. 일반 <code>CHECK</code> 제약조건으로는 표현할 수 없다(실험 5).</li>
+</ul>
 </section>
 <section class="card">
 <h3>실험 2. 커밋 전 값은 보이지 않는다</h3>
@@ -158,7 +189,7 @@
 </section>
 <section class="card">
 <h3>실험 3. 두 번 읽으면 값이 바뀌는가</h3>
-<p>B가 트랜잭션 안에서 철수 잔액을 두 번 읽고, 그 사이에 A가 50으로 고쳐 커밋했다.</p>
+<p>B가 트랜잭션 안에서 철수 잔액을 두 번 읽고, 그 사이에 A가 50으로 고쳤다. A의 수정은 문장 하나라서 바로 커밋됐다.</p>
 <table>
 <thead>
 <tr>
@@ -180,7 +211,7 @@
 </tr>
 </tbody>
 </table>
-<p>READ COMMITTED는 문장마다 최신 커밋을 보고, REPEATABLE READ는 처음 본 스냅샷을 유지한다.</p>
+<p>READ COMMITTED는 문장마다 최신 커밋을 보고, REPEATABLE READ는 처음 찍은 스냅샷을 유지한다.</p>
 </section>
 <section class="card">
 <h3>실험 4. 갱신 손실과 막는 방법</h3>
@@ -197,31 +228,31 @@
 <tr>
 <td>(가) READ COMMITTED, 읽고 계산해서 쓰기</td>
 <td><strong>110</strong></td>
-<td>둘 다 100을 읽고 110을 썼다. A의 변경이 조용히 사라졌다.</td>
+<td>둘 다 100을 읽고 110을 썼다. A의 변경이 오류 없이 사라졌다.</td>
 </tr>
 <tr>
 <td>(나) READ COMMITTED + <code>SELECT ... FOR UPDATE</code></td>
 <td>120</td>
-<td>B는 A가 커밋할 때까지 읽기 단계에서 기다렸고, 110을 읽어 120을 썼다.</td>
+<td>B는 읽는 단계에서 A를 기다렸다(DB에서 대기 확인). A 커밋 뒤 110을 읽어 120을 썼다.</td>
 </tr>
 <tr>
 <td>(다) REPEATABLE READ, 읽고 계산해서 쓰기</td>
 <td>110 + B에 오류</td>
-<td>B가 쓰려는 순간 <code>40001 could not serialize access due to concurrent update</code> 오류. B가 다시 시도하면 120이 된다.</td>
+<td>B가 쓰려는 순간 <code>40001 could not serialize access due to concurrent update</code>. B가 처음부터 다시 시도하면 120이 된다.</td>
 </tr>
 <tr>
 <td>(라) <code>UPDATE ... SET balance = balance + 10</code></td>
 <td>120</td>
-<td>계산을 DB 안에서 했다. B는 A의 잠금이 풀린 뒤 최신 값에 +10을 했다.</td>
+<td>계산을 DB 안에서 했다. B는 A를 기다렸다가, A가 커밋한 새 값에 +10을 했다.</td>
 </tr>
 </tbody>
 </table>
 <p>알게 된 것:</p>
 <ul>
-<li>가장 흔한 버그는 (가)다. 기본 격리 수준에서 오류 없이 값이 틀린다.</li>
+<li>(가)처럼 기본 격리 수준에서는 오류 없이 값이 틀릴 수 있다. 그래서 찾기 어렵다.</li>
 <li>가장 간단한 해결은 (라)처럼 계산을 SQL 안에 넣는 것이다.</li>
-<li>계산이 복잡해서 프로그램에서 해야 하면 (나)처럼 잠그거나, (다)처럼 오류를 받고 다시 시도한다.</li>
-<li>(나)의 기다린 시간(306 ms)은 실험 스크립트가 A를 0.3초 멈춘 시간이다. DB 성능 수치가 아니다.</li>
+<li>계산이 복잡해서 프로그램에서 해야 하면 (나)처럼 잠그거나, (다)처럼 오류를 받고 처음부터 다시 시도한다.</li>
+<li>(다)의 재시도는 쓰기만 다시 하면 안 된다. 판단에 쓴 조회부터 트랜잭션 전체를 다시 해야 한다.</li>
 </ul>
 </section>
 <section class="card">
@@ -238,6 +269,11 @@
 </thead>
 <tbody>
 <tr>
+<td>READ COMMITTED</td>
+<td>A 성공, B 성공</td>
+<td><strong>0명</strong></td>
+</tr>
+<tr>
 <td>REPEATABLE READ</td>
 <td>A 성공, B 성공</td>
 <td><strong>0명</strong></td>
@@ -250,10 +286,15 @@
 </tbody>
 </table>
 <p>두 트랜잭션은 서로 다른 행을 고쳤기 때문에 행 잠금으로는 충돌이 생기지 않는다. REPEATABLE READ도 이 문제를 막지 못한다.</p>
-<p>SERIALIZABLE은 "두 트랜잭션을 하나씩 차례로 실행했다면 나올 수 없는 결과"를 찾아내 한쪽을 실패시킨다.</p>
+<p>0명은 두 트랜잭션을 하나씩 차례로 실행했다면 나올 수 없는 결과다. A가 먼저 빠지고 커밋했다면, B는 당직자 1명을 보고 남았을 것이다.</p>
+<p>SERIALIZABLE은 이렇게 "차례로 실행했다면 나올 수 없는 결과"가 될 위험을 찾아내 한쪽을 실패시킨다.</p>
+<ul>
+<li>그래서 각 트랜잭션이 혼자 실행될 때 규칙을 지키도록만 짜면, 동시 실행 때문에 생기는 규칙 위반은 DB가 막아 준다.</li>
+<li>대신 <code>40001</code> 오류가 나면 처음부터 다시 시도하는 코드가 반드시 필요하다.</li>
+</ul>
 <p>SERIALIZABLE을 쓰지 않고 막는 방법도 있다.</p>
 <ul>
-<li>확인하는 행들을 <code>SELECT ... FOR UPDATE</code>로 함께 잠근다.</li>
+<li>확인하는 행들을 <code>SELECT ... FOR UPDATE</code>로 함께 잠근다("직접 해 볼 것" 1번).</li>
 <li>규칙을 제약조건으로 표현할 수 있으면 제약조건으로 둔다.</li>
 </ul>
 </section>
@@ -262,23 +303,27 @@
 <p><strong>(가) 같은 행을 고치면 기다린다</strong></p>
 <p>A가 철수 행을 고치고 커밋하지 않은 상태에서, B도 같은 행을 고치려 했다.</p>
 <ul>
-<li>B는 A가 커밋할 때까지 1,020 ms 기다렸다. (A를 1초 멈췄다가 커밋했기 때문이다.)</li>
-<li>기다리는 동안 <code>pg_stat_activity</code>에서 B가 보였다: <code>wait_event_type = Lock</code>, <code>wait_event = transactionid</code>. A의 트랜잭션이 끝나기를 기다린다는 뜻이다.</li>
+<li>기다리는 동안 B의 상태를 조회했다: <code>wait_event_type = Lock</code>, <code>wait_event = transactionid</code>, 막고 있는 세션 = A. A의 트랜잭션이 끝나기를 기다린다는 뜻이다.</li>
+<li>B는 A가 커밋할 때까지 539 ms 기다렸다. 이 시간은 스크립트가 A를 일부러 붙잡아 둔 시간이다. 기다리는 시간은 앞 트랜잭션이 얼마나 오래 걸리느냐로 정해진다.</li>
 </ul>
 <p><strong>(나) 기다리는 시간에 한도를 두기</strong></p>
-<p>B에 <code>SET lock_timeout = '200ms'</code>를 주고 같은 상황을 만들었다. B는 203 ms 뒤 <code>55P03 canceling statement due to lock timeout</code> 오류로 포기했다.</p>
+<p>B에 <code>SET lock_timeout = '200ms'</code>를 주고 같은 상황을 만들었다. B는 202 ms 뒤 <code>55P03 canceling statement due to lock timeout</code> 오류로 포기했다.</p>
 <p><strong>(다) 교착 상태</strong></p>
-<p>A는 1번 계좌 다음 2번 계좌를, B는 2번 계좌 다음 1번 계좌를 고쳤다. 서로 상대가 잡은 행을 기다리게 된다.</p>
+<p>A는 1번 계좌 다음 2번 계좌를, B는 2번 계좌 다음 1번 계좌를 고쳤다. A가 먼저 B를 기다리기 시작했고, 0.1초 뒤 B도 A를 기다리기 시작했다.</p>
 <ul>
-<li>A: 1,002 ms 뒤 <code>40P01</code> 교착 상태 오류로 취소</li>
-<li>B: 916 ms 뒤 성공 (A가 취소되면서 잠금이 풀림)</li>
+<li>A(먼저 기다림): 1,002 ms 뒤 <code>40P01</code> 교착 상태 오류로 취소</li>
+<li>B(0.1초 늦게 기다림): 900 ms 뒤 성공 (A가 취소되면서 잠금이 풀림)</li>
 </ul>
-<p>PostgreSQL은 잠금을 <code>deadlock_timeout</code>(기본값 1초)만큼 기다린 뒤에야 교착 상태인지 검사한다. 그래서 교착 상태는 최소 1초를 잃는다.</p>
+<p>PostgreSQL은 각 세션이 잠금을 기다리기 시작한 뒤 <code>deadlock_timeout</code>(기본값 1초)이 지나야 교착 상태인지 검사한다.</p>
+<ul>
+<li>이 실행에서는 먼저 기다린 A의 검사가 먼저 돌아서 A가 취소됐다. 어느 쪽이 취소될지는 보장되지 않는다.</li>
+<li>교착 상태는 보통 1초 안팎이 지나야 풀린다. 그동안 두 트랜잭션 모두 멈춰 있다.</li>
+</ul>
 <p>교착 상태를 줄이는 가장 쉬운 방법은 <strong>여러 행을 잠글 때 항상 같은 순서(예: id 오름차순)로 잠그는 것</strong>이다.</p>
 </section>
 <section class="card">
 <h3>실험 7. 행 버전 눈으로 보기</h3>
-<p>철수 행의 위치(<code>ctid</code>)와 트랜잭션 번호(<code>xmin</code>, <code>xmax</code>)를 봤다.</p>
+<p>철수 행의 위치(<code>ctid</code>)와 트랜잭션 번호(<code>xmin</code>, <code>xmax</code>)를 봤다. 트랜잭션 번호는 실행할 때마다 다르다.</p>
 <table>
 <thead>
 <tr>
@@ -295,7 +340,7 @@
 <td>처음</td>
 <td>-</td>
 <td>(0,1)</td>
-<td>866</td>
+<td>42091</td>
 <td>0</td>
 <td>100</td>
 </tr>
@@ -303,7 +348,7 @@
 <td>A가 70으로 수정, 커밋 전</td>
 <td>A</td>
 <td>(0,3)</td>
-<td>867</td>
+<td>42092</td>
 <td>0</td>
 <td>70</td>
 </tr>
@@ -311,15 +356,15 @@
 <td>같은 순간</td>
 <td>B</td>
 <td>(0,1)</td>
-<td>866</td>
-<td>867</td>
+<td>42091</td>
+<td>42092</td>
 <td>100</td>
 </tr>
 <tr>
 <td>A 커밋 뒤</td>
 <td>-</td>
 <td>(0,3)</td>
-<td>867</td>
+<td>42092</td>
 <td>0</td>
 <td>70</td>
 </tr>
@@ -327,84 +372,143 @@
 </table>
 <p>알게 된 것:</p>
 <ul>
-<li>수정하자 새 버전이 0번 페이지의 3번째 자리에 생겼다. 옛 버전(1번째 자리)은 그대로 남아 있었다.</li>
-<li>옛 버전의 <code>xmax = 867</code>은 "867번 트랜잭션이 이 버전을 지웠다"는 표시다.</li>
-<li>B는 867번이 아직 커밋 전이라 옛 버전을 읽었다. 기다리지 않았다(1.1 ms).</li>
+<li>수정하자 새 버전이 0번 페이지의 3번째 자리에 생겼다. 옛 버전(1번째 자리)은 그대로 남아 있었다. (2번째 자리는 영희의 행이다.)</li>
+<li>옛 버전의 <code>xmax = 42092</code>는 "42092번 트랜잭션이 이 버전을 지웠다"는 표시다.</li>
+<li>B는 42092번이 아직 커밋 전이라 옛 버전을 읽었고, 기다리지 않았다.</li>
 </ul>
 </section>
 <section class="card">
 <h3>실험 8. 오래 열린 트랜잭션은 청소를 막는다</h3>
-<p>10만 행 테이블을 만들고, B가 REPEATABLE READ 트랜잭션을 열어 둔 채로 A가 10만 행을 모두 고쳤다.</p>
+<p>10만 행 테이블을 만들었다. B가 REPEATABLE READ 트랜잭션을 열고 한 번 조회해서 스냅샷을 고정한 뒤, A가 10만 행을 모두 고쳤다.</p>
 <table>
 <thead>
 <tr>
 <th>시점</th>
-<th>남은 옛 버전</th>
+<th><code>VACUUM VERBOSE</code>가 보고한 행 버전</th>
 <th>테이블 크기</th>
 </tr>
 </thead>
 <tbody>
 <tr>
+<td>처음</td>
+<td>-</td>
+<td>3,584 kB</td>
+</tr>
+<tr>
+<td>A가 10만 행 수정 직후</td>
+<td>-</td>
+<td>7,080 kB</td>
+</tr>
+<tr>
 <td>B가 열려 있는 상태에서 <code>VACUUM</code></td>
-<td>100,000</td>
+<td>치운 것 0, 남은 것 200,000 (그중 100,000은 "죽었지만 아직 치울 수 없음")</td>
 <td>7,080 kB</td>
 </tr>
 <tr>
 <td>B 종료 뒤 <code>VACUUM</code></td>
-<td>0</td>
+<td>치운 것 100,000, 남은 것 100,000, 치울 수 없는 것 0</td>
 <td>7,080 kB</td>
 </tr>
 </tbody>
 </table>
+<ul>
+<li>행 버전 숫자는 <code>VACUUM VERBOSE</code> 출력의 <code>tuples:</code> 줄을 옮긴 것이다.</li>
+<li>테이블 크기는 <code>pg_relation_size</code>로 잰 테이블 본체 크기다. 인덱스는 없다.</li>
+</ul>
 <p>알게 된 것:</p>
 <ul>
-<li>B가 아직 옛 버전을 볼 수 있어서 <code>VACUUM</code>이 한 행도 치우지 못했다.</li>
+<li>B의 스냅샷에서는 옛 버전 10만 개가 아직 보여야 한다. 그래서 <code>VACUUM</code>이 하나도 치우지 못했다.</li>
 <li>운영 중에 트랜잭션을 열어 두고 잊으면(예: 커밋을 빠뜨린 프로그램) 옛 버전이 계속 쌓여 테이블이 커지고 느려진다.</li>
-<li><code>VACUUM</code>이 치운 뒤에도 파일 크기는 줄지 않았다. 빈자리는 다음 쓰기에 다시 쓰인다. 파일을 실제로 줄이려면 테이블을 다시 쓰는 작업(<code>VACUUM FULL</code>)이 필요하고, 그동안 테이블을 쓸 수 없다.</li>
+<li>10만 행을 고치자 테이블이 약 2배가 됐다. 새 버전이 옛 버전 뒤쪽의 새 페이지에 쓰였기 때문이다.</li>
+<li><code>VACUUM</code>이 옛 버전을 치운 뒤에도 파일 크기는 줄지 않았다.</li>
+<li>치운 자리는 테이블 앞쪽에 있고, 뒤쪽 페이지에는 살아 있는 새 버전이 있다. 일반 <code>VACUUM</code>은 파일 맨 끝의 빈 페이지만 잘라 낼 수 있다.</li>
+<li>빈자리는 다음 쓰기에 다시 쓰인다.</li>
+<li>파일을 실제로 줄이려면 테이블을 통째로 다시 쓰는 <code>VACUUM FULL</code>이 필요하다. 그동안 그 테이블은 조회도 쓰기도 막히고, 임시로 디스크 공간이 더 필요하다.</li>
 </ul>
 </section>
 <section class="card">
 <h3>실험 9. 같은 행에 동시에 몰릴 때의 비용</h3>
-<p>작업자 8개가 같은 카운터를 각각 200번씩 올렸다(총 1,600번). 방식마다 3번 돌렸다.</p>
+<p>작업자 8개가 같은 카운터를 각각 200번씩 올렸다(총 1,600번).</p>
+<p>측정 방법:</p>
+<ul>
+<li>구현 방식과 격리 수준을 바꿔 7가지로 돌렸다.</li>
+<li>7가지를 3회차 돌리면서, 회차마다 실행 순서를 돌려 순서 효과를 줄였다.</li>
+<li>시간은 모든 작업자가 동시에 출발한 순간부터 모두 끝날 때까지다. 연결을 여는 시간은 뺐다. Python 프로그램(컨테이너 밖)에서 잰 시간이라 왕복 시간과 커밋 비용이 들어 있다.</li>
+<li>재시도 수는 3회차 각각의 값이다.</li>
+</ul>
 <table>
 <thead>
 <tr>
 <th>방식</th>
-<th>3번 실행 시간</th>
-<th>가운데 값</th>
-<th>최종 값</th>
-<th>재시도</th>
+<th>SQL 왕복(성공 1건당)</th>
+<th>가운데 시간</th>
+<th>3회 시간 (ms)</th>
+<th>재시도 (3회)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>UPDATE ... SET n = n + 1</code></td>
-<td>1,051 / 1,135 / 1,188 ms</td>
-<td>1,135 ms</td>
-<td>1,600</td>
-<td>0번</td>
+<td>① <code>UPDATE n = n + 1</code> 한 문장 (자동 커밋)</td>
+<td>1</td>
+<td>1,023 ms</td>
+<td>1,008 / 1,023 / 1,062</td>
+<td>0 / 0 / 0</td>
 </tr>
 <tr>
-<td><code>SELECT ... FOR UPDATE</code> 후 쓰기</td>
-<td>2,427 / 2,572 / 2,621 ms</td>
-<td>2,572 ms</td>
-<td>1,600</td>
-<td>0번</td>
+<td>② <code>BEGIN</code> + ① + <code>COMMIT</code>, READ COMMITTED</td>
+<td>3</td>
+<td>1,770 ms</td>
+<td>1,724 / 1,770 / 1,865</td>
+<td>0 / 0 / 0</td>
 </tr>
 <tr>
-<td>SERIALIZABLE + 실패하면 재시도</td>
-<td>5,783 / 6,529 / 6,761 ms</td>
-<td>6,529 ms</td>
-<td>1,600</td>
-<td>9,091번</td>
+<td>③ 같은 구조, REPEATABLE READ</td>
+<td>3</td>
+<td>4,112 ms</td>
+<td>3,798 / 4,112 / 4,225</td>
+<td>7,979 / 6,298 / 6,314</td>
+</tr>
+<tr>
+<td>④ 같은 구조, SERIALIZABLE</td>
+<td>3</td>
+<td>4,079 ms</td>
+<td>4,049 / 4,079 / 4,128</td>
+<td>6,356 / 6,305 / 6,472</td>
+</tr>
+<tr>
+<td>⑤ 읽고 계산해서 쓰기 + <code>FOR UPDATE</code>, READ COMMITTED</td>
+<td>4</td>
+<td>2,357 ms</td>
+<td>2,306 / 2,357 / 2,373</td>
+<td>0 / 0 / 0</td>
+</tr>
+<tr>
+<td>⑥ 읽고 계산해서 쓰기, REPEATABLE READ</td>
+<td>4</td>
+<td>6,445 ms</td>
+<td>6,083 / 6,445 / 6,532</td>
+<td>7,735 / 8,417 / 8,150</td>
+</tr>
+<tr>
+<td>⑦ 읽고 계산해서 쓰기, SERIALIZABLE</td>
+<td>4</td>
+<td>6,480 ms</td>
+<td>6,382 / 6,480 / 6,620</td>
+<td>8,324 / 8,302 / 8,262</td>
 </tr>
 </tbody>
 </table>
-<p>세 방식 모두 결과는 맞았다. 하지만 비용이 크게 달랐다.</p>
+<p>모든 방식에서 최종 값은 1,600으로 맞았다.</p>
+<p>알게 된 것:</p>
 <ul>
-<li>SERIALIZABLE은 1,600번 성공하는 동안 9,091번 실패하고 다시 시도했다. 같은 행에 요청이 몰리는 곳에서는 재시도 비용이 매우 크다.</li>
-<li><code>FOR UPDATE</code>는 실패는 없지만 DB와 두 번 왕복하는 동안 잠금을 쥐고 있어서 더 오래 걸렸다.</li>
-<li>시간은 Python 프로그램(컨테이너 밖)에서 잰 전체 시간이다. 왕복 시간과 커밋 비용이 포함돼 있다.</li>
+<li><strong>③과 ④, ⑥과 ⑦이 거의 같다.</strong> 재시도 비용은 SERIALIZABLE만의 특징이 아니었다. 같은 행을 동시에 고치면 REPEATABLE READ부터 한쪽이 <code>40001</code>로 실패하는 규칙(실험 4의 다) 때문이다.</li>
+<li>①과 ②의 차이(1,023 ms → 1,770 ms)는 격리 수준이 아니라 왕복 수다. <code>BEGIN</code>과 <code>COMMIT</code>을 따로 보내는 동안 잠금을 더 오래 쥐고 있다.</li>
+<li>READ COMMITTED에서는 같은 행 충돌이 실패가 아니라 기다림으로 처리돼서 재시도가 0이었다(②, ⑤).</li>
+</ul>
+<p>이 결론의 범위:</p>
+<ul>
+<li>행 하나에 요청이 모두 몰리는 극단적인 경우만 쟀다.</li>
+<li>SERIALIZABLE이 "서로 다른 행"에서 쓰기 왜곡을 찾아낼 때 드는 추가 비용은 이 실험으로 알 수 없다.</li>
 </ul>
 </section>
 <h2>얻는 것과 포기하는 것</h2>
@@ -421,21 +525,21 @@
 <tbody>
 <tr>
 <td>READ COMMITTED (기본값)</td>
-<td>기다림과 실패가 가장 적음</td>
+<td>같은 행 충돌이 실패 대신 기다림으로 처리됨</td>
 <td>갱신 손실과 쓰기 왜곡을 스스로 막아야 함</td>
 <td>대부분의 일반 조회와 단순한 수정</td>
-<td>직접 측정 (실험 3, 4)</td>
+<td>직접 측정 (실험 4, 5, 9)</td>
 </tr>
 <tr>
 <td>계산을 SQL 안에 넣기 (<code>n = n + 1</code>)</td>
-<td>간단하고 빠르며 갱신 손실이 없음</td>
+<td>간단하고 왕복이 적으며 갱신 손실이 없음</td>
 <td>복잡한 계산은 표현하기 어려움</td>
 <td>잔액, 재고, 카운터 증감</td>
 <td>직접 측정 (실험 4, 9)</td>
 </tr>
 <tr>
 <td><code>SELECT ... FOR UPDATE</code></td>
-<td>실패 없이 순서대로 처리</td>
+<td>READ COMMITTED에서는 실패 없이 순서대로 처리</td>
 <td>잠금을 쥐는 동안 다른 쪽이 기다림, 교착 상태 위험</td>
 <td>읽고 판단한 뒤 써야 하는 경우</td>
 <td>직접 측정 (실험 4, 6, 9)</td>
@@ -443,21 +547,21 @@
 <tr>
 <td>REPEATABLE READ</td>
 <td>트랜잭션 안에서 일관된 화면, 갱신 손실을 오류로 알려 줌</td>
-<td>재시도 코드 필요, 쓰기 왜곡은 못 막음</td>
+<td>재시도 코드 필요, 같은 행에 몰리면 재시도가 많음, 쓰기 왜곡은 못 막음</td>
 <td>여러 번 읽는 보고서, 일관된 조회</td>
-<td>직접 측정 (실험 3, 4, 5)</td>
+<td>직접 측정 (실험 3, 4, 5, 9)</td>
 </tr>
 <tr>
 <td>SERIALIZABLE</td>
-<td>쓰기 왜곡까지 막음. 규칙을 코드로 일일이 지키지 않아도 됨</td>
-<td>실패와 재시도가 많음. 요청이 몰리면 크게 느려짐</td>
-<td>규칙이 복잡하고 충돌이 드문 경우</td>
+<td>쓰기 왜곡까지 막음</td>
+<td>재시도 코드 필요, 같은 행에 몰리면 재시도가 많음</td>
+<td>여러 행에 걸친 규칙이 있고 충돌이 드문 경우</td>
 <td>직접 측정 (실험 5, 9)</td>
 </tr>
 <tr>
 <td>제약조건</td>
-<td>프로그램 버그가 있어도 규칙이 지켜짐</td>
-<td>표현할 수 있는 규칙이 한정됨, 쓰기마다 검사 비용</td>
+<td>규칙을 어기는 값이 저장되지 않음</td>
+<td>한 행 안에서 표현되는 규칙만 가능(일반 <code>CHECK</code> 기준), 쓰기마다 검사 비용</td>
 <td>잔액 음수 금지, 중복 금지 같은 규칙</td>
 <td>직접 측정 (실험 1)</td>
 </tr>
@@ -465,27 +569,38 @@
 </table>
 <h2>DBMS별 차이</h2>
 <ul>
-<li><strong>PostgreSQL</strong>: 기본값은 READ COMMITTED. REPEATABLE READ에서 갱신 손실을 오류로 알려 준다(실험 4). SERIALIZABLE은 잠금을 크게 늘리지 않고 충돌을 찾아내는 방식이다.</li>
-<li><strong>MySQL (InnoDB)</strong>: 기본값이 REPEATABLE READ다. 그런데 일반 <code>UPDATE</code>는 스냅샷이 아니라 최신 값을 읽고 고치기 때문에, PostgreSQL처럼 갱신 손실을 오류로 알려 주지 않는다. 범위를 잠그는 방식(갭 잠금)을 써서 잠금 기다림 양상도 다르다.</li>
-<li><strong>Oracle</strong>: "SERIALIZABLE"이라는 이름의 격리 수준이 실제로는 스냅샷 격리라서 쓰기 왜곡을 막지 못한다.</li>
-<li>같은 이름의 격리 수준이라도 DBMS마다 막아 주는 범위가 다르다. 위 MySQL과 Oracle 내용은 문서와 책 근거이고, 직접 측정은 하지 않았다.</li>
+<li><strong>PostgreSQL</strong>: 기본값은 READ COMMITTED. REPEATABLE READ에서 같은 행의 갱신 충돌을 <code>40001</code> 오류로 알려 준다(실험 4). SERIALIZABLE은 잠금을 크게 늘리지 않고, 트랜잭션들이 읽고 쓴 관계를 추적해 위험한 경우를 찾아낸다.</li>
+<li><strong>MySQL (InnoDB)</strong>: 기본값이 REPEATABLE READ다.</li>
+<li>일반 <code>SELECT</code>는 스냅샷을 읽지만, <code>UPDATE</code>와 잠그는 조회는 최신 버전을 읽고 고친다. 그래서 PostgreSQL처럼 갱신 손실을 오류로 알려 주지 않는다.</li>
+<li>범위로 검색하면 그 범위 사이의 빈틈까지 잠그는 방식(갭 잠금)을 쓴다. 고유 인덱스로 한 행을 정확히 찾으면 보통 그 행만 잠근다.</li>
+<li><strong>Oracle</strong>: "SERIALIZABLE"이라는 이름의 격리 수준이 실제로는 스냅샷 격리다. 같은 행을 동시에 고치면 <code>ORA-08177</code> 오류가 나지만, 서로 다른 행의 쓰기 왜곡은 막지 못한다.</li>
+<li>같은 이름의 격리 수준이라도 DBMS마다 막아 주는 범위가 다르다. MySQL과 Oracle 내용은 문서와 책 근거이고, 직접 측정은 하지 않았다.</li>
 </ul>
 <h2>실제 사례</h2>
 <ul>
 <li>아직 찾지 않았다. 찾을 때 쓸 검색어: "lost update race condition postmortem", "idle in transaction bloat incident", "deadlock outage postmortem".</li>
 </ul>
 <h2>직접 해 볼 것</h2>
+<p>세 가지 모두 한 세션이 상대를 기다리게 된다. 실험 4의 (나)처럼 <strong>기다리는 쪽을 별도 스레드(<code>Worker</code>)에서 실행하고, 앞 세션이 먼저 커밋</strong>하게 짜야 한다. 그러지 않으면 스크립트가 멈춘다.</p>
 <ol>
-<li><strong>쓰기 왜곡을 잠금으로 막기</strong>: 실험 5를 REPEATABLE READ로 두고, 당직자 수를 세는 쿼리를 <code>SELECT id FROM doctors WHERE on_call FOR UPDATE</code>로 바꿔 본다. 남은 당직자가 1명이 되는지 확인한다.</li>
-<li><strong>교착 상태 없애기</strong>: 실험 6 (다)에서 B도 1번 다음 2번 순서로 고치게 바꾸고, 교착 상태 없이 기다림만 생기는지 확인한다.</li>
-<li><strong>작업 대기열 만들기</strong>: 할 일 테이블에서 작업자 여러 명이 <code>SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1</code>로 일을 하나씩 가져가게 만들고, 같은 일을 두 번 가져가는 경우가 없는지 확인한다.</li>
+<li><strong>쓰기 왜곡을 잠금으로 막기</strong></li>
+<li>실험 5를 READ COMMITTED로 두고, 당직자를 세는 조회를 <code>SELECT id FROM doctors WHERE on_call FOR UPDATE</code>로 바꾼다. (잠근 행 수를 세서 판단한다.)</li>
+<li>B의 잠금 조회는 A를 기다리므로 스레드에서 돌린다. A가 빠지고 커밋하면, B는 당직자 1명을 보고 남아야 한다.</li>
+<li>REPEATABLE READ로 하면 B가 <code>40001</code>로 실패할 수 있다. 이때는 처음부터 다시 시도하게 만든다.</li>
+<li><strong>교착 상태 없애기</strong></li>
+<li>실험 6 (다)에서 B도 1번 다음 2번 순서로 고치게 바꾼다.</li>
+<li>B의 첫 수정이 A를 기다리므로 스레드에서 돌린다. 교착 상태 없이 기다림만 생기는지 확인한다.</li>
+<li><strong>작업 대기열 만들기</strong></li>
+<li><code>jobs(id, status)</code> 테이블에 할 일 100개를 넣는다.</li>
+<li>작업자 여러 명이 한 트랜잭션 안에서 다음을 한다: <code>SELECT id FROM jobs WHERE status = 'ready' FOR UPDATE SKIP LOCKED LIMIT 1</code> → 가져온 행의 <code>status</code>를 <code>'running'</code>으로 바꿈 → 커밋.</li>
+<li>상태를 바꾸고 커밋해야 한다. 조회만 하고 커밋하면 잠금이 풀려 다른 작업자가 같은 일을 가져간다.</li>
+<li>모든 작업자가 가져간 id를 모아서 중복이 없는지 확인한다.</li>
 </ol>
 <h2>아직 모르는 것</h2>
 <ul>
-<li>실험 9에서 같은 행 하나에 몰리는 극단적인 경우만 쟀다. 서로 다른 행을 고칠 때 SERIALIZABLE의 실패율이 얼마나 되는지는 재지 않았다.</li>
-<li>SERIALIZABLE이 충돌을 어떻게 찾아내는지(읽은 범위를 기록하는 방식)의 내부 동작은 아직 보지 않았다.</li>
-<li>실험 8에서 <code>n_dead_tup</code>은 통계 수집기가 추정한 값이다. <code>VACUUM VERBOSE</code> 출력으로 정확한 숫자를 확인하지 않았다.</li>
-<li>유령 읽기(같은 조건으로 다시 조회하면 새 행이 나타나는 현상)는 따로 실험하지 않았다.</li>
+<li>서로 다른 행을 고칠 때 SERIALIZABLE의 실패율과 추가 비용은 재지 않았다.</li>
+<li>SERIALIZABLE이 위험을 찾아내는 내부 동작(읽은 범위를 기록하는 방식)은 아직 보지 않았다.</li>
+<li>유령 읽기는 따로 실험하지 않았다.</li>
 <li>커밋이 실제로 디스크에 기록되는 비용(실험 9의 시간 중 얼마인지)은 5단계에서 본다.</li>
 </ul>
 <h2>참고 자료</h2>
