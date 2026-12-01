@@ -1,0 +1,8 @@
+# GitHub REST API 확인 (2026-12-01 16:39 UTC)
+명령: GET https://api.github.com/repos/python/cpython (로그인 없음, Accept: application/vnd.github+json)
+상태 코드: 200
+본문 바이트: 5,996 (Content-Encoding: gzip. httpx 가 푼 뒤의 크기)
+맨 위 필드 수: 86 (그중 객체인 필드 4개: owner, license 등)
+저장소 카드에 필요한 필드 3개(full_name, description, stargazers_count)만 담으면: 103바이트
+요청 수 제한 머리말: x-ratelimit-limit=60, x-ratelimit-resource=core, x-ratelimit-used=1
+캐시 머리말: ETag 있음, Cache-Control=public, max-age=60, s-maxage=60

@@ -19,3 +19,14 @@ referencing==0.37.0
 jsonschema-specifications==2025.9.1
 rpds-py==2026.6.3
 attrs==26.1.0
+# 11단계(REST, GraphQL, gRPC 비교)
+strawberry-graphql==0.343.1
+graphql-core==3.3.2
+cross-web==0.9.0
+python-dateutil==2.9.0.post0
+six==1.17.0
+typing-extensions==4.15.0
+grpcio==1.86.0
+grpcio-tools==1.86.0
+protobuf==7.36.2
+packaging==26.0
