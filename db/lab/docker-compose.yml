@@ -17,6 +17,27 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - pgarchive:/var/lib/postgresql/archive   # 5단계: 보관한 WAL 파일
+      - pgbackup:/var/lib/postgresql/backup     # 5단계: 기본 백업과 pg_dump 파일
+
+  # 5단계: 특정 시점 복구 실험용 서버. 평소에는 뜨지 않는다.
+  # 05_recovery.py 의 pitr 실험이 데이터를 준비한 뒤 "docker compose --profile restore up -d pg-restore" 로 띄운다.
+  pg-restore:
+    image: postgres:17.12
+    profiles: ["restore"]
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgrestore:/var/lib/postgresql/data
+      - pgarchive:/var/lib/postgresql/archive:ro
+      - pgbackup:/var/lib/postgresql/backup:ro
 
 volumes:
   pgdata:
+  pgarchive:
+  pgbackup:
+  pgrestore:
