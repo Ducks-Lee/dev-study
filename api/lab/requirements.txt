@@ -30,3 +30,5 @@ grpcio==1.86.0
 grpcio-tools==1.86.0
 protobuf==7.36.2
 packaging==26.0
+# 12단계(시험 정리와 로그)
+coverage==7.18.0
