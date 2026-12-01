@@ -379,15 +379,30 @@ class LinkAndSettings(unittest.TestCase):
         self.assertTrue(value.isascii(), value)
         self.assertIn("/%EC%84%9C%EC%9E%AC/books?", value)
 
-    def test_short_cursor_secret_stops_server_start(self):
-        """BOOKS_CURSOR_SECRET 이 32바이트보다 짧으면 서버를 켤 때(lifespan) 멈춘다. 첫 요청의 500 이 되지 않게 한다."""
+    def test_link_path_encodes_literal_percent(self):
+        """디코딩된 경로에 글자 그대로의 % 가 있으면 %25 로 인코딩한다. 그래야 링크를 따라가면 같은 경로로 돌아온다."""
+        value = link_header("/catalog%20/books", {"sort": "id"}, {"next": {"cursor": "abc"}})
+        self.assertIn("</catalog%2520/books?", value)
+
+    def test_link_keeps_root_path_prefix(self):
+        """프록시가 /api 접두를 떼고 root_path 로 넘겨도, Link 주소에 접두가 남는다(Starlette 의 request.url.path 가 root_path 를 포함)."""
         from fastapi.testclient import TestClient
-        with mock.patch.dict(os.environ, {"BOOKS_CURSOR_SECRET": "short"}):
-            with self.assertRaises(RuntimeError):
-                main.cursor_key_from_env()
-            with self.assertRaises(RuntimeError):
-                with TestClient(main.app):
-                    pass
+        with mock.patch.dict(os.environ, {"BOOKS_STORE": "memory"}):
+            with TestClient(main.app, root_path="/api") as client:
+                response = client.get("/api/books", params={"page_size": 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["link"].startswith("</api/books?"), response.headers["link"])
+
+    def test_short_cursor_secret_stops_server_start(self):
+        """BOOKS_CURSOR_SECRET 이 32바이트보다 짧으면(빈 문자열 포함) 서버를 켤 때(lifespan) 멈춘다. 첫 요청의 500 이 되지 않게 한다."""
+        from fastapi.testclient import TestClient
+        for short in ("short", ""):
+            with mock.patch.dict(os.environ, {"BOOKS_CURSOR_SECRET": short}):
+                with self.assertRaises(RuntimeError):
+                    main.cursor_key_from_env()
+                with self.assertRaises(RuntimeError):
+                    with TestClient(main.app):
+                        pass
         with mock.patch.dict(os.environ, {"BOOKS_CURSOR_SECRET": "x" * 32}):
             self.assertEqual(main.cursor_key_from_env(), b"x" * 32)
 

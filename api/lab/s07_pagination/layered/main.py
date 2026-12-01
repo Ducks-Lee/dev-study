@@ -73,7 +73,7 @@ def cursor_key_from_env() -> bytes:
     """커서 서명 키. 환경 변수가 없으면 무작위로 만들고, 있는데 32바이트보다 짧으면 멈춘다.
     서버를 켤 때(lifespan) 한 번 불러서, 잘못된 설정이 첫 요청의 500 이 아니라 시작 실패로 드러나게 한다."""
     value = os.environ.get("BOOKS_CURSOR_SECRET")
-    if not value:
+    if value is None:  # 빈 문자열은 "없음"이 아니라 짧은 키로 보고 아래 길이 검사에서 멈춘다
         return secrets.token_bytes(32)
     key = value.encode()
     if len(key) < 32:

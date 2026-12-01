@@ -81,8 +81,9 @@ def reject_unknown_params(request: Request, allowed: set[str]) -> None:
 
 def link_header(path: str, params: dict, links: dict[str, dict]) -> str:
     """Link 헤더(RFC 8288). links 는 rel 이름 → 이 요청의 조회 값에서 바꿀 값. 주소는 이 서버 기준 상대 주소다.
-    응답 헤더에는 ASCII 글자만 넣을 수 있으므로, 경로에 한글 등이 있으면 퍼센트 인코딩한다(조회 값은 urlencode 가 한다)."""
-    path = quote(path, safe="/%!$&'()*+,;=:@-._~")
+    응답 헤더에는 ASCII 글자만 넣을 수 있으므로, 경로에 한글 등이 있으면 퍼센트 인코딩한다(조회 값은 urlencode 가 한다).
+    path 는 이미 디코딩된 경로라서 글자 그대로의 % 도 %25 로 인코딩한다(남겨 두면 /a%2520 요청이 /a%20 링크가 된다)."""
+    path = quote(path, safe="/!$&'()*+,;=:@-._~")
     parts = []
     for rel, changes in links.items():
         merged = {k: v for k, v in {**params, **changes}.items() if v is not None}
