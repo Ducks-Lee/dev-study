@@ -212,8 +212,10 @@ class PaymentService:
                 # 마감이 없어도 MAX_INLINE_WAIT 보다 오래 요청을 붙잡지 않는다(다시 보낼 시각을 저장하고 끝낸다)
                 if decision == GIVE_UP:
                     next_step = "give_up"          # 재시도 정책이 그만두라고 했다(거절, 최대 시도 수)
-                elif self.clock() + wait >= deadline_at or wait > MAX_INLINE_WAIT:
+                elif self.clock() + wait >= deadline_at:
                     next_step = "deadline"         # 기다리면 전체 마감을 넘는다
+                elif wait > MAX_INLINE_WAIT:
+                    next_step = "wait_too_long"    # 마감은 남았지만 요청 하나가 기다리기엔 너무 길다(Retry-After 가 길 때 등)
                 else:
                     next_step = "retry"
                 log.warning("결제 서비스 시도 실패", extra={"payment_id": payment.id, "attempt": attempts, "run": payment.run,
@@ -323,8 +325,11 @@ class PaymentService:
             except Exception as raw:
                 if not isinstance(raw, GatewayError):
                     self._unexpected(raw)
+                # 분류된 예외(GatewayError)의 문장은 이 코드가 만든 것이다. 분류되지 않은 예외의 문장은 남의 값일 수 있어 종류만 남긴다
+                # (그 스택은 바로 위 _unexpected 가 ERROR 로, 가리는 필터를 거쳐 남긴다)
                 log.warning("대조: 결제 서비스에 묻지 못했다", extra={"payment_id": p.id, "status": p.status,
-                                                               "error_kind": type(raw).__name__, "error": str(raw)})
+                                                               "error_kind": type(raw).__name__,
+                                                               "error": str(raw) if isinstance(raw, GatewayError) else None})
                 errors += 1
                 with self.repo.transaction():
                     seen = self.repo.mark_checked(p.id, lookup_failed=True)
@@ -340,7 +345,8 @@ class PaymentService:
                 log.error("대조: 금액이 다르다. 사람 확인으로 보낸다", extra={"payment_id": p.id, "charge_id": found.id,
                                                                     "amount": p.amount, "gateway_amount": found.amount})
                 mismatched += 1
-                review += self._to_review(p, f"amount_mismatch:{found.id}:{found.amount}")
+                # 결제 서비스의 값(결제 번호)은 사유 문장(응답에 실린다)에 넣지 않는다. 결제 번호는 위 ERROR 로그에 있다
+                review += self._to_review(p, f"amount_mismatch:{found.amount}")
                 continue
             if found is not None:
                 self._record_success(p.id, found.id, 0, p.gateway_key)

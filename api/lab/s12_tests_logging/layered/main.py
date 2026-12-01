@@ -53,6 +53,8 @@
 - BOOKS_CURSOR_SECRET:  목록 커서에 서명하는 키(32바이트 이상). 없으면 서버를 켤 때마다 무작위로 만든다
                         (다시 켜면 예전 커서는 모두 422. 서버를 여러 대 띄우면 모두 같은 키를 줘야 한다)
 - BOOKS_HIDE_FOREIGN:   1(기본): 남의 대여 기록에 404 / 0: 403
+- BOOKS_TRUST_REQUEST_ID: 12단계. 1 이면 클라이언트가 보낸 X-Request-ID 를 그대로 쓴다(형식이 맞을 때). 0(기본)이면 늘 서버가 만든다.
+                        번호를 붙여 주는 믿는 프록시 뒤에서만 켠다(비밀 값이 이 헤더로 들어오면 로그와 결제 서비스까지 가기 때문)
 - BOOKS_DEBUG_ROUTES:   1 이면 실습용 주소(POST /_debug/reset, GET /_debug/stats)를 연다. 없으면 두 주소는 404 다.
                         이 두 주소는 로그인 없이 쓸 수 있으므로(표를 비우고 예제 회원을 다시 만든다) 실습할 때만 켠다
 - BOOKS_SEED_PASSWORD:  POST /_debug/reset 이 예제 회원 세 명(관리자 포함)에게 똑같이 줄 비밀번호. 없으면 예제 회원은 로그인할 수 없다.
@@ -102,7 +104,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import problems
 
-from . import http_cache, limits_http, ratelimit, request_context, schemas, versions
+from . import http_cache, limits_http, logging_setup, ratelimit, request_context, schemas, versions
 from .api import MAX_TOKEN_LENGTH, SESSION_COOKIE, build_router
 from .auth_service import AuthService
 from .cursor_codec import HmacCursorCodec
@@ -254,6 +256,7 @@ def server_settings_from_env() -> None:
     from .auth_service import MODES
     from .pg_repo import LOCK_MODES
     _choice("BOOKS_STORE", "pg", ("pg", "memory"))
+    _choice("BOOKS_TRUST_REQUEST_ID", "0", ("0", "1"))
     if os.environ.get("BOOKS_STORE", "pg") == "pg":
         from .pg_repo import database_url
         database_url()  # DB 주소가 비었거나 postgresql:// 가 아니면 RuntimeError(빈 문자열이면 libpq 기본값으로 접속하기 때문)
@@ -618,7 +621,11 @@ def mount_versions(app: FastAPI, mode: str) -> None:
         raise RuntimeError(f"BOOKS_VERSIONING 은 {', '.join(versions.MODES)} 중 하나여야 한다(지금 {mode!r})")
 
 
-def create_app(mode: str = "path") -> FastAPI:
+def create_app(mode: str = "path", trust_request_id: bool | None = None) -> FastAPI:
+    """trust_request_id: 클라이언트가 보낸 X-Request-ID 를 그대로 쓸지. None 이면 환경 변수 BOOKS_TRUST_REQUEST_ID(1 이면 씀, 기본 0)."""
+    if trust_request_id is None:
+        trust_request_id = os.environ.get("BOOKS_TRUST_REQUEST_ID", "0") == "1"
+    logging_setup.ensure_redaction()  # 12단계: 이 서비스의 로거 처리기에 가리는 필터가 없으면 붙인다(실행 설정을 빠뜨려도)
     app = FastAPI(title="도서 대여 서비스 (12단계: 시험 정리와 로그)", version=f"versioning={mode}", lifespan=lifespan,
                   description=f"버전 방식: {mode}. 응답의 모르는 필드는 무시하고, 값 목록(등급 등)에 모르는 값이 와도 받아 주세요. "
                               "이 두 가지를 지키면 필드 추가와 값 추가는 버전을 올리지 않고 내보냅니다.")
@@ -702,13 +709,17 @@ def create_app(mode: str = "path") -> FastAPI:
         - 예외: 안쪽에서 처리하지 못한 예외는 Starlette 의 바깥 오류 처리기로 가면 이 미들웨어를 거치지 않아 번호 헤더와 접근 로그가
           빠진다. 그래서 여기서 잡아 problems.internal_error() 로 500 을 만든다(스택은 로그에만)."""
         values = request.headers.getlist(request_context.HEADER)
-        request_id, replaced = request_context.accept(values)
+        request_id, replaced = request_context.accept(values, trust=trust_request_id)
+        request.state.request_id = request_id  # 이 미들웨어 바깥의 오류 처리기가 번호를 되살릴 수 있게 scope 에도 둔다
         started = time.perf_counter()
         with request_context.bound(request_id):
             if replaced is not None:
-                # 받은 값은 남기지 않는다(줄바꿈, 아주 긴 값이 로그에 들어오지 않게). 길이와 이유만 남긴다
-                access_log.warning("받은 X-Request-ID 를 쓰지 않고 새로 만들었다",
-                                   extra={"reason": replaced, "received_length": sum(len(v) for v in values)})
+                # 받은 값은 남기지 않는다(비밀 값, 줄바꿈, 아주 긴 값이 로그에 들어오지 않게). 이유, 길이, 해시 앞부분만 남긴다.
+                # 믿지 않아서 버린 경우는 흔한 일이라 INFO, 믿는 설정인데 형식이 틀린 경우는 WARNING
+                access_log.log(logging.INFO if replaced == "not_trusted" else logging.WARNING,
+                               "받은 X-Request-ID 를 쓰지 않고 새로 만들었다",
+                               extra={"reason": replaced, "received_length": sum(len(v) for v in values),
+                                      "received_hash": request_context.fingerprint(values)})
             try:
                 response = await call_next(request)
             except Exception as exc:

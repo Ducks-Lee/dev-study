@@ -103,8 +103,10 @@ def reject_unknown_params(request: Request, allowed: set[str]) -> None:
     3단계에서 본문의 모르는 필드를 거절한 것과 같은 규칙이다."""
     unknown = sorted(set(request.query_params) - allowed)
     if unknown:
+        # known: 이 API 의 어느 버전에서든 쓰는 이름이면 응답에 이름을 알려 준다(다른 버전의 이름을 잘못 쓴 경우).
+        # 모르는 이름은 클라이언트가 보낸 글자라 되돌리지 않는다(12단계 2회차 교차검토, problems.py)
         raise RequestValidationError([{"type": "extra_forbidden", "loc": ("query", name), "msg": "Extra inputs are not permitted",
-                                       "input": request.query_params[name]} for name in unknown])
+                                       "input": request.query_params[name], "known": name in LIST_PARAMS} for name in unknown])
     # 같은 이름을 두 번 보내면 FastAPI 는 마지막 값만 본다. 앞의 값(허용 목록 밖의 sort 등)이 검사 없이 지나가지 않게 거절한다
     repeated = sorted(name for name in set(request.query_params) if len(request.query_params.getlist(name)) > 1)
     if repeated:

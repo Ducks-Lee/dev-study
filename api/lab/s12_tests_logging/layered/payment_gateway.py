@@ -17,7 +17,7 @@
    - 그 밖의 4xx → GatewayRejected
    - 응답 시간 초과, 응답 전에 연결이 끊김, 쓰기 도중 실패, 응답 본문 압축 해제 실패, 그 밖의 전송 오류, 5xx,
      성공(200, 201)이 아닌 그 밖의 응답(3xx 등), 읽을 수 없거나 보낸 값(금액, 참조값)과 다른 성공 본문,
-     결제 번호(id)가 문자열이 아니거나 보이는 ASCII 1–255글자가 아닌 성공 본문(null, 제어 문자, 단독 서로게이트 등),
+     결제 번호(id)가 문자열이 아니거나 정한 모양(영문·숫자·_·-, 1–64글자)이 아닌 성공 본문(null, 이메일, 제어 문자 등),
      status 가 succeeded 가 아닌 성공 본문 → GatewayAmbiguous(결과를 모름)
    이 분류는 이 예제의 가짜 결제 서비스가 지키는 약속이다. 실제 결제 서비스에 붙일 때는 그 서비스의 문서대로 다시 정한다
 
@@ -29,6 +29,7 @@
 """
 
 import logging
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 import math
 import re
 import time
@@ -44,7 +45,14 @@ from .ports import Charge, GatewayAmbiguous, GatewayBusy, GatewayNotSent, Gatewa
 # 결제 서비스가 30일보다 긴 값을 주면, 30일 뒤에 같은 키로 다시 온 요청은 결제 서비스가 정한 시각보다 일찍 보낸다(이 예제의 한계)
 MAX_RETRY_AFTER = 30 * 86400.0
 log = logging.getLogger("library.gateway")
-CHARGE_ID = re.compile(r"[\x21-\x7e]{1,255}")  # 결제 번호: 보이는 ASCII 1–255글자(공백, 제어 문자, 비 ASCII 없음)
+# 결제 번호: 영문이나 숫자로 시작하고 영문, 숫자, _ - 만 쓰는 1–64글자(Stripe 의 ch_… 같은 모양).
+# 12단계 2회차 교차검토 전에는 보이는 ASCII 1–255글자를 받아서, 이메일 같은 값도 201 응답의 charge_id 와 로그에 그대로 실렸다.
+# 모양이 다르면 결제 서비스의 본문을 읽지 못한 것으로 본다(결제는 됐을 수 있어 결과 모름 → 대조 작업, 계속 읽지 못하면 사람 확인)
+CHARGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def _no_cookies() -> CookieJar:
+    return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
 
 
 def _cap(configured: float | None, remaining: float) -> float | None:
@@ -89,7 +97,9 @@ class HttpPaymentGateway:
     def __init__(self, base_url: str, connect: float | None = 1.0, read: float | None = 2.0, write: float | None = 2.0,
                  pool: float | None = 1.0, max_connections: int = 50, transport: httpx.BaseTransport | None = None):
         self.connect, self.read, self.write, self.pool = connect, read, write, pool
-        self.client = httpx.Client(base_url=base_url, transport=transport,
+        # 쿠키를 저장하지도 보내지도 않는다. 결제 서비스가 준 Set-Cookie 가 다음 호출(다른 사용자의 결제일 수 있다)에 실리지 않게
+        # 모든 도메인을 거절하는 쿠키 정책을 쓴다(12단계 2회차 교차검토). 연결 묶음은 그대로 다시 쓴다
+        self.client = httpx.Client(base_url=base_url, transport=transport, cookies=_no_cookies(),
                                    limits=httpx.Limits(max_connections=max_connections, max_keepalive_connections=10))
         self.calls = 0  # 보낸 HTTP 요청 수(실험에서 센다)
 
@@ -185,7 +195,7 @@ def _parse_charge(item: object, what: str) -> Charge:
         if isinstance(amount, bool) or not isinstance(amount, int):
             raise TypeError("amount 가 정수가 아니다")
         if not isinstance(charge_id, str) or not CHARGE_ID.fullmatch(charge_id):
-            raise ValueError("id 가 보이는 ASCII 1–255글자가 아니다")
+            raise ValueError("id 가 정한 모양(영문·숫자·_·-, 1–64글자)이 아니다")
         if not isinstance(reference, str):
             raise TypeError("reference 가 문자열이 아니다")
         if item.get("status", "succeeded") != "succeeded":

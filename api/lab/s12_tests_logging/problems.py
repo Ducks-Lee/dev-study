@@ -162,8 +162,13 @@ def install(app: FastAPI) -> None:
             except (KeyError, IndexError, ValueError):
                 message = e["msg"]
             item = {"detail": message, "code": e["type"]}
+            # 모르는 필드(extra_forbidden)의 이름은 클라이언트가 보낸 값이라 응답에 되돌리지 않는다. 그 필드를 담은 곳(부모)까지만
+            # 알려 준다(12단계 2회차 교차검토: 필드 이름 자리에 비밀 값을 넣으면 422 응답으로 되돌아왔다)
+            known = e["loc"][:-1] if e["type"] == "extra_forbidden" else e["loc"]
             if e["loc"][0] == "body":
-                item["pointer"] = _pointer(e["loc"])
+                item["pointer"] = _pointer(known)
+            elif e["type"] == "extra_forbidden" and not e.get("known"):
+                item["parameter"] = str(e["loc"][0])
             else:
                 item["parameter"] = f"{e['loc'][0]}.{e['loc'][-1]}"
             items.append(item)
@@ -178,13 +183,22 @@ def install(app: FastAPI) -> None:
             return problem(405, f"{request.method} 메서드는 이 주소에서 쓸 수 없습니다. Allow 헤더의 메서드를 쓰세요",
                            headers=headers)
         if exc.status_code == 404:
-            return problem(404, f"{request.url.path} 주소가 없습니다", headers=headers or None)
+            # 요청한 경로는 다시 싣지 않는다(경로에 넣은 값이 응답으로 되돌아가지 않게, 12단계 2회차 교차검토)
+            return problem(404, "요청한 주소가 없습니다", headers=headers or None)
         return problem(exc.status_code, str(exc.detail), headers=headers or None)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception):
         # 12단계부터는 main.py 의 요청 번호 미들웨어가 먼저 잡아 internal_error() 를 부른다. 미들웨어 밖에서 난 예외만 여기로 온다
-        return internal_error(request, exc)
+        # (응답을 만든 뒤 도는 BackgroundTask 의 예외, 접근 로그를 쓰다 난 예외 등). 이때는 문맥의 번호가 이미 지워졌으므로,
+        # 미들웨어가 scope 에 둔 번호를 되살려 로그와 응답 본문, 응답 헤더에 싣는다
+        request_id = request_context.current() or getattr(request.state, "request_id", None)
+        if request_id is None:
+            return internal_error(request, exc)
+        with request_context.bound(request_id):
+            response = internal_error(request, exc)
+        response.headers[request_context.HEADER] = request_id
+        return response
 
 
 def route_template(request: Request) -> str | None:

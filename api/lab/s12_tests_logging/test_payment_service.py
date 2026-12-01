@@ -372,7 +372,7 @@ class Reconcile(Base):
         report = self.svc.reconcile(30)
         self.assertEqual((report.mismatched, report.succeeded, report.review), (1, 0, 1))
         stored = self.repo.get_payment(p.id)
-        self.assertEqual((stored.status, stored.failure_reason), (REVIEW, "amount_mismatch:ch_x:999"))
+        self.assertEqual((stored.status, stored.failure_reason), (REVIEW, "amount_mismatch:999"))
         again = self.pay()
         self.assertEqual((again.replayed, again.payment.status, self.gateway.calls), (True, REVIEW, 1))
         with self.assertRaises(PaymentAlreadyExists):  # 돈이 나갔을 수 있어 열린 결제로 센다

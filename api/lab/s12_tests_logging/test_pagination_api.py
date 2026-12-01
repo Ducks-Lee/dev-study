@@ -327,7 +327,8 @@ class PaginationTests:
 
     def test_unknown_param_422(self):
         body = self.assertProblem(self.c.get("/v2/books", params={"sortt": "title"}), 422, "validation-error")
-        self.assertEqual(body["errors"][0]["parameter"], "query.sortt")
+        # 12단계부터 이 API 가 모르는 이름은 되돌리지 않는다(클라이언트가 보낸 글자라서). 어느 자리(query)인지만 알려 준다
+        self.assertEqual((body["errors"][0]["parameter"], body["errors"][0]["code"]), ("query", "extra_forbidden"))
 
     def test_author_rules(self):
         for bad in ("가\x00", "", "가" * 101):

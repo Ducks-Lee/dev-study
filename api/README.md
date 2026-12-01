@@ -329,7 +329,7 @@ python -m pip install --user -r requirements.txt
 | 12 | 서버용 DB(`library_s12`)를 만들고 표 구조를 최신으로 올리기 | `python setup_db.py` |
 | 12 | 가짜 결제 서비스 띄우기 (터미널을 하나 더 열어 단계 폴더에서) | `python fake_payment_server.py --port 8177` |
 | 12 | 서버 실행 (10단계 행과 같은 환경 변수를 읽는다. `--log-config`가 로그를 JSON 한 줄로 표준 오류에 쓰게 한다. 빼면 이 서비스의 로그가 남지 않는다(처리하지 못한 예외만 파이썬 기본 동작으로 문장 한 줄이 표준 오류에 나온다). `--no-access-log`는 uvicorn의 접근 로그를 끄고 앱의 접근 로그(요청 번호, 주소 틀)만 남긴다) | `python -m uvicorn layered.main:app --port 8077 --http h11 --no-proxy-headers --no-access-log --log-config log_config.json` |
-| 12 | 요청 번호를 정해 보내기 (응답 헤더 `X-Request-ID`에 같은 값이 오고, 서버 로그의 그 요청 줄마다 `request_id`로 남는다. 규칙(첫 글자는 영문이나 숫자, 나머지는 영문, 숫자, `. _ : -`, 1–64자)에 맞지 않으면 서버가 새 번호를 만든다) | `curl.exe -i http://127.0.0.1:8077/v2/books/999 -H "X-Request-ID: my-test-1"` |
+| 12 | 요청 번호 보기 (기본은 서버가 번호를 새로 만들어 응답 헤더 `X-Request-ID`로 돌려준다. 서버 로그의 그 요청 줄마다 같은 값이 `request_id`로 남는다. 보낸 값을 그대로 쓰게 하려면 서버를 `BOOKS_TRUST_REQUEST_ID=1`로 띄운다(번호를 붙여 주는 믿는 프록시 뒤에서만). 그때도 규칙(첫 글자는 영문이나 숫자, 나머지는 영문, 숫자, `. _ : -`, 1–64자)에 맞지 않으면 새로 만든다) | `curl.exe -i http://127.0.0.1:8077/v2/books/999 -H "X-Request-ID: my-test-1"` |
 | 12 | 빠른 시험 묶음 (단위와 응용 계층, 몇 초) | `python -W ignore run_tests.py unit` |
 | 12 | 커밋 전 묶음 (unit + 메모리 저장소 API 시험, DB 없이) | `python -W ignore run_tests.py fast` |
 | 12 | 느린 묶음 (PostgreSQL, 동시성, 계약. 시험 전용 DB를 비움) | `python -W ignore run_tests.py slow` |

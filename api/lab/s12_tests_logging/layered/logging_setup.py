@@ -42,6 +42,8 @@ _PATTERNS = [
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"), r"\1 " + MASK),
     # JWT 모양: 점으로 나뉜 세 덩어리, 앞 두 덩어리는 base64url 로 쓴 JSON 이라 eyJ 로 시작한다
     (re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"), MASK),
+    # 이메일 주소 모양(예외 문장 등에 이름표 없이 들어온 개인 정보)
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+"), MASK),
     # 이름=값, 이름: 값 모양
     (re.compile(r"(?i)\b(password|passwd|secret|token|idempotency[-_]key|authorization|cookie|session)(\"?\s*[=:]\s*\"?)([^\s\"',;&]+)"),
      r"\1\2" + MASK),
@@ -159,3 +161,21 @@ def configure(level: str = "INFO", stream=None, filename: str | None = None, fmt
         logger.setLevel(level)
         logger.propagate = False
     return handler
+
+
+def ensure_redaction() -> list[logging.Handler]:
+    """이 서비스의 로거(APP_LOGGERS)에 달린 처리기 가운데 가리는 필터가 없는 것에 요청 번호 필터와 가리는 필터를 붙인다.
+    앱을 만들 때(create_app) 부른다. 실행 설정(--log-config)을 빠뜨리거나 다른 설정 파일을 써도 이 서비스의 로거에 직접 달린
+    처리기로는 가리기 전 값이 나가지 않게 하려는 작은 방어다. 붙인 처리기 목록을 돌려준다.
+    한계: 위(root) 로거로 넘어가는(propagate) 기록이 거기 달린 남의 처리기로 가는 길은 막지 않는다(문서 12)."""
+    fixed = []
+    for name in APP_LOGGERS:
+        for handler in logging.getLogger(name).handlers:
+            if isinstance(handler, logging.NullHandler):
+                continue
+            if not any(isinstance(f, RedactFilter) for f in handler.filters):
+                if not any(isinstance(f, ContextFilter) for f in handler.filters):
+                    handler.addFilter(ContextFilter())
+                handler.addFilter(RedactFilter())
+                fixed.append(handler)
+    return fixed

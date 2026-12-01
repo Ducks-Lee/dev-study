@@ -13,6 +13,7 @@ import uuid
 from unittest import mock
 
 import httpx
+from fastapi import Response
 
 from auth_fixtures import MEMBER1, SEED_PASSWORD, bearer, login, make_client, make_services
 from layered import logging_setup, main, ratelimit, request_context
@@ -32,14 +33,20 @@ class Accept(unittest.TestCase):
 
     def test_valid_value_is_kept(self):
         for value in ("abc-123", "0f8fad5b-d9cb-469f-a165-70867728950e", "svc.a:1_2", "a" * 64):
-            self.assertEqual(request_context.accept([value]), (value, None), value)
+            self.assertEqual(request_context.accept([value], trust=True), (value, None), value)
+
+    def test_not_trusted_by_default(self):
+        """기본은 받은 값을 쓰지 않는다. 형식이 맞아도 비밀 값(세션 토큰, 멱등 키)일 수 있기 때문이다."""
+        rid, why = request_context.accept(["abc-123"])
+        self.assertEqual(why, "not_trusted")
+        uuid.UUID(rid)
 
     def test_bad_values_are_replaced(self):
         cases = [(["a" * 65], "too_long"), (["bad id"], "bad_format"), (["x\ny"], "bad_format"), (["-start"], "bad_format"),
                  ([""], "bad_format"), (["한글"], "bad_format"), (["a", "b"], "multiple")]
         for values, reason in cases:
             with self.subTest(values=values):
-                rid, why = request_context.accept(values)
+                rid, why = request_context.accept(values, trust=True)
                 self.assertEqual(why, reason)
                 uuid.UUID(rid)
 
@@ -76,7 +83,7 @@ class LogCapture:
 class Base(unittest.TestCase):
     def setUp(self):
         self.repo = MemoryRepository()
-        self.app = main.create_app("path")
+        self.app = main.create_app("path", trust_request_id=True)  # 받은 번호를 그대로 쓰는 설정(믿는 프록시 뒤)으로 시험한다
 
     def tearDown(self):
         main.set_services(None)
@@ -153,6 +160,39 @@ class Middleware(Base):
         self.assertNotIn(token, out)
 
 
+class DefaultDoesNotTrust(Base):
+    """기본 설정(BOOKS_TRUST_REQUEST_ID 없음)에서는 클라이언트가 보낸 번호를 쓰지 않는다(12단계 2회차 교차검토)."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = main.create_app("path", trust_request_id=False)
+
+    def test_client_value_is_not_used_anywhere(self):
+        secret_like = "sess-0123456789abcdef0123456789abcdef"   # 형식은 맞지만 세션 토큰일 수 있는 값
+        sent = []
+
+        def handler(request):
+            sent.append(request)
+            data = json.loads(request.content)
+            return httpx.Response(201, json={"id": "ch_1", "amount": data["amount"], "reference": data["reference"]})
+
+        gateway = HttpPaymentGateway("http://payments.test", transport=httpx.MockTransport(handler))
+        self.addCleanup(gateway.close)
+        c = self.client(PaymentService(self.repo, gateway, RetryPolicy("immediate", 3), sleep=lambda s: None))
+        token = login(c, MEMBER1)["access_token"]
+        rental = c.post("/v2/rentals", json={"book_id": 1}, headers=bearer(token)).json()["id"]
+        with LogCapture() as logs:
+            res = c.post("/v2/payments", json={"rental_id": rental, "amount": 500},
+                         headers={**bearer(token), "Idempotency-Key": "k-1", "X-Request-ID": secret_like})
+        self.assertEqual(res.status_code, 201, res.text)
+        server_id = res.headers["x-request-id"]
+        uuid.UUID(server_id)
+        self.assertEqual(sent[0].headers["x-request-id"], server_id)   # 결제 서비스에는 서버가 쓰는 번호만
+        self.assertNotIn(secret_like, logs.stream.getvalue())
+        [note] = [r for r in logs.records("library.access") if r.get("reason") == "not_trusted"]
+        self.assertEqual((note["level"], note["received_hash"]), ("INFO", request_context.fingerprint([secret_like])))
+
+
 class UnexpectedError(Base):
     def test_500_body_has_id_but_no_stack_and_log_has_stack(self):
         c = self.client()
@@ -171,6 +211,49 @@ class UnexpectedError(Base):
         self.assertEqual(err["instance"], res.json()["instance"])
         [access] = logs.records("library.access")
         self.assertEqual((access["status"], access["level"]), (500, "ERROR"))
+
+    def test_email_in_exception_text_is_masked_but_unlabeled_secret_is_not(self):
+        """예외 문장 속 이메일 모양은 가린다. 이름표도 모양도 없는 비밀 값은 가릴 수 없다(문서 12 "가리는 규칙의 한계")."""
+        c = self.client()
+        boom = RuntimeError("회원 someone@example.com 처리 중 실패, 내부 값 qz7-unlabeled-secret")
+        with LogCapture() as logs, mock.patch.object(main.get_services().library, "get_book", side_effect=boom):
+            c.get("/v2/books/1")
+        out = logs.stream.getvalue()
+        self.assertNotIn("someone@example.com", out)
+        self.assertIn("qz7-unlabeled-secret", out)
+
+    def _app_with_failing_background_task(self):
+        from starlette.background import BackgroundTask
+        from fastapi.testclient import TestClient
+
+        def fail():
+            raise RuntimeError("뒤에서 도는 작업 실패")
+
+        @self.app.get("/_test/background")
+        def background_route():
+            return Response("ok", background=BackgroundTask(fail))
+
+        main.set_services(make_services(self.repo))
+        return TestClient(self.app, base_url="https://testserver", raise_server_exceptions=False)
+
+    def test_error_after_the_middleware_keeps_the_id(self):
+        """미들웨어가 응답을 넘긴 뒤 난 예외(BackgroundTask)는 바깥 오류 처리기로 간다. 그 오류 로그도 같은 요청 번호를 가진다."""
+        c = self._app_with_failing_background_task()
+        with LogCapture() as logs:
+            c.get("/_test/background", headers={"X-Request-ID": "t-bg"})
+        errors = [r for r in logs.records("s04_problems") if r["level"] == "ERROR"]
+        self.assertEqual([r["request_id"] for r in errors], ["t-bg"])
+
+    def test_access_log_failure_still_returns_the_id(self):
+        """접근 로그를 쓰다 예외가 나도(응답을 보내기 전) 바깥 오류 처리기가 같은 번호를 응답 헤더와 본문에 싣는다."""
+        from fastapi.testclient import TestClient
+        main.set_services(make_services(self.repo))
+        c = TestClient(self.app, base_url="https://testserver", raise_server_exceptions=False)
+        access = logging.getLogger("library.access")
+        with mock.patch.object(access, "log", side_effect=RuntimeError("접근 로그 실패")):
+            res = c.get("/v2/books/1", headers={"X-Request-ID": "t-accesslog"})
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual((res.headers.get("x-request-id"), res.json().get("request_id")), ("t-accesslog", "t-accesslog"))
 
 
 class OverlappingRequests(Base):
@@ -274,6 +357,19 @@ class ReachesPaymentGateway(Base):
             self.pay(c, "key-3", "trace-pay-3")
         self.assertEqual([r["next"] for r in logs.records("library.payments") if r["message"] == "결제 서비스 시도 실패"],
                          ["retry", "deadline"])
+
+    def test_next_is_wait_too_long_when_one_wait_exceeds_the_cap(self):
+        """마감은 남았어도 한 번 기다릴 시간이 요청 안에서 기다리는 상한(60초)을 넘으면 next=wait_too_long 으로 남는다."""
+        gateway = HttpPaymentGateway("http://payments.test",
+                                     transport=httpx.MockTransport(lambda request: httpx.Response(503, json={})))
+        self.addCleanup(gateway.close)
+        payments = PaymentService(self.repo, gateway, RetryPolicy("exponential", 3, base=100.0, cap=100.0), deadline=1000.0,
+                                  clock=lambda: 0.0, sleep=lambda s: None)
+        c = self.client(payments)
+        with LogCapture() as logs:
+            self.pay(c, "key-4", "trace-pay-4")
+        self.assertEqual([r["next"] for r in logs.records("library.payments") if r["message"] == "결제 서비스 시도 실패"],
+                         ["wait_too_long"])
 
     def test_reconcile_job_uses_its_own_id(self):
         """요청이 없는 대조 작업은 작업 한 번에 번호 하나를 문맥에 넣고, 결제 서비스 조회에도 그 번호를 싣는다."""

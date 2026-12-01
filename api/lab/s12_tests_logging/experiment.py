@@ -150,9 +150,15 @@ class ExperimentDatabases:
             self.admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
             self.created.remove(name)
 
-    def drop_all(self) -> None:
+    def drop_all(self) -> list[str]:
+        """만든 DB를 모두 지우려 한다. 하나가 실패해도 나머지를 끝까지 시도하고, 지우지 못한 DB와 이유를 돌려준다(12단계 2회차 교차검토)."""
+        failures = []
         for name in list(reversed(self.created)):
-            self.drop(name)
+            try:
+                self.drop(name)
+            except psycopg.Error as e:
+                failures.append(f"{name}: {type(e).__name__}")
+        return failures
 
 
 def _dirty(conn) -> None:
@@ -245,7 +251,9 @@ def experiment_db_isolation() -> None:
             finally:
                 holder.close()
         finally:
-            dbs.drop_all()
+            left = dbs.drop_all()
+            if left:
+                say(f"- 경고: 이 실행이 만든 임시 DB 를 지우지 못했다: {', '.join(left)}. 직접 지운다")
     say("| 방법 | 1회차 | 2회차 | 3회차 | 되돌린 뒤 (책, 대여) |")
     say("|---|---|---|---|---|")
     labels = {"A": "A. TRUNCATE + 예제 데이터 다시 넣기(repo.reset)", "B": "B. 트랜잭션 되돌리기(ROLLBACK 만 잼)",
@@ -417,7 +425,9 @@ def experiment_trace() -> None:
                 say("### 1) 사용자가 받은 응답")
                 say("")
                 say(f"- 상태 코드 {res.status_code}, 결제 상태 {body.get('status')}, 응답 헤더 X-Request-ID = 요청 번호(아래 R)")
-                say(f"- 사용자가 고객센터에 알려 줄 값은 R 하나다. 응답 본문에는 예외 내용이나 스택이 없다")
+                say("- 사용자가 고객센터에 알려 줄 값은 R 하나다")
+                say(f"- 응답 본문의 failure_reason: {body.get('failure_reason')!r}. 이 코드가 분류한 실패 사유이고, "
+                    f"스택이나 결제 서비스가 준 문자열은 없다(본문에 'Traceback' {'있음' if 'Traceback' in res.text else '없음'})")
                 say("")
                 httpx.post(fake_url + "/_control/config", json={"mode": "normal"}).raise_for_status()
                 time.sleep(3.5)  # 대조 작업이 볼 최소 나이(3초)를 넘긴다

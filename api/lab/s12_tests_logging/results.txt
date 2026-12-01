@@ -1,4 +1,4 @@
-# 12단계 실험 결과 (2026-12-02 04:29)
+# 12단계 실험 결과 (2026-12-02 05:09)
 파이썬 3.14.6, Windows 11, PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1), FastAPI 0.162.2, uvicorn 0.54.0, coverage 7.18.0
 한 대의 PC. 모든 프로세스가 루프백(127.0.0.1)으로 통신한다. 자식 프로세스에는 셸의 BOOKS_* 설정을 물려주지 않는다
 
@@ -7,22 +7,22 @@
 
 | 종류 | unit | api | slow | 합계 |
 |---|---|---|---|---|
-| 단위(도메인·작은 부품) | 133 | 0 | 3 | 136 |
-| 응용 + 가짜 구현 | 92 | 0 | 1 | 93 |
-| API(메모리 저장소) | 0 | 166 | 0 | 166 |
+| 단위(도메인·작은 부품) | 134 | 0 | 6 | 140 |
+| 응용 + 가짜 구현 | 94 | 0 | 1 | 95 |
+| API(메모리 저장소) | 0 | 172 | 0 | 172 |
 | PostgreSQL 통합 | 0 | 0 | 163 | 163 |
 | 동시성 | 2 | 0 | 11 | 13 |
 | 계약(OpenAPI) | 0 | 0 | 31 | 31 |
-| 합계 | 227 | 166 | 209 | 602 |
+| 합계 | 230 | 172 | 212 | 614 |
 
 unit, fast 는 3회차, slow, all 은 오래 걸려 1회차만 쟀다
 
 | 묶음 | 시험 수 | 걸린 시간(회차별) | 결과 | 건너뜀 |
 |---|---|---|---|---|
-| unit | 227 | 5.5초, 5.3초, 5.5초 | OK | 0 |
-| fast | 393 | 55.1초, 54.2초, 54.7초 | OK | 0 |
-| slow | 209 | 71.5초 | OK | 0 |
-| all | 602 | 126.6초 | OK | 0 |
+| unit | 230 | 6.1초, 5.7초, 5.5초 | OK | 0 |
+| fast | 402 | 56.1초, 56.2초, 56.4초 | OK | 0 |
+| slow | 212 | 71.9초 | OK | 0 |
+| all | 614 | 131.8초 | OK | 0 |
 
 ## 실험 2. 시험용 DB 를 깨끗하게 되돌리는 방법
 시험 하나가 하는 일(대여 2건, 책 1권 추가) 뒤에 처음 상태(책 4권, 대여 0건)로 되돌리는 데 걸린 시간의 중앙값(ms). A, B 는 회차마다 30번, C 는 느려서 10번. 되돌린 뒤는 두 표의 행 수만 본다(번호 시퀀스는 ROLLBACK 해도 되돌아가지 않는다)
@@ -30,9 +30,9 @@ C 의 임시 DB 이름은 실행마다 다르고(library_s12_exp_<임의값>_tpl
 
 | 방법 | 1회차 | 2회차 | 3회차 | 되돌린 뒤 (책, 대여) |
 |---|---|---|---|---|
-| A. TRUNCATE + 예제 데이터 다시 넣기(repo.reset) | 12.71 | 12.63 | 15.34 | (4, 0) |
-| B. 트랜잭션 되돌리기(ROLLBACK 만 잼) | 0.74 | 0.57 | 0.55 | (4, 0) |
-| C. 템플릿에서 DB 복제(DROP + CREATE … TEMPLATE) | 44.19 | 37.73 | 40.80 | (4, 0) |
+| A. TRUNCATE + 예제 데이터 다시 넣기(repo.reset) | 13.31 | 13.15 | 13.79 | (4, 0) |
+| B. 트랜잭션 되돌리기(ROLLBACK 만 잼) | 0.62 | 0.51 | 0.42 | (4, 0) |
+| C. 템플릿에서 DB 복제(DROP + CREATE … TEMPLATE) | 44.82 | 49.52 | 41.95 | (4, 0) |
 
 - B 의 한계 확인: 시험 연결의 트랜잭션 안에서 넣은 책을, 앱 저장소(연결 묶음의 다른 연결)로 읽으면 보이지 않았다(None)
 - C 의 조건 확인: 템플릿 DB 에 연결 하나를 열어 둔 채 복제하면 실패: ObjectInUse
@@ -42,15 +42,15 @@ coverage 7.18.0, --branch, --source=.(폴더 전체를 재고 대상 파일만 �
 
 | 실행 | 시험 수 | 결과 | 줄 | 갈래 | 전체(줄+갈래) |
 |---|---|---|---|---|---|
-| 빈 곳 채우기 전(이번에 더한 빈 곳 시험을 뺌) | 589 | OK | 3014/3131 | 829/900 | 95.3% |
-| 빈 곳 채운 뒤(all) | 602 | OK | 3053/3131 | 836/900 | 96.5% |
-| unit 묶음만 | 227 | OK | 2063/3131 | 480/900 | 63.1% |
+| 빈 곳 채우기 전(이번에 더한 빈 곳 시험을 뺌) | 601 | OK | 3050/3167 | 846/920 | 95.3% |
+| 빈 곳 채운 뒤(all) | 614 | OK | 3089/3167 | 853/920 | 96.5% |
+| unit 묶음만 | 230 | OK | 2086/3167 | 491/920 | 63.1% |
 
 파일별(빈 곳 채우기 전 → 뒤). 바뀐 파일과 85% 아래 파일만:
 
 | 파일 | 계층 | 전 | 뒤 | 뒤에도 실행 안 된 줄 수 |
 |---|---|---|---|---|
-| layered/payment_gateway.py | 인프라 | 90.5% | 94.4% | 7 |
+| layered/payment_gateway.py | 인프라 | 90.7% | 94.5% | 7 |
 | layered/pg_repo.py | 인프라 | 87.1% | 93.1% | 14 |
 | reconcile.py | 표현·조립 | 0.0% | 81.0% | 3 |
 
@@ -59,9 +59,9 @@ unit 묶음만 돌렸을 때 계층별(줄 기준):
 | 계층 | 실행된 줄 |
 |---|---|
 | 도메인 | 435/447 (97.3%) |
-| 응용 | 355/463 (76.7%) |
-| 인프라 | 612/907 (67.5%) |
-| 표현·조립 | 661/1314 (50.3%) |
+| 응용 | 357/465 (76.8%) |
+| 인프라 | 627/922 (68.0%) |
+| 표현·조립 | 667/1333 (50.0%) |
 
 ## 실험 4. 추적 번호 하나로 원인 찾기
 장애: 가짜 결제 서비스가 결제 요청마다 1.5초 늦게 답한다(slow). 우리 서버의 결제 서비스 읽기 시간 제한은 1초, 전체 마감 2.5초.
@@ -70,7 +70,8 @@ unit 묶음만 돌렸을 때 계층별(줄 기준):
 ### 1) 사용자가 받은 응답
 
 - 상태 코드 202, 결제 상태 unknown, 응답 헤더 X-Request-ID = 요청 번호(아래 R)
-- 사용자가 고객센터에 알려 줄 값은 R 하나다. 응답 본문에는 예외 내용이나 스택이 없다
+- 사용자가 고객센터에 알려 줄 값은 R 하나다
+- 응답 본문의 failure_reason: 'ambiguous:ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다'. 이 코드가 분류한 실패 사유이고, 스택이나 결제 서비스가 준 문자열은 없다(본문에 'Traceback' 없음)
 
 ### 2) 서버 로그에서 R 로 찾은 줄
 
@@ -78,16 +79,16 @@ unit 묶음만 돌렸을 때 계층별(줄 기준):
 
 | 시각 | 수준 | 로거 | 문장 | 값 |
 |---|---|---|---|---|
-| 19:40:43.875 | INFO | library.payments | 결제 요청을 받았다 | payment_id=1 |
-| 19:40:44.897 | WARNING | library.gateway | 결제 서비스 호출 실패 | error=ReadTimeout, method=POST, path=/v1/charges, duration_ms=1019.3 |
-| 19:40:44.897 | WARNING | library.payments | 결제 서비스 시도 실패 | payment_id=1, attempt=1, error_kind=GatewayAmbiguous, error=ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다, wait_s=0.028, next=retry |
-| 19:40:45.936 | WARNING | library.gateway | 결제 서비스 호출 실패 | error=ReadTimeout, method=POST, path=/v1/charges, duration_ms=1009.51 |
-| 19:40:45.937 | WARNING | library.payments | 결제 서비스 시도 실패 | payment_id=1, attempt=2, error_kind=GatewayAmbiguous, error=ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다, wait_s=0.046, next=retry |
-| 19:40:46.385 | WARNING | library.gateway | 결제 서비스 호출 실패 | error=ReadTimeout, method=POST, path=/v1/charges, duration_ms=402.37 |
-| 19:40:46.385 | WARNING | library.payments | 결제 서비스 시도 실패 | payment_id=1, attempt=3, error_kind=GatewayAmbiguous, error=ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다, wait_s=0.0, next=give_up |
-| 19:40:46.402 | WARNING | library.payments | 결제 시도를 끝냈다 | payment_id=1, status=unknown, attempts=3, reason=ambiguous:ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다 |
-| 19:40:46.403 | INFO | library.versions | API 버전 사용 | status=202, route=/v2/payments, method=POST |
-| 19:40:46.403 | INFO | library.access | 요청 처리 | status=202, route=/v2/payments, method=POST, duration_ms=2546.16 |
+| 20:20:51.349 | INFO | library.payments | 결제 요청을 받았다 | payment_id=1 |
+| 20:20:52.359 | WARNING | library.gateway | 결제 서비스 호출 실패 | error=ReadTimeout, method=POST, path=/v1/charges, duration_ms=1008.89 |
+| 20:20:52.360 | WARNING | library.payments | 결제 서비스 시도 실패 | payment_id=1, attempt=1, error_kind=GatewayAmbiguous, error=ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다, wait_s=0.139, next=retry |
+| 20:20:53.523 | WARNING | library.gateway | 결제 서비스 호출 실패 | error=ReadTimeout, method=POST, path=/v1/charges, duration_ms=1016.34 |
+| 20:20:53.523 | WARNING | library.payments | 결제 서비스 시도 실패 | payment_id=1, attempt=2, error_kind=GatewayAmbiguous, error=ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다, wait_s=0.124, next=retry |
+| 20:20:53.868 | WARNING | library.gateway | 결제 서비스 호출 실패 | error=ReadTimeout, method=POST, path=/v1/charges, duration_ms=220.6 |
+| 20:20:53.882 | WARNING | library.payments | 결제 서비스 시도 실패 | payment_id=1, attempt=3, error_kind=GatewayAmbiguous, error=ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다, wait_s=0.0, next=give_up |
+| 20:20:53.895 | WARNING | library.payments | 결제 시도를 끝냈다 | payment_id=1, status=unknown, attempts=3, reason=ambiguous:ReadTimeout: 보낸 뒤 응답을 기다리다 시간이 다 됐다 |
+| 20:20:53.896 | INFO | library.versions | API 버전 사용 | status=202, route=/v2/payments, method=POST |
+| 20:20:53.897 | INFO | library.access | 요청 처리 | status=202, route=/v2/payments, method=POST, duration_ms=2564.87 |
 
 ### 3) 결제 번호(payment_id=1)로 대조 작업 로그를 이어 찾는다
 
@@ -95,9 +96,9 @@ unit 묶음만 돌렸을 때 계층별(줄 기준):
 
 | 시각 | 수준 | 로거 | 문장 | 값 |
 |---|---|---|---|---|
-| 19:40:51.371 | INFO | library.payments | 대조 작업 시작 | candidates=1 |
-| 19:40:51.405 | INFO | library.payments | 대조: 결제 서비스에 결제가 있어 성공으로 바꿨다 | payment_id=1, charge_id=ch_1, was=unknown |
-| 19:40:51.405 | INFO | library.payments | 대조 작업 끝 | checked=1, succeeded=1 |
+| 20:20:58.935 | INFO | library.payments | 대조 작업 시작 | candidates=1 |
+| 20:20:58.963 | INFO | library.payments | 대조: 결제 서비스에 결제가 있어 성공으로 바꿨다 | payment_id=1, charge_id=ch_1, was=unknown |
+| 20:20:58.963 | INFO | library.payments | 대조 작업 끝 | checked=1, succeeded=1 |
 
 ### 4) 가짜 결제 서비스(남의 서비스)가 받은 X-Request-ID
 
@@ -118,18 +119,18 @@ unit 묶음만 돌렸을 때 계층별(줄 기준):
 
 | 경우 | 1회차 | 2회차 | 3회차 |
 |---|---|---|---|
-| JSON + 가리기 + 요청 번호(서버 설정) | 149.65 | 151.72 | 155.68 |
-| JSON, 가리기 없음 | 124.57 | 125.92 | 122.58 |
-| 일반 문장 + 가리기 | 142.15 | 142.24 | 144.11 |
-| DEBUG 로그(수준 INFO 라 걸러짐) | 0.87 | 0.94 | 0.93 |
-| (눈금) 기준 반복문 한 번, 나노초, 가장 빠름–가장 느림 | 87–262 | 116–287 | 92–188 |
+| JSON + 가리기 + 요청 번호(서버 설정) | 159.20 | 160.62 | 155.10 |
+| JSON, 가리기 없음 | 124.65 | 127.21 | 124.84 |
+| 일반 문장 + 가리기 | 139.97 | 140.46 | 144.00 |
+| DEBUG 로그(수준 INFO 라 걸러짐) | 0.91 | 0.91 | 0.95 |
+| (눈금) 기준 반복문 한 번, 나노초, 가장 빠름–가장 느림 | 75–176 | 93–281 | 139–247 |
 
 ### API 요청 하나에 더해지는 시간(같은 프로세스 TestClient, 메모리 저장소, GET /v2/books/1)
 100번 묶음 20개씩 두 경우를 번갈아(먼저 재는 쪽도 묶음마다 바꿔) 재고 묶음별 값의 중앙값. 요청 하나에 로그 두 줄(접근 로그, 버전 로그)이 남는다
 
 | 경우 | 1회차 | 2회차 | 3회차 |
 |---|---|---|---|
-| 로그 끔(library 수준 CRITICAL) | 9.891 ms | 10.361 ms | 10.035 ms |
-| 접근 로그 + 버전 로그를 JSON 으로 파일에 | 11.220 ms | 10.919 ms | 12.113 ms |
+| 로그 끔(library 수준 CRITICAL) | 9.969 ms | 10.280 ms | 10.390 ms |
+| 접근 로그 + 버전 로그를 JSON 으로 파일에 | 10.547 ms | 10.990 ms | 10.988 ms |
 
-걸린 시간: 842초
+걸린 시간: 859초

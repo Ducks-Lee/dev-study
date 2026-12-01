@@ -156,7 +156,8 @@ class ApiTests:
         """4–5단계처럼 본문에 member_id 를 보내 남의 이름으로 빌리려 하면 422(모르는 필드)."""
         body = self.assertProblem(self.c.post("/rentals", json={"book_id": 1, "member_id": 2}, headers=self.alice),
                                   422, "validation-error")
-        self.assertEqual(body["errors"][0]["pointer"], "#/member_id")
+        # 12단계부터 모르는 필드의 이름은 되돌리지 않고, 그 필드를 담은 곳(본문 맨 위 "#")만 알려 준다
+        self.assertEqual((body["errors"][0]["pointer"], body["errors"][0]["code"]), ("#", "extra_forbidden"))
 
     def test_rental_limit_still_applies(self):
         for book_id in (1, 1, 4):

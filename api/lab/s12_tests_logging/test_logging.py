@@ -182,6 +182,24 @@ class Configure(unittest.TestCase):
         self.assertEqual(len(stream.getvalue().splitlines()), 1)
         self.assertEqual(root_stream.getvalue(), "")
 
+    def test_app_adds_redaction_to_bare_handlers(self):
+        """실행 설정 없이 누군가 library 로거에 맨 처리기를 달아도, 앱을 만들 때 가리는 필터가 붙는다(12단계 2회차 교차검토)."""
+        from layered import main
+        logger = logging.getLogger("library")
+        stream = io.StringIO()
+        bare = logging.StreamHandler(stream)
+        saved = (logger.handlers[:], logger.level, logger.propagate)
+        logger.handlers[:] = [bare]
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        try:
+            main.create_app("path")
+            logging.getLogger("library.payments").info("값", extra={"password": "hunter2-example"})
+        finally:
+            logger.handlers[:], logger.level, logger.propagate = saved[0], saved[1], saved[2]
+        self.assertTrue(any(isinstance(f, logging_setup.RedactFilter) for f in bare.filters))
+        self.assertNotIn("hunter2", stream.getvalue())
+
     def test_log_config_file_loads(self):
         """서버가 쓰는 dictConfig 파일이 이 모듈의 부품을 그대로 불러오는지(이름이 틀리면 서버가 뜨지 않는다)."""
         import logging.config

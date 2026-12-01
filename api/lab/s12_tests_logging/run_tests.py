@@ -79,7 +79,14 @@ def uses_pg(test) -> bool:
     return bool(getattr(type(test), "uses_pg", False) or getattr(getattr(test, test._testMethodName, None), "uses_pg", False))
 
 
+def load_failed(test) -> bool:
+    """시험 파일을 불러오지 못했을 때 unittest 가 넣어 주는 실패 시험(_FailedTest)인가."""
+    return type(test).__name__ == "_FailedTest" or type(test).__module__ == "unittest.loader"
+
+
 def kind_of(test) -> str:
+    if load_failed(test):
+        return "불러오기 실패"
     module, cls, method = _names(test)
     if method in KIND_OVERRIDES:
         return KIND_OVERRIDES[method]
@@ -117,8 +124,9 @@ def load_all(only_kinds: tuple[str, ...] | None = None) -> list:
 
 
 def select(tests: list, which: str) -> unittest.TestSuite:
+    """묶음에 들어갈 시험. 불러오기에 실패한 파일(_FailedTest)은 어느 묶음에서든 실패로 드러나게 늘 넣는다."""
     wanted = {"unit": {"unit"}, "fast": {"unit", "api"}, "slow": {"slow"}, "all": {"unit", "api", "slow"}}[which]
-    tests = [t for t in tests if tier(t) in wanted]
+    tests = [t for t in tests if load_failed(t) or tier(t) in wanted]
     return unittest.TestSuite(tests)
 
 

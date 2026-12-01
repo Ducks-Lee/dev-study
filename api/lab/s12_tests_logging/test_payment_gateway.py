@@ -287,6 +287,36 @@ class ExternalValuesNotEchoed(unittest.TestCase):
         self.assertNotIn(chr(10), message)
         self.assertIn(f"받은 길이 {len(evil)}", message)
 
+    def test_charge_id_outside_the_agreed_shape_is_not_accepted(self):
+        """결제 번호가 정한 모양(영문·숫자·_·-, 1–64글자)이 아니면 성공으로 받지 않는다(결과 모름). 응답과 로그에 실리지 않게 한다."""
+        for bad in ("someone@example.com", "ch 1", "-ch", "c" * 65):
+            def handler(request, bad=bad):
+                return httpx.Response(201, json={"id": bad, "amount": 500, "reference": "payment-1"})
+
+            gateway = HttpPaymentGateway("http://pay.test", transport=httpx.MockTransport(handler))
+            self.addCleanup(gateway.close)
+            with self.subTest(bad=bad), self.assertRaises(GatewayAmbiguous) as caught:
+                gateway.charge(500, "payment-1", None, 5)
+            self.assertNotIn(bad, str(caught.exception))
+
+    def test_cookies_from_the_payment_service_are_not_sent_back(self):
+        """결제 서비스가 Set-Cookie 를 줘도 저장하지 않아, 다음 호출(다른 사용자의 결제일 수 있다)에 Cookie 가 실리지 않는다."""
+        sent = []
+
+        def handler(request):
+            sent.append(request)
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": []})
+            return httpx.Response(201, json={"id": "ch_1", "amount": 500, "reference": "payment-1"},
+                                  headers={"Set-Cookie": "sid=abc123; Path=/"})
+
+        gateway = HttpPaymentGateway("http://pay.test", transport=httpx.MockTransport(handler))
+        self.addCleanup(gateway.close)
+        gateway.charge(500, "payment-1", None, 5)
+        gateway.find_charge("payment-2", 5)
+        self.assertNotIn("cookie", {k.lower() for k in sent[1].headers})
+        self.assertEqual(len(gateway.client.cookies), 0)
+
 
 
 if __name__ == "__main__":
