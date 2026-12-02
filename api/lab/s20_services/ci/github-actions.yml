@@ -12,9 +12,9 @@ name: api-step15
 on:
   push:
     branches: [main]
-    paths: ["api/lab/s19_scale/**"]
+    paths: ["api/lab/s20_services/**"]
   pull_request:
-    paths: ["api/lab/s19_scale/**"]
+    paths: ["api/lab/s20_services/**"]
   workflow_dispatch:              # 배포는 이 방법으로만 시작한다
 
 permissions:
@@ -26,7 +26,7 @@ concurrency:
 
 defaults:
   run:
-    working-directory: api/lab/s19_scale
+    working-directory: api/lab/s20_services
 
 jobs:
   test:
@@ -50,7 +50,7 @@ jobs:
       - run: pip install -r ../requirements.txt
       - run: python run_tests.py fast
       - run: python run_tests.py slow   # 결과 줄의 skipped 수를 본다. 0 이 아니면 빠진 서비스가 있다(이 예시는 자동으로 막지 않는다)
-      - run: python secret_scan.py api/lab/s19_scale
+      - run: python secret_scan.py api/lab/s20_services
 
   image:
     needs: test

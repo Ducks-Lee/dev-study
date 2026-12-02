@@ -43,6 +43,13 @@ class Rules(unittest.TestCase):
         self.assertEqual(rules("https://app:" + "example-pass@127.0.0.1/x"), [("url-credentials", False)])  # 문서에는 허용 안 함
         self.assertEqual(rules("https://app:" + "example-pass@127.0.0.1/x", TEST_FILE), [("url-credentials", True)])
 
+    def test_placeholder_password_is_allowed_only_in_test_files(self):
+        line = 'put("x", f"postgresql://{svc}_svc:{pw}@db:5432/{svc}")'
+        self.assertTrue(all(f.allowed for f in secret_scan.scan_text(line, "e", "api/lab/s20_services/experiment.py")))
+        self.assertFalse(all(f.allowed for f in secret_scan.scan_text(line, "e", "api/lab/s20_services/layered/main.py")))
+        real = 'u = "postgresql://svc:' + 'hunter2pass' + '@db:5432/x"'   # 소스에 주소 모양이 그대로 남지 않게 잇는다
+        self.assertFalse(all(f.allowed for f in secret_scan.scan_text(real, "e", "api/lab/s20_services/experiment.py")))
+
     def test_nearby_comment_does_not_allow_real_token(self):
         """옆 주석에 example 이 있어도 토큰 자체는 허용하지 않는다. 내 컴퓨터가 아닌 호스트의 예시 계정도 허용하지 않는다."""
         github = "ghp" + "_" + "b2" * 20

@@ -10,7 +10,7 @@
 
 단계(앞 단계가 실패하면 뒤 단계로 가지 않는다)
 1. 빠른 시험      python run_tests.py fast
-2. 비밀 값 찾기   python secret_scan.py api/lab/s19_scale (허용 아닌 것이 있으면 실패)
+2. 비밀 값 찾기   python secret_scan.py api/lab/s20_services (허용 아닌 것이 있으면 실패)
 3. 이미지 만들기  books-api:<태그>, books-fakes:<태그>. 태그는 git 커밋 앞 7자리. 커밋하지 않은 변경이 있으면
                   -dirty-<내용 해시 8자리>를 붙인다(같은 커밋 위의 다른 변경이 같은 태그를 덮지 않게). 이미지 ID 를 상태 파일에 적는다
 4. 묶음 준비      비밀 값 파일, 컨테이너 사용자(uid 10001)가 비밀 값 파일을 읽을 수 있는지, DB, 프록시
@@ -299,7 +299,7 @@ def run_pipeline(args, ops: DockerOps) -> int:
     elif not args.skip_tests:
         if not stage("빠른 시험", lambda: run([sys.executable, "run_tests.py", "fast"])):
             return finish(2, "시험 실패")
-        if not stage("비밀 값 찾기", lambda: run([sys.executable, "secret_scan.py", "api/lab/s19_scale"])):
+        if not stage("비밀 값 찾기", lambda: run([sys.executable, "secret_scan.py", "api/lab/s20_services"])):
             return finish(2, "비밀 값 의심")
     if not args.rollback:
         if not stage("이미지 만들기", lambda: build(tag, args.context.resolve())):

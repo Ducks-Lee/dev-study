@@ -47,7 +47,9 @@ ALLOWED_URL_ACCOUNTS = {  # (계정, 비밀번호) → 허용하는 파일. 호�
     ("api", "api"): ANY_LAB_FILE,           # api-lab 학습용 DB 계정(docker-compose.yml 과 같은 값)
     ("app", "example-pass"): TEST_FILES,    # 시험 DB 보호 장치 시험의 예시 주소
     ("user", "pw"): TEST_FILES,             # 계정이 든 결제 주소를 서버가 거절하는지 보는 시험
+    ("books", "x"): TEST_FILES,             # 연결되지 않는 복제본 주소(9번 포트)로 회로 차단기를 보는 시험
 }
+PLACEHOLDER = re.compile(r"\{\w+\}")  # 비밀번호 자리가 코드의 자리표시(예: {pw})뿐인 주소. 값은 실행할 때 무작위로 만든다
 ALLOWED_VALUES = {  # 비밀번호 대입문의 값 → 허용하는 파일
     "other-example": TEST_FILES, "example-pass1": TEST_FILES,     # 시험의 가짜 비밀번호
     "test-secret-": TEST_FILES, "experiment-secret-": TEST_FILES,  # 시험과 실험의 가짜 키 앞부분(뒤를 실행할 때 붙인다)
@@ -77,6 +79,8 @@ def is_allowed(rule: str, match: re.Match, path: str) -> bool:
             host = parts.hostname
         except ValueError:
             return False
+        if parts.password and PLACEHOLDER.fullmatch(parts.password) and _in(path, TEST_FILES):
+            return True   # 20단계: 실험이 비밀 파일에 쓸 주소를 조립하는 코드. 호스트는 묶음 안 이름(db, rabbitmq)이다
         files = ALLOWED_URL_ACCOUNTS.get((parts.username, parts.password))
         return files is not None and host in LOOPBACK and _in(path, files)
     if rule == "password-assignment":
