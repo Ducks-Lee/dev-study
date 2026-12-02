@@ -54,7 +54,7 @@ def notify_order_done(notifier: Notifier, to, order_id):
 <p><code>Notifier</code>는 "알림을 보내는 클래스라면 <code>send()</code>가 반드시 있어야 한다"는 약속이다. Python에는 Java의 <code>interface</code> 문법이 없어서 추상 클래스(<code>ABC</code>)로 이 약속을 적는다.</p>
 <ul>
 <li><code>@abstractmethod</code>가 붙은 메서드를 만들지 않은 클래스는 객체를 만들 수 없다. 메서드를 빠뜨리면 객체를 만드는 순간 오류가 난다.</li>
-<li>다만 추상 클래스가 확인하는 것은 메서드 이름이 있는지뿐이다. 받는 값의 개수나 모양까지는 보지 않는다. 예를 들어 <code>def send(self)</code>처럼 만들어도 객체는 만들어지고, 호출할 때에야 오류가 난다.</li>
+<li>다만 추상 클래스가 확인하는 것은 "추상으로 표시한 이름을 자식 클래스가 다른 것으로 채웠는가"뿐이다. 채운 것이 호출할 수 있는 메서드인지, 받는 값의 개수가 맞는지는 보지 않는다. 예를 들어 <code>def send(self)</code>처럼 받는 값을 빠뜨리거나 <code>send = None</code>처럼 메서드가 아닌 값을 넣어도 객체는 만들어지고, 호출할 때에야 오류가 난다.</li>
 <li><code>notify_order_done()</code>은 이메일인지 문자인지 모른다. <code>send()</code>가 있다는 약속만 믿는다.</li>
 <li>카카오톡을 추가할 때는 <code>KakaoNotifier</code> 클래스를 새로 만들기만 한다. <code>notify_order_done()</code>은 고치지 않는다.</li>
 </ul>
@@ -118,7 +118,7 @@ class SmsOrderService(OrderService):
 </tr>
 <tr>
 <td>결제 방식(2개)까지 나눌 때</td>
-<td>3 x 2 = 6개로 늘어난다</td>
+<td>알림과 결제의 모든 조합만큼 자식 클래스가 늘어난다 (몇 개인지는 "직접 해 볼 것" 3번에서 센다)</td>
 <td>알림 3개와 결제 2개를 따로 만들어 넣는다</td>
 </tr>
 <tr>
@@ -145,7 +145,7 @@ class SmsOrderService(OrderService):
 <ol>
 <li>1단계 코드에 카카오톡 알림을 추가하고, 고친 줄 수를 적는다.</li>
 <li>2단계 코드에서 <code>send()</code>를 만들지 않은 클래스를 하나 만들고, 객체를 만들 때 어떤 오류가 나는지 적는다.</li>
-<li>3단계 상속 방식에 "결제 방식(카드, 계좌이체)"을 더하면 클래스가 몇 개 필요한지 직접 짜 보고 센다.</li>
+<li>3단계 상속 방식에 "결제 방식(카드, 계좌이체)"을 더하면 클래스가 몇 개 필요한지 직접 짜 보고 센다. 알림과 결제를 둘 다 상속으로만 나누는 경우와, 결제만 객체로 넣어 쓰는 경우를 각각 센다. 공통 부모 클래스는 세지 않는다.</li>
 <li><code>FakeNotifier</code>를 흉내 내어, 보낸 횟수를 세는 가짜 알림을 만들고 테스트를 하나 추가한다.</li>
 </ol>
 <h2>얻는 것과 포기하는 것</h2>
@@ -193,9 +193,9 @@ class SmsOrderService(OrderService):
 </ul>
 <h2>참고 자료</h2>
 <ul>
-<li>Python 공식 문서, <code>abc</code> 모듈: https://docs.python.org/ko/3/library/abc.html</li>
-<li>Python 공식 문서, <code>typing.Protocol</code>: https://docs.python.org/ko/3/library/typing.html#typing.Protocol</li>
-<li>Python 공식 문서, <code>unittest</code>: https://docs.python.org/ko/3/library/unittest.html</li>
+<li>Python 공식 문서, <code>abc</code> 모듈: <a href="https://docs.python.org/ko/3/library/abc.html">https://docs.python.org/ko/3/library/abc.html</a></li>
+<li>Python 공식 문서, <code>typing.Protocol</code>: <a href="https://docs.python.org/ko/3/library/typing.html#typing.Protocol">https://docs.python.org/ko/3/library/typing.html#typing.Protocol</a></li>
+<li>Python 공식 문서, <code>unittest</code>: <a href="https://docs.python.org/ko/3/library/unittest.html">https://docs.python.org/ko/3/library/unittest.html</a></li>
 </ul>
 </main>
 </body>

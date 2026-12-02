@@ -62,6 +62,7 @@
 </tr>
 </tbody>
 </table>
+<p>풀이의 클래스 싱글턴은 자식 클래스를 고려하지 않았다. 부모 클래스(<code>AppSettings</code>)의 객체를 먼저 만든 뒤 자식 클래스로 객체를 만들면, 자식 객체가 아니라 이미 만든 부모 객체가 돌아온다. 자식 클래스마다 따로 하나씩 두려면 만드는 방법을 바꿔야 한다.</p>
 <section class="card">
 <h3>싱글턴을 자주 피하는 이유</h3>
 <p>풀이 코드의 주석과 테스트로 아래 네 가지를 확인한다. 1–3번은 테스트로 볼 수 있고, 4번은 재현하기 어려워서 주석으로만 설명한다.</p>
@@ -74,7 +75,7 @@
 </section>
 <section class="card">
 <h3>모듈 변수 방식의 한계</h3>
-<p>Python은 모듈을 처음 불러올 때 한 번만 실행한다. 그래서 모듈 안에 객체를 하나 만들어 두면 사실상 싱글턴처럼 쓸 수 있다. Python 공식 FAQ도 설정을 모듈로 공유하는 방법을 소개한다. 다만 한계가 있다.</p>
+<p>Python은 모듈을 처음 불러올 때 모듈 코드를 실행하고, 그 결과를 저장해 둔다(<code>sys.modules</code>). 같은 모듈을 다른 곳에서 다시 불러오면 코드를 다시 실행하지 않고 저장해 둔 모듈을 돌려준다. 그래서 모듈 안에 객체를 하나 만들어 두면 사실상 싱글턴처럼 쓸 수 있다. Python 공식 FAQ도 설정을 모듈로 공유하는 방법을 소개한다. 다만 한계가 있다.</p>
 <ul>
 <li>프로세스마다 따로다. 서버를 여러 프로세스로 띄우면 프로세스마다 객체가 하나씩 생긴다. 한 프로세스에서 바꾼 값은 다른 프로세스에 반영되지 않는다.</li>
 <li><code>importlib.reload()</code>로 모듈을 다시 불러오면 모듈이 다시 실행되어 새 객체가 만들어진다. 옛날 객체를 받아 둔 코드는 계속 옛날 객체를 쓴다.</li>
@@ -150,10 +151,10 @@
 </ul>
 <h2>참고 자료</h2>
 <ul>
-<li>Refactoring.Guru, 싱글턴 패턴: https://refactoring.guru/ko/design-patterns/singleton</li>
-<li>Python 공식 문서, <code>__new__</code>: https://docs.python.org/ko/3/reference/datamodel.html#object.<strong>new</strong></li>
-<li>Python 공식 문서, <code>importlib.reload</code>: https://docs.python.org/ko/3/library/importlib.html#importlib.reload</li>
-<li>Python 공식 문서, 모듈 사이에서 전역 변수를 공유하는 방법: https://docs.python.org/ko/3/faq/programming.html#how-do-i-share-global-variables-across-modules</li>
+<li>Refactoring.Guru, 싱글턴 패턴: <a href="https://refactoring.guru/ko/design-patterns/singleton">https://refactoring.guru/ko/design-patterns/singleton</a></li>
+<li>Python 공식 문서, <code>__new__</code>: <a href="https://docs.python.org/ko/3/reference/datamodel.html#object">https://docs.python.org/ko/3/reference/datamodel.html#object</a>.<strong>new</strong></li>
+<li>Python 공식 문서, <code>importlib.reload</code>: <a href="https://docs.python.org/ko/3/library/importlib.html#importlib.reload">https://docs.python.org/ko/3/library/importlib.html#importlib.reload</a></li>
+<li>Python 공식 문서, 모듈 사이에서 전역 변수를 공유하는 방법: <a href="https://docs.python.org/ko/3/faq/programming.html#how-do-i-share-global-variables-across-modules">https://docs.python.org/ko/3/faq/programming.html#how-do-i-share-global-variables-across-modules</a></li>
 </ul>
 </main>
 </body>

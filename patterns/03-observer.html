@@ -33,7 +33,7 @@
 <li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
 </ul>
 <p>더 해 볼 것: 특정 주문만 포인트 적립 알림을 받지 않게 하려면 어떻게 해야 하는지 생각해 본다.</p>
-<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다. 새로 더한 기능은 직접 실행해서 확인한다.</p>
+<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자는 그대로 둔다. <code>change_status()</code>는 계속 알림 문구 목록을 돌려주고, 기존 세 문구도 그대로 둔 채 관리자 문구만 목록에 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다. 새로 더한 기능은 직접 실행해서 확인한다.</p>
 <h2>3단계: 패턴을 적용한 코드</h2>
 <p>먼저 직접 고쳐 본 뒤 <code>solution/</code> 폴더와 비교한다. 직접 짠 코드는 새 파일(예: <code>step3_mine.py</code>)에 두면 비교하기 쉽다. 풀이 테스트는 풀이 파일만 검사하므로, 직접 짠 코드는 직접 실행해서 확인한다.</p>
 <p><strong>구조</strong></p>
@@ -48,7 +48,7 @@
 <tbody>
 <tr>
 <td>알림을 보내는 쪽 (주체, Subject)</td>
-<td>구독자 목록을 가진다. 상태가 바뀌면 목록 전체에 알린다. 구독자가 무엇을 하는지는 모른다</td>
+<td>구독자 목록을 가진다. 상태가 바뀌면 목록의 구독자에게 차례로 알린다. 구독자가 무엇을 하는지는 모른다</td>
 <td></td>
 </tr>
 <tr>
@@ -111,7 +111,14 @@
 </tr>
 </tbody>
 </table>
-<p>(직접 해 본 뒤 채운다. 생각해 볼 것: ① 알림 순서 ② 한 구독자가 오류를 내면 나머지는 어떻게 되는가 ③ 같은 상태로 다시 바꾸면 또 알려야 하는가 ④ 알림을 받는 도중에 구독을 취소하면 어떻게 되는가)</p>
+<p>(직접 해 본 뒤 채운다.)</p>
+<p>생각해 볼 것</p>
+<ol>
+<li>구독자에게 알리는 순서는 누가 정하는가?</li>
+<li>한 구독자가 오류를 내면 그 뒤의 구독자와 이미 바뀐 주문 상태는 어떻게 되는가? 풀이 코드에 오류를 내는 구독자를 하나 넣어 직접 확인해 본다.</li>
+<li>같은 상태로 다시 바꾸면 또 알려야 하는가?</li>
+<li>알림을 받는 도중에 구독을 취소하면 어떻게 되는가?</li>
+</ol>
 <h2>쓰면 손해인 상황</h2>
 <ul>
 <li>(직접 해 본 뒤 쓴다.)</li>
@@ -131,8 +138,8 @@
 </ul>
 <h2>참고 자료</h2>
 <ul>
-<li>Refactoring.Guru, 옵저버 패턴: https://refactoring.guru/ko/design-patterns/observer</li>
-<li>Python 공식 문서, <code>collections.abc.Callable</code>: https://docs.python.org/ko/3/library/collections.abc.html#collections.abc.Callable</li>
+<li>Refactoring.Guru, 옵저버 패턴: <a href="https://refactoring.guru/ko/design-patterns/observer">https://refactoring.guru/ko/design-patterns/observer</a></li>
+<li>Python 공식 문서, <code>collections.abc.Callable</code>: <a href="https://docs.python.org/ko/3/library/collections.abc.html#collections.abc.Callable">https://docs.python.org/ko/3/library/collections.abc.html#collections.abc.Callable</a></li>
 </ul>
 </main>
 </body>

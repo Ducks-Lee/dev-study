@@ -31,9 +31,14 @@
 <li>고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)</li>
 <li>불편했던 점: (직접 해 본 뒤 쓴다.)</li>
 </ul>
-<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다. 새로 더한 기능은 직접 실행해서 확인한다.</p>
+<p><code>step1_before.py</code>를 직접 고쳐도 된다. 기존 함수와 클래스의 이름, 받는 인자, 돌려주는 결과는 그대로 두고 기능만 더한다. 그래야 <code>test_step1.py</code>가 계속 통과한다.</p>
+<p>새로 더한 기능은 기존 테스트가 검사하지 않으므로 직접 실행해서 확인한다. 아래 두 가지가 맞으면 완성이다.</p>
+<ul>
+<li>주문액 99,999원을 새벽 배송으로 보내면 배송비가 7,000원이다.</li>
+<li>주문액 100,000원을 새벽 배송으로 보내면 배송비가 3,500원이다.</li>
+</ul>
 <h2>3단계: 패턴을 적용한 코드</h2>
-<p>먼저 직접 고쳐 본 뒤 <code>solution/</code> 폴더와 비교한다. 직접 짠 코드는 새 파일(예: <code>step3_mine.py</code>)에 두면 비교하기 쉽다. 풀이 테스트는 풀이 파일만 검사하므로, 직접 짠 코드는 직접 실행해서 확인한다.</p>
+<p>먼저 직접 고쳐 본 뒤 <code>solution/</code> 폴더와 비교한다. 직접 짠 코드는 새 파일(예: <code>step3_mine.py</code>)에 두면 비교하기 쉽다. 풀이 테스트는 풀이 파일만 검사하므로, 직접 짠 코드는 위 2단계의 완성 기준 두 가지로 직접 확인한다.</p>
 <p><strong>구조</strong></p>
 <table>
 <thead>
@@ -116,7 +121,7 @@
 </ul>
 <h2>실제 코드에서 찾은 예</h2>
 <ul>
-<li>(직접 찾아 쓴다. 찾아볼 곳: Python 내장 함수 중 "어떻게 비교할지"를 인자로 받는 함수)</li>
+<li>(직접 찾아 쓴다. 찾아볼 곳: Python 내장 함수 가운데 "어떤 방식으로 처리할지"를 함수로 받는 것)</li>
 </ul>
 <h2>아직 모르는 것</h2>
 <ul>
@@ -124,9 +129,8 @@
 </ul>
 <h2>참고 자료</h2>
 <ul>
-<li>Refactoring.Guru, 전략 패턴: https://refactoring.guru/ko/design-patterns/strategy</li>
-<li>Python 공식 문서, <code>abc</code> 모듈: https://docs.python.org/ko/3/library/abc.html</li>
-<li>Python 공식 문서, 정렬 방법(<code>key</code> 함수): https://docs.python.org/ko/3/howto/sorting.html</li>
+<li>Refactoring.Guru, 전략 패턴: <a href="https://refactoring.guru/ko/design-patterns/strategy">https://refactoring.guru/ko/design-patterns/strategy</a></li>
+<li>Python 공식 문서, <code>abc</code> 모듈: <a href="https://docs.python.org/ko/3/library/abc.html">https://docs.python.org/ko/3/library/abc.html</a></li>
 </ul>
 </main>
 </body>

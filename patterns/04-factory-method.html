@@ -68,7 +68,7 @@
 </table>
 <p>풀이는 부모의 팩토리 메서드를 추상 메서드로 비워 두었다. 이것은 이 예제의 선택이다. 부모가 기본으로 만들 객체를 정해 두고, 필요한 자식만 바꾸게 해도 같은 패턴이다.</p>
 <p><strong>Python답게 짠 모양</strong></p>
-<p>Python에서는 클래스 자체가 "부르면 객체를 만들어 주는 값"이다. 자식 클래스 대신 클래스(또는 만드는 함수)를 인자로 넘겨 본다. 다 짠 뒤 <code>solution/step3_pythonic.py</code>와 비교하고, 이렇게 바꾸면 무엇을 잃는지 생각해 본다. 힌트: 어떤 객체를 만들지 바꾸는 능력은 인자로 남는다. 사라지는 것은 자식 클래스가 메서드를 다시 정의해서 흐름의 일부를 바꾸는 구조다.</p>
+<p>Python에서는 클래스 자체가 "부르면 객체를 만들어 주는 값"이다. 자식 클래스 대신 클래스(또는 만드는 함수)를 인자로 넘겨 본다. 다 짠 뒤 <code>solution/step3_pythonic.py</code>와 비교하고, 이렇게 바꾸면 무엇을 잃는지 생각해 본다. 힌트: "어떤 객체를 만들지 바꾸는 능력"은 바꾼 뒤에도 어딘가에 남아 있다. 그렇다면 자식 클래스가 할 수 있던 일 가운데 무엇이 사라졌는가?</p>
 <h2>테스트</h2>
 <ul>
 <li>1단계: 단원 폴더(<code>code/p04_factory_method</code>)에서 <code>python -m unittest -v</code></li>
@@ -131,8 +131,8 @@
 </ul>
 <h2>참고 자료</h2>
 <ul>
-<li>Refactoring.Guru, 팩토리 메서드 패턴: https://refactoring.guru/ko/design-patterns/factory-method</li>
-<li>Python 공식 문서, <code>typing.Protocol</code>: https://docs.python.org/ko/3/library/typing.html#typing.Protocol</li>
+<li>Refactoring.Guru, 팩토리 메서드 패턴: <a href="https://refactoring.guru/ko/design-patterns/factory-method">https://refactoring.guru/ko/design-patterns/factory-method</a></li>
+<li>Python 공식 문서, <code>typing.Protocol</code>: <a href="https://docs.python.org/ko/3/library/typing.html#typing.Protocol">https://docs.python.org/ko/3/library/typing.html#typing.Protocol</a></li>
 </ul>
 </main>
 </body>
