@@ -10,6 +10,7 @@
 RATE_PERCENT = 10
 AWARD, REVOKE = "award", "revoke"
 AWARDED, REPLAYED, REFUSED, REVOKED = "awarded", "replayed", "refused", "revoked"
+MEMBER_MISMATCH = "member-mismatch"      # 적립한 회원과 회수 요청의 회원이 다르다(부르는 쪽의 잘못). 아무것도 적지 않는다
 
 
 class PointsError(Exception):
@@ -33,8 +34,11 @@ def judge_award(has_award: bool, has_revoke: bool) -> str:
     return REPLAYED if has_award else "insert"
 
 
-def judge_revoke(award_points: int | None, has_revoke: bool) -> tuple[str, int]:
-    """회수 요청: (결과, 남길 포인트). 적립이 없으면 0 포인트 회수 표시."""
+def judge_revoke(award_points: int | None, has_revoke: bool, award_member: int | None = None,
+                 member: int | None = None) -> tuple[str, int]:
+    """회수 요청: (결과, 남길 포인트). 적립이 없으면 0 포인트 회수 표시. 적립한 회원과 요청의 회원이 다르면 MEMBER_MISMATCH."""
+    if award_member is not None and member is not None and award_member != member:
+        return MEMBER_MISMATCH, 0
     if has_revoke:
         return REPLAYED, 0
     return "insert", -(award_points or 0)

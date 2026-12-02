@@ -95,6 +95,8 @@ class RentalService:
         return r
 
     # --- 연체료 결제(동기) ---
+    KEY_TRIES = 3          # 결제 키 잡기를 다시 해 보는 상한(넘으면 409)
+
     def pay(self, member_id: int, rental_id: int, client_key: str | None, request_id: str,
             budget: float | None = None) -> PaymentResult:
         key = domain.ensure_key(client_key)
@@ -102,8 +104,13 @@ class RentalService:
         action = domain.judge_payment(rental, member_id, key)
         if action == "replay":
             return PaymentResult("succeeded", rental.charge_id, replayed=True)
-        if action == "start" and not self.repo.set_pay_key(rental_id, key):
-            # 다른 요청이 방금 먼저 적었다. 다시 읽고 판단한다(같은 키면 이어서, 다른 키면 409)
+        tries = 0
+        while action == "start" and not self.repo.set_pay_key(rental_id, key):
+            # 다른 요청이 방금 먼저 적었다. 다시 읽고 판단한다(같은 키면 이어서, 다른 키면 409).
+            # 다시 읽은 판단이 또 start 면(그 요청이 거절돼 키를 지웠다) 키를 다시 잡는다. 키를 잡지 않은 채 결제하지 않는다
+            tries += 1
+            if tries >= self.KEY_TRIES:
+                raise domain.PaymentInProgress("결제 키를 잡지 못했다(다른 요청과 계속 겹침). 잠시 뒤 다시 보낸다")
             action = domain.judge_payment(self.repo.get_rental(rental_id), member_id, key)
             if action == "replay":
                 return PaymentResult("succeeded", self.repo.get_rental(rental_id).charge_id, replayed=True)

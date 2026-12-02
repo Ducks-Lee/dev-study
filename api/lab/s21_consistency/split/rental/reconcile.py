@@ -45,15 +45,13 @@ class RentalReconciler:
             status = self.payments.void(ChargeCommand(key, r.id, r.member_id, r.fee, f"reconcile-{r.id}"), deadline)
             self.stats["voided"] += status == "voided"
             found = self.payments.lookup(key, deadline) if status == "succeeded" else found
+        # 대여와 같은 키의 결제 요청(202)을 한 트랜잭션으로 마무리한다(클라이언트가 요청 조회로 결과를 볼 수 있게).
+        # 따로 적으면 그 사이에 죽을 때 대여만 바뀌고, 다음 대사는 그 대여를 보지 않아 요청이 결과 모름에 남는다
         if status == "succeeded":
-            charge_id = (found or {}).get("charge_id")
-            if self.repo.mark_paid(r.id, r.pay_key, charge_id):
+            if self.repo.settle_pay_key(r.id, r.pay_key, "succeeded", (found or {}).get("charge_id")):
                 self.stats["marked_paid"] += 1
-            # 같은 키의 결제 요청(202)이 결과 모름으로 남아 있으면 함께 마무리한다(클라이언트가 조회로 결과를 볼 수 있게)
-            self.repo.settle_payment_requests(r.id, r.pay_key, "succeeded", charge_id)
         elif status in ("declined", "voided"):
-            self.repo.clear_pay_key(r.id, r.pay_key)
-            self.repo.settle_payment_requests(r.id, r.pay_key, status, None)
+            self.repo.settle_pay_key(r.id, r.pay_key, status, None)
             self.stats["cleared"] += 1
         else:
             self.repo.postpone_pay_key(r.id, r.pay_key)   # 다음 확인은 lease 초 뒤에. 뒤의 키를 막지 않게

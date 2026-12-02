@@ -143,6 +143,11 @@ class PointsContract(unittest.TestCase):
         self.assertEqual(late.status_code, 409)
         self.assertEqual(self.client.get("/internal/v1/members/7/balance", headers=self.auth).json()["points"], 100)
 
+    def test_revoke_member_mismatch_is_409(self):
+        self.client.post("/internal/v1/awards", json={"rental_id": 5, "member_id": 7, "amount": 1000}, headers=self.auth)
+        res = self.client.post("/internal/v1/revokes", json={"rental_id": 5, "member_id": 8}, headers=self.auth)
+        self.assertEqual((res.status_code, res.json()["type"].rsplit("/", 1)[1]), (409, "member-mismatch"))
+
     def test_only_rental_service_may_call(self):
         body = {"rental_id": 1, "member_id": 7, "amount": 1000}
         self.assertEqual(self.client.post("/internal/v1/awards", json=body).status_code, 401)

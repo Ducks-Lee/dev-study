@@ -220,6 +220,49 @@ class ConfirmSagaFlow(unittest.TestCase):
         self.assertEqual(w.pg.charged, 1)
 
 
+class PayKeyRace(unittest.TestCase):
+    def fee_world(self):
+        w = World()
+        r = w.rent(price=0)
+        w.repo.rentals[r.id] = rd.Rental(r.id, 7, 1, 500, status=rd.CONFIRMED)
+        return w, r.id
+
+    def test_charges_only_after_owning_the_key(self):
+        # 2회차 교차검토 지적: A 가 빈 키를 읽은 뒤 B 가 키를 잡았다가 거절로 지우면, A 는 다시 읽어 start 가 되고
+        # 키를 다시 잡지 않은 채 자기 키로 결제했다(그 사이 C 가 다른 키로 잡으면 두 키로 두 번 결제될 수 있다)
+        w, rid = self.fee_world()
+        original = w.repo.set_pay_key
+        raced = []
+
+        def b_wins_then_declined(rental_id, key):
+            if not raced:
+                raced.append(key)
+                original(rental_id, "key-other-0001")
+                w.repo.clear_pay_key(rental_id, "key-other-0001")
+                return False
+            return original(rental_id, key)
+        w.repo.set_pay_key = b_wins_then_declined
+        seen = []
+        charge = w.payments.charge
+
+        def spy(cmd, deadline):
+            seen.append(w.repo.get_rental(rid).pay_key)
+            return charge(cmd, deadline)
+        w.payments.charge = spy
+        w.rentals.pay(7, rid, "key-mine-0001", "req-12345678")
+        self.assertEqual(seen, ["key-mine-0001"])          # 결제를 부를 때 대여에 내 키가 적혀 있다
+        self.assertTrue(w.repo.get_rental(rid).paid)
+
+    def test_gives_up_with_conflict_when_key_keeps_moving(self):
+        w, rid = self.fee_world()
+        w.repo.set_pay_key = lambda rental_id, key: False     # 매번 다른 요청이 먼저 잡았다가 지운다
+        calls = []
+        w.payments.charge = lambda cmd, deadline: calls.append(cmd)
+        with self.assertRaises(rd.PaymentInProgress):
+            w.rentals.pay(7, rid, "key-mine-0002", "req-12345678")
+        self.assertEqual(calls, [])
+
+
 class LateChargeAndRaces(unittest.TestCase):
     def test_charge_step_past_window_closes_key_without_charging(self):
         w = World()
@@ -417,9 +460,25 @@ class Reconcilers(unittest.TestCase):
         repo = MemoryChargeRepo(now=lambda: now[0])
         svc = PaymentService(repo, FakePg(), sleep=lambda s: None)
         repo.claim(pd.ChargeRequest("rental-2-price", 2, 7, 1000))
-        now[0] += timedelta(seconds=31)
+        now[0] += timedelta(seconds=91)                  # 임대 30초 + 기록 없음 유예 60초
         svc.reconcile_once(lease=30)
         self.assertEqual(svc.get("rental-2-price").status, pd.NOT_SENT)
+
+    def test_first_absent_lookup_keeps_tracking_until_grace(self):
+        # 2회차 교차검토 지적: 대행사의 첫 "기록 없음"에서 not_sent 로 굳혀 추적을 멈췄다. 그 뒤 늦게 도착한 요청이 결제되면 아무도 맞추지 않는다
+        now = [datetime(2026, 12, 1, tzinfo=timezone.utc)]
+        repo = MemoryChargeRepo(now=lambda: now[0])
+        pg = FakePg()
+        svc = PaymentService(repo, pg, sleep=lambda s: None)
+        req = pd.ChargeRequest("rental-3-price", 3, 7, 1000)
+        repo.claim(req)
+        now[0] += timedelta(seconds=31)
+        svc.reconcile_once(lease=30)
+        self.assertEqual(svc.get(req.key).status, pd.PROCESSING)      # 아직 유예 안: 그대로 둔다
+        pg._charge(req.key)                                          # 가는 중이던 요청이 늦게 도착해 결제됐다
+        now[0] += timedelta(seconds=10)
+        svc.reconcile_once(lease=30)
+        self.assertEqual((svc.get(req.key).status, svc.get(req.key).pg_charge_id), (pd.SUCCEEDED, "ch_1"))
 
     def late_fee_world(self):
         w = World()
@@ -487,6 +546,30 @@ class Reconcilers(unittest.TestCase):
         w.clock.t += 60
         RentalReconciler(w.repo, w.payments, lease=60, clock=w.clock).run_once()
         self.assertEqual(w.repo.get_rental(rid).paid, True)
+        self.assertEqual(w.repo.get_payment_request(req.id).status, "succeeded")
+
+    def test_death_between_rental_and_request_update_leaves_nothing_behind(self):
+        # 2회차 교차검토 지적: 대여의 "냄"과 결제 요청의 확정이 따로라, 그 사이에 죽으면 다음 대사는 그 대여를 보지 않고 요청은 unknown 에 남았다
+        w, rid = self.late_fee_world()
+        w.repo.set_pay_key(rid, "key-req-0002")
+        _, req = w.repo.add_payment_request(rid, 7, "key-req-0002")
+        taken = w.repo.take_pending_requests(5)[0]
+        w.payment.charge(pd.ChargeRequest(rd.payment_key(rid, "key-req-0002"), rid, 7, 500), Deadline.none())
+        w.repo.finish_payment_request(req.id, "unknown", None, taken.taken_at)
+        w.clock.t += 60
+        rec = RentalReconciler(w.repo, w.payments, lease=60, clock=w.clock)
+
+        def die(*args):
+            raise Crash("after-rental-update")
+        w.repo.settle_payment_requests = die
+        try:
+            rec.run_once()
+        except Crash:
+            pass
+        del w.repo.settle_payment_requests
+        w.clock.t += 60
+        rec.run_once()
+        self.assertTrue(w.repo.get_rental(rid).paid)
         self.assertEqual(w.repo.get_payment_request(req.id).status, "succeeded")
 
     def test_waiting_key_does_not_block_others(self):

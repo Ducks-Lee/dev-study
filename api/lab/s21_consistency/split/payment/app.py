@@ -274,17 +274,18 @@ def build_from_env() -> FastAPI:
         raise SystemExit("PAYMENT_API_LEVEL 은 1.0 이나 1.1")
     lease = env("PAYMENT_RECONCILE_LEASE", "30")
     if lease != "off":
-        start_reconciler(service, float(lease), float(env("PAYMENT_RECONCILE_EVERY", "2")))
+        start_reconciler(service, float(lease), float(env("PAYMENT_RECONCILE_EVERY", "2")),
+                         float(env("PAYMENT_RECONCILE_ABSENT_GRACE", "60")))
     return create_app(service, settings)
 
 
-def start_reconciler(service: PaymentService, lease: float, every: float) -> threading.Thread:
+def start_reconciler(service: PaymentService, lease: float, every: float, absent_grace: float = 60.0) -> threading.Thread:
     """21단계: 오래 머문 processing/unknown 결제를 대행사에 물어 바로잡는 작업자(이 프로세스 안의 스레드 하나).
     여러 프로세스가 같이 돌아도 된다. 결론을 적을 때 started_at 이 그대로인지 보고 적는다(repo.settle)."""
     def loop():
         while True:
             try:
-                service.reconcile_once(lease)
+                service.reconcile_once(lease, absent_grace=absent_grace)
             except Exception:
                 log.exception("결제 대사 오류")
             time.sleep(every)

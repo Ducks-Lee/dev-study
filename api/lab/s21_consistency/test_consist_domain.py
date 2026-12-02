@@ -128,6 +128,18 @@ class PointsRules(unittest.TestCase):
         self.assertEqual(ptd.judge_revoke(100, True), (ptd.REPLAYED, 0))
 
 
+class PointsMemberMatch(unittest.TestCase):
+    def test_revoke_for_other_member_is_refused(self):
+        # 2회차 교차검토 지적: 회수 줄의 회원을 요청에서 받아, 다른 회원 번호로 회수하면 A 는 포인트를 그대로 갖고 B 가 깎였다
+        from split.points.repo_memory import MemoryLedger
+        ledger = MemoryLedger()
+        ledger.award(1, 7, 100)
+        self.assertEqual(ledger.revoke(1, 8), ptd.MEMBER_MISMATCH)
+        self.assertEqual((ledger.balance(7), ledger.balance(8)), (100, 0))
+        self.assertEqual(ledger.revoke(1, 7), ptd.REVOKED)
+        self.assertEqual(ledger.balance(7), 0)
+
+
 class PaymentRefundAndReconcile(unittest.TestCase):
     def charge(self, status, refund=None):
         return pd.Charge("k", "fp", 1, 7, 1000, status, refund_status=refund)

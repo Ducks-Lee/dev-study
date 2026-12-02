@@ -85,6 +85,7 @@ services:
       PAYMENT_MIN_START: ${PAYMENT_MIN_START:-0.25}
       PAYMENT_RECONCILE_LEASE: ${PAYMENT_RECONCILE_LEASE:-30}    # 대행사 호출 시간 제한(5초)보다 길게
       PAYMENT_RECONCILE_EVERY: ${PAYMENT_RECONCILE_EVERY:-2}
+      PAYMENT_RECONCILE_ABSENT_GRACE: ${PAYMENT_RECONCILE_ABSENT_GRACE:-60}   # 대행사에 기록이 없을 때 not_sent 로 굳히기 전 더 기다림
     secrets: [payment_db_url, internal_key]
     ports: ["127.0.0.1:5515:8000"]
     healthcheck: &health

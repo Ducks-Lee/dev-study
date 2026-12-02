@@ -186,6 +186,18 @@ class MemoryRentalRepo:
             if self.rentals[rental_id].pay_key == key:
                 self.pay_key_at[rental_id] = self.clock()
 
+    def settle_pay_key(self, rental_id: int, key: str, status: str, charge_id: str | None) -> bool:
+        with self._lock:
+            r = self.rentals[rental_id]
+            changed = r.pay_key == key and (status == "succeeded" or not r.paid)
+            if changed:
+                self.rentals[rental_id] = (replace(r, paid=True, charge_id=charge_id) if status == "succeeded"
+                                           else replace(r, pay_key=None))
+            for req in list(self.requests.values()):
+                if req.rental_id == rental_id and req.client_key == key and req.status in RETRYABLE:
+                    self.requests[req.id] = replace(req, status=status, charge_id=charge_id)
+            return changed
+
     def settle_payment_requests(self, rental_id: int, client_key: str, status: str, charge_id: str | None) -> int:
         with self._lock:
             n = 0

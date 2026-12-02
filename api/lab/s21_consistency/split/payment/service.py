@@ -42,6 +42,7 @@ class Stats:
     voided: int = 0
     refunds: int = 0
     reconciled: int = 0
+    absent_waiting: int = 0          # 21단계 2회차: 대행사에 기록이 없지만 유예 시간 안이라 다음 바퀴로 미룸
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def add(self, name: str, n: int = 1) -> None:
@@ -190,14 +191,20 @@ class PaymentService:
         self.stats.add("refunds")
         return self.repo.finish_refund(key, REFUNDED, token)
 
-    def reconcile_once(self, lease: float = 30.0, limit: int = 50, timeout: float = 2.0) -> int:
-        """오래 머문 processing/unknown 행을 대행사에 물어 바로잡는다. 바로잡은 수."""
+    def reconcile_once(self, lease: float = 30.0, limit: int = 50, timeout: float = 2.0, absent_grace: float = 60.0) -> int:
+        """오래 머문 processing/unknown 행을 대행사에 물어 바로잡는다. 바로잡은 수.
+        대행사에 기록이 없을 때는 바로 not_sent 로 굳히지 않는다. 시작한 뒤 lease + absent_grace 초가 지날 때까지는
+        그대로 두고 다음 바퀴에 다시 묻는다(가는 중이던 요청이 늦게 도착해 결제될 수 있다. not_sent 는 대사가 더 보지 않는다)."""
         fixed = 0
+        old_enough = {c.key for c in self.repo.stale(lease + absent_grace, limit)}
         for charge in self.repo.stale(lease, limit):
             try:
                 found = self.pg.lookup(charge.key, timeout)
             except PgUnavailable:
                 continue                      # 대행사가 답하지 않으면 다음 바퀴에
+            if found is None and charge.key not in old_enough:
+                self.stats.add("absent_waiting")
+                continue
             status = domain.reconcile_status(found[0] if found else None)
             if self.repo.settle(charge, status, found[1] if found else None):
                 fixed += 1

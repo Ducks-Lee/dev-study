@@ -314,6 +314,23 @@ class PgRentalRepo:
         with self.pool.connection() as conn:
             conn.execute("UPDATE rentals SET pay_key_at = now() WHERE id = %s AND pay_key = %s", (rental_id, key))
 
+    def settle_pay_key(self, rental_id: int, key: str, status: str, charge_id: str | None) -> bool:
+        """대사가 확정한 결과를 대여와 같은 키의 결제 요청(202)에 한 트랜잭션으로 적는다.
+        succeeded 면 대여에 "냄", declined/voided 면 진행 중 키를 지운다. 대여를 바꿨으면 True.
+        따로 적으면 그 사이 프로세스가 죽을 때 대여만 바뀌고, 다음 대사는 그 대여를 보지 않아 요청이 unknown 에 남는다."""
+        with self.pool.connection() as conn, conn.transaction():
+            if status == "succeeded":
+                cur = conn.execute("UPDATE rentals SET paid = true, charge_id = %s WHERE id = %s AND pay_key = %s",
+                                   (charge_id, rental_id, key))
+            else:
+                cur = conn.execute("UPDATE rentals SET pay_key = NULL, pay_key_at = NULL WHERE id = %s AND pay_key = %s AND NOT paid",
+                                   (rental_id, key))
+            changed = cur.rowcount == 1
+            conn.execute("""UPDATE payment_requests SET status = %s, charge_id = %s, updated_at = now()
+                            WHERE rental_id = %s AND client_key = %s AND status IN ('unknown', 'not_sent')""",
+                         (status, charge_id, rental_id, key))
+            return changed
+
     def settle_payment_requests(self, rental_id: int, client_key: str, status: str, charge_id: str | None) -> int:
         with self.pool.connection() as conn:
             cur = conn.execute("""UPDATE payment_requests SET status = %s, charge_id = %s, updated_at = now()

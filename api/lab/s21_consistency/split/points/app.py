@@ -87,7 +87,10 @@ def create_app(service: PointsService, settings: HttpSettings) -> FastAPI:
             data = RevokeIn.model_validate(body)
         except ValidationError as e:
             return problem(422, "invalid-body", "요청 본문이 계약과 다릅니다", errors=str(e)[:300])
-        return {"rental_id": data.rental_id, "result": service.revoke(data.rental_id, data.member_id)}
+        result = service.revoke(data.rental_id, data.member_id)
+        if result == domain.MEMBER_MISMATCH:
+            return problem(409, "member-mismatch", "이 대여를 적립한 회원과 회수 요청의 회원이 다릅니다", result=result)
+        return {"rental_id": data.rental_id, "result": result}
 
     @app.get("/internal/v1/members/{member_id}/balance")
     def balance(member_id: int, authorization: str | None = Header(default=None)):

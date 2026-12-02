@@ -120,7 +120,8 @@ def reconcile_status(pg_status: str | None) -> str:
     """대행사가 그 키에 대해 아는 것으로 정한 결제 상태.
     대행사에 기록이 없으면 not_sent 로 적는다. "보내지 않았다"가 확정된 것은 아니다(요청이 아직 가는 중일 수 있다).
     다만 같은 키로 이어서 하거나(대행사가 같은 키는 한 번만 결제) 키를 닫아도(void) 안전하다는 뜻이다.
-    대사는 대행사 호출 시간 제한보다 긴 임대(lease)가 지난 행만 보므로, 가는 중인 요청이 남아 있을 가능성은 작다."""
+    대사는 대행사 호출 시간 제한보다 긴 임대(lease)가 지난 행만 보고, 기록이 없으면 유예 시간이 더 지난 뒤에만 이 값으로 굳힌다
+    (응용 계층 reconcile_once). 그래도 가는 중인 요청이 그보다 늦게 도착하는 것까지 막지는 못한다."""
     if pg_status in (SUCCEEDED, "refunded"):
         return SUCCEEDED
     if pg_status in (DECLINED, VOIDED):

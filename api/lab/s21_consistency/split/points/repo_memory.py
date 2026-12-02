@@ -21,7 +21,8 @@ class MemoryLedger:
     def revoke(self, rental_id: int, member_id: int) -> str:
         with self._lock:
             award = self.rows.get((rental_id, domain.AWARD))
-            judged, points = domain.judge_revoke(award[1] if award else None, (rental_id, domain.REVOKE) in self.rows)
+            judged, points = domain.judge_revoke(award[1] if award else None, (rental_id, domain.REVOKE) in self.rows,
+                                                 award[0] if award else None, member_id)
             if judged != "insert":
                 return judged
             self.rows[(rental_id, domain.REVOKE)] = (member_id, points)

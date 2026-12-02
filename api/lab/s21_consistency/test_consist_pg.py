@@ -95,6 +95,17 @@ class RentalDedupePg(unittest.TestCase):
         self.repo.postpone_pay_key(a, "key-wait-0003")
         self.assertEqual([r.id for r in self.repo.stale_pay_keys(60, 1)], [b])
 
+    def test_settle_pay_key_updates_rental_and_request_together(self):
+        rid = self.repo.create_rental(7, 5, 500)[1].id
+        self.repo.set_pay_key(rid, "key-both-0001")
+        _, req = self.repo.add_payment_request(rid, 7, "key-both-0001")
+        taken = self.repo.take_pending_requests(5)[0]
+        self.repo.finish_payment_request(req.id, "unknown", None, taken.taken_at)
+        self.assertTrue(self.repo.settle_pay_key(rid, "key-both-0001", "succeeded", "ch_9"))
+        got = self.repo.get_rental(rid)
+        self.assertEqual((got.paid, got.charge_id, self.repo.get_payment_request(req.id).status), (True, "ch_9", "succeeded"))
+        self.assertFalse(self.repo.settle_pay_key(rid, "key-both-0001", "voided", None))     # 이미 냄: 지우지 않는다
+
     def test_failed_create_does_not_use_up_key(self):
         fp = rd.rental_fingerprint(1, 0, 0)
         self.repo.create_rental(7, 1, 0)
@@ -280,6 +291,11 @@ class PointsLedgerPg(unittest.TestCase):
 
     def setUp(self):
         self.repo.truncate()
+
+    def test_revoke_for_other_member_is_refused(self):
+        self.repo.award(40, 7, 100)
+        self.assertEqual(self.repo.revoke(40, 8), "member-mismatch")
+        self.assertEqual((self.repo.balance(7), self.repo.balance(8)), (100, 0))
 
     def test_concurrent_awards_count_once(self):
         out, errors = together(8, lambda i: self.repo.award(1, 7, 100))

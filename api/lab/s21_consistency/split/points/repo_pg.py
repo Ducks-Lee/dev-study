@@ -36,9 +36,13 @@ class PgLedger:
             conn.execute("TRUNCATE ledger RESTART IDENTITY")
 
     def _kinds(self, conn, rental_id: int) -> dict[str, int]:
+        return {k: p for k, (_, p) in self._rows(conn, rental_id).items()}
+
+    def _rows(self, conn, rental_id: int) -> dict[str, tuple[int, int]]:
+        """그 대여의 줄들 {종류: (회원, 포인트)}. 대여마다 advisory 잠금을 먼저 잡는다(같은 대여의 적립·회수를 줄 세움)."""
         conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (LOCK_SPACE, rental_id % 2_000_000_000))
-        rows = conn.execute("SELECT kind, points FROM ledger WHERE rental_id = %s", (rental_id,)).fetchall()
-        return {k: p for k, p in rows}
+        rows = conn.execute("SELECT kind, member_id, points FROM ledger WHERE rental_id = %s", (rental_id,)).fetchall()
+        return {k: (m, p) for k, m, p in rows}
 
     def award(self, rental_id: int, member_id: int, points: int) -> str:
         with self.pool.connection() as conn, conn.transaction():
@@ -52,8 +56,10 @@ class PgLedger:
 
     def revoke(self, rental_id: int, member_id: int) -> str:
         with self.pool.connection() as conn, conn.transaction():
-            kinds = self._kinds(conn, rental_id)
-            judged, points = domain.judge_revoke(kinds.get(domain.AWARD), domain.REVOKE in kinds)
+            rows = self._rows(conn, rental_id)
+            award = rows.get(domain.AWARD)
+            judged, points = domain.judge_revoke(award[1] if award else None, domain.REVOKE in rows,
+                                                 award[0] if award else None, member_id)
             if judged != "insert":
                 return judged
             conn.execute("INSERT INTO ledger (rental_id, member_id, kind, points) VALUES (%s, %s, 'revoke', %s)",
