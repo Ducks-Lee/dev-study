@@ -2,6 +2,8 @@
 
 한 모듈이 다른 모듈에 일을 맡길 때, 상대의 공개 창구를 직접 부르는 방식과 "이런 일이 일어났다"는 이벤트를 알리는 방식을 비교한다. 이 단원의 이벤트는 프로그램 하나 안에서만 오간다.
 
+이 단원에서 "직접 부른다"는 상대 모듈의 함수를 내 코드에서 불러 실행하고, 끝날 때까지 기다리는 것을 말한다. 보통은 상대 모듈을 import해서(다른 파일의 이름을 내 코드로 가져와서) 부른다. 조립하는 곳이 함수를 넘겨주면 import 없이도 직접 부를 수 있다. 풀이에서 주문 모듈이 단골인지 묻는 함수가 그 예다. 이벤트로 알리면 상대가 누구인지 몰라도 된다.
+
 ## 이 단원이 답하는 질문
 
 - Q11. 한 영역에서 일어난 일에 반응하는 영역이 늘 때마다, 처음 영역의 코드를 고쳐야 하는가?
@@ -21,7 +23,7 @@
 
 - 폴더: `code/s06_module_events/start/` (5단원 풀이와 같다)
 - 주문 모듈(`orders/service.py`)이 결제 모듈과 회원 모듈을 직접 import한다.
-- 이 단원의 규칙 파일에는 새 모듈 `notifications`와, 모든 모듈이 함께 쓰는 `shared` 폴더 규칙이 더해졌다. `shared`는 어느 모듈도 import하면 안 된다.
+- 이 단원의 규칙 파일에는 새 모듈 `notifications`와, 모든 모듈이 함께 쓰는 `shared` 폴더 규칙이 더해졌다. 다른 모듈은 `shared`를 가져다 써도 된다. 반대로 `shared`가 업무 모듈(`orders`, `payments` 등)을 import하는 것은 금지다. 함께 쓰는 도구가 특정 업무를 알면 안 되기 때문이다.
 
 ## 요구사항 추가와 불편한 점
 
@@ -33,7 +35,13 @@
 - 고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)
 - 불편했던 점: (직접 해 본 뒤 쓴다.)
 
-기존 함수와 클래스의 이름, 받는 값, 돌려주는 결과는 그대로 두고 기능만 더한다. 2번은 포인트가 쌓이는 시점이 바뀌므로 시작 코드의 테스트 하나(`test_order_earns_points_and_cancel_returns_them`)와 부딪힌다. 이 테스트는 2번을 넣을 때 함께 고친다.
+1번과 3번은 기존 함수와 클래스의 이름, 받는 값, 돌려주는 결과를 그대로 두고 기능만 더한다.
+
+2번은 기존 동작 자체를 바꾸는 요구사항이라 시작 코드의 테스트와 부딪힌다. 아래 테스트를 함께 고친다.
+
+- `test_order_earns_points_and_cancel_returns_them`: 주문 직후에 포인트가 쌓여 있기를 기대한다.
+- `test_refused_cancel_keeps_points_and_payment`: 제조 중인 주문에 포인트가 쌓여 있기를 기대한다.
+- `test_points_earn_and_revoke`: 회원 모듈의 `earn_points`와 `revoke_points`를 직접 부른다. 직접 부르는 방식으로 넣을 때는 이 두 함수를 그대로 쓸 수 있어서 통과한다. 이벤트 방식으로 다시 짜면서 두 함수를 없애면 이 테스트도 새로 써야 한다.
 
 ## 이 단원의 구조
 
@@ -55,23 +63,48 @@
 
 | 측정할 것 | 직접 부르는 방식 | 이벤트 방식 | 측정 방법 |
 |---|---|---|---|
-| 고친 파일 수 | | | `git diff --stat` |
-| 주문 모듈에서 고친 파일 수 | | | `git diff --stat`로 경로 확인 |
-| 주문 모듈이 import하는 다른 모듈의 수 | | | 아래 명령 |
-| 모듈 경계 위반 수 | | | `python tools/check_deps.py 폴더` |
-| 테스트 실행 시간 | | | `python -m unittest` |
+| 고친 파일 수 | | | 폴더 비교 (README의 측정 방법) |
+| 주문 모듈에서 고친 파일 수 | | | 폴더 비교 결과에서 파일 경로 확인 |
+| 주문 모듈이 import하는 다른 업무 모듈의 수 (`shared` 제외) | | | 아래 명령 |
+| 모듈 경계 위반 수 (검사한 파일 수도 함께) | | | `architecture` 폴더에서 `python tools/check_deps.py 폴더`. 새 매장 화면 모듈은 그 폴더의 `deps_rules.json`에서 `modules.names`와 `forbidden.shared` 두 목록에 먼저 이름을 더한다 |
+| 테스트 실행 시간 | | | 같은 테스트 묶음의 실행 시간 (README의 측정 방법) |
 
-주문 모듈이 import하는 다른 모듈은 `orders` 폴더에서 아래 명령으로 센다(Git Bash 기준).
+주문 모듈이 import하는 다른 업무 모듈은 `orders` 폴더에서 아래 명령으로 센다(Git Bash 기준). `from ... import` 문과 `import ...` 문을 모두 찾고, 하위 폴더까지 본다. 출력된 줄 하나가 모듈 하나다. 새 매장 화면 모듈의 이름이 `screen`이 아니면 명령의 `screen`을 그 이름으로 바꾼다.
 
 ```
-grep -hoE "^from (payments|members|notifications|reporting)" *.py | sort -u
+grep -rhoE "^\s*(from|import) (payments|members|notifications|reporting|screen)\b" --include="*.py" . | awk '{print $2}' | sort -u
 ```
+
+마지막에 `| wc -l`을 붙이면 줄 수(모듈 수)만 출력한다. 명령이 놓치는 모양의 import가 있을 수 있으니, 결과가 이상하면 파일을 열어 직접 확인한다.
 
 **해석**: (직접 해 본 뒤 쓴다.)
 
 ## 생각해 볼 것
 
-1. 풀이의 `test_events.py`에는 받는 쪽 하나가 오류를 내는 테스트가 있다. 이때 뒤에 등록된 받는 쪽은 실행되지 않고, 주문은 이미 "완료"로 저장되어 있다. 이 상태를 손님 입장에서 설명해 본다. 어떻게 고칠 수 있는가?
+1. 받는 쪽 하나가 오류를 내면 어떻게 되는지 직접 확인한다. 풀이 폴더(`code/s06_module_events/solution`)에서 아래 코드를 파일로 저장해 실행한다. 이 코드는 받는 쪽 목록의 맨 앞에 오류를 내는 함수를 넣는다(실습을 위해 이벤트 버스의 내부 목록을 직접 건드린다).
+
+```python
+from app import build_app
+from cli import handle
+from orders.api import OrderCompleted
+
+app = build_app()
+
+def broken(event):
+    raise RuntimeError("알림 서버 오류")
+
+app.bus._handlers[OrderCompleted].insert(0, broken)
+print(handle("order lee americano:1", app))
+print(handle("make 1", app))
+try:
+    print(handle("done 1", app))
+except RuntimeError as error:
+    print("오류:", error)
+for command in ["list", "points lee", "receipts"]:
+    print(handle(command, app))
+```
+
+   `list`, `points lee`, `receipts`에서 각각 무엇이 보이는지 적는다. 오류를 내는 함수를 목록의 맨 뒤에 넣으면 결과가 어떻게 달라지는지도 확인한다. 그 상태를 손님 입장에서 설명해 보고, 어떻게 고칠 수 있는지 적는다. 풀이의 `test_events.py`는 이 실습을 마친 뒤에 읽는다.
 2. 이벤트를 쓰면 "주문 완료 뒤에 무슨 일이 일어나는가"를 주문 모듈 코드만 보고는 알 수 없다. 이 단점을 무엇으로 보완할 수 있는가?
 3. 이벤트 버스는 메시지를 저장하지 않는다. 프로그램이 이벤트를 전달하는 도중에 꺼지면 무슨 일이 생기는가? 이 문제는 API 학습 14단원(작업 큐와 메시지 큐)과 22단원(이벤트 기반 설계)에서 다룬다.
 4. 결제를 이벤트로 바꾸면 어떤 문제가 생기는가?

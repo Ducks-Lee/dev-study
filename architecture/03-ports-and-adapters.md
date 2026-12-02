@@ -1,11 +1,18 @@
 # 3. 포트와 어댑터 구조
 
-업무 코드를 가운데 두고, 저장소나 외부 서비스 같은 바깥 기술은 "약속(포트)"과 "약속에 맞춘 연결 코드(어댑터)"로 갈아 끼우게 하는 구조다. 육각형 구조(헥사고날 아키텍처, Hexagonal Architecture)라고도 하고, 클린 아키텍처(Clean Architecture)도 같은 생각에서 나왔다.
+업무 코드를 가운데 두고, 바깥과 주고받는 길을 "약속(포트)"과 "약속에 맞춘 연결 코드(어댑터)"로 만들어 갈아 끼울 수 있게 하는 구조다. 육각형 구조(헥사고날 아키텍처, Hexagonal Architecture)라고도 한다.
+
+처음 제안한 Alistair Cockburn의 글에는 포트가 두 종류 있다.
+
+- 바깥에서 앱을 부르는 쪽의 포트(입력 포트): 이 예제에서는 글자 명령 처리 코드가 주문 기능을 부르는 길이다.
+- 앱이 바깥을 부르는 쪽의 포트(출력 포트): 이 예제에서는 주문 흐름이 저장소와 결제 업체를 부르는 길이다.
+
+이 단원은 출력 포트에 집중한다. 클린 아키텍처(Clean Architecture)와 양파 구조(Onion Architecture)는 "코드의 의존성이 바깥 기술에서 안쪽 업무 코드로 향하게 한다"는 비슷한 생각을 각자 다르게 정리한 것이다.
 
 ## 이 단원이 답하는 질문
 
 - Q5. 저장 방식(파일, DB)이나 외부 서비스(결제 업체)를 바꾸면 업무 흐름 코드도 고쳐야 하는가?
-- Q6. DB나 외부 서비스 없이 업무 흐름을 테스트할 수 있는가? 테스트는 몇 초 안에 끝나는가?
+- Q6. DB나 외부 서비스 없이 업무 흐름을 테스트할 수 있는가? 같은 테스트 묶음을 돌릴 때 몇 초 걸리는가?
 
 ## 해결하는 고민
 
@@ -30,9 +37,9 @@ python tools/check_deps.py code/s03_ports_adapters/start
 ## 요구사항 추가와 불편한 점
 
 - 추가할 요구사항
-  1. **저장소를 DB로 바꾼다**: JSON 파일 대신 SQLite DB에 저장한다. SQLite는 Python에 기본으로 들어 있다. 테스트는 파일을 만들지 않고 돌 수 있어야 한다. 힌트: `sqlite3.connect(":memory:")`
+  1. **저장소를 DB로 바꾼다**: JSON 파일 대신 SQLite DB에 저장한다. SQLite는 Python 표준 라이브러리의 `sqlite3` 모듈로 쓴다(대부분의 Python 배포판에 들어 있다). 새로 짜는 주문 흐름 테스트와 SQLite 저장소 테스트는 파일을 만들지 않고 돌 수 있어야 한다. 시작 코드에 있던 JSON 저장 테스트는 그대로 둔다. 힌트: `sqlite3.connect(":memory:")`. 메모리 DB는 연결마다 따로 생기므로, 저장소가 연결 하나를 계속 들고 있어야 한다. 기존 JSON 파일의 주문을 DB로 옮기는 일은 하지 않고, 빈 DB에서 시작한다.
   2. **결제를 한다**: 주문할 때 결제 업체에 결제를 요청하고, 결제 번호를 주문과 함께 저장한다. 결제가 거절되면 주문을 저장하지 않고 `결제 실패: (거절 이유)`를 돌려준다.
-  3. **결제 업체 두 곳**: 카드사 A와 간편결제 B 가운데 설정으로 골라 쓴다. 두 업체의 코드는 함수 이름과 돌려주는 모양이 서로 다르고, 우리가 고칠 수 없다고 가정한다. 두 업체의 코드는 풀이의 `infrastructure/payments.py` 윗부분("외부 업체가 준 코드라고 가정하는 부분")을 복사해 써도 된다.
+  3. **결제 업체 두 곳**: 카드사 A와 간편결제 B 가운데 설정으로 골라 쓴다. 예를 들어 서비스를 만드는 함수에 `payment="easy"`처럼 넘겨서 고른다. 두 업체의 코드는 함수 이름과 돌려주는 모양이 서로 다르고, 우리가 고칠 수 없다고 가정한다. 두 업체의 코드는 풀이의 `infrastructure/payments.py` 윗부분("외부 업체가 준 코드라고 가정하는 부분")을 복사해 써도 된다.
 - 고쳐야 했던 곳: (직접 해 본 뒤 쓴다.)
 - 불편했던 점: (직접 해 본 뒤 쓴다.)
 
@@ -44,10 +51,10 @@ python tools/check_deps.py code/s03_ports_adapters/start
 
 | 역할 | 하는 일 | 내 코드에서 맡은 곳 |
 |---|---|---|
-| 포트 (Port) | 저장소와 결제 서비스가 해 주어야 할 일을 약속으로 적는다. 도메인 계층에 둔다 | |
+| 포트 (Port) | 저장소와 결제 서비스가 해 주어야 할 일을 약속으로 적는다. 어느 계층에 둘지는 구현마다 다르다 | |
 | 어댑터 (Adapter) | 약속을 실제 기술로 지킨다. SQLite 저장소, 메모리 저장소, 결제 업체별 연결 코드가 여기에 있다 | |
 | 업무 흐름 (응용 계층) | 약속만 알고 흐름을 조립한다. 어떤 DB와 어떤 결제 업체를 쓰는지 모른다 | |
-| 조립하는 곳 (Composition Root) | 어떤 어댑터를 쓸지 정해서 업무 흐름에 넣어 준다. 바꿀 때는 이곳만 고친다 | |
+| 조립하는 곳 (Composition Root) | 어떤 어댑터를 쓸지 정해서 업무 흐름에 넣어 준다. 이미 만들어 둔 어댑터끼리 바꿀 때는 이곳에 넘기는 설정 값만 바꾸면 된다. 새 업체를 추가할 때는 그 업체의 어댑터를 새로 만들고, 이곳에도 고를 수 있게 더한다 | |
 
 2단원과 가장 크게 달라지는 것은 화살표 방향이다. 2단원에서는 응용 계층이 인프라 계층을 불렀다. 이 단원에서는 인프라 계층이 도메인 계층의 약속을 따른다. 이렇게 방향을 뒤집는 것을 의존성 역전이라고 한다.
 
@@ -55,13 +62,15 @@ python tools/check_deps.py code/s03_ports_adapters/start
 
 **비교용 요구사항**: "결제 업체를 하나 더 추가한다(계좌이체 C). 그리고 테스트에서는 결제 업체 대신 언제나 승인하는 가짜 결제를 쓴다."
 
+이 요구사항은 ① 위의 기본 요구사항 1–3을 직접 넣은 시작 코드 ② 풀이에 각각 넣는다. 처음 받은 시작 코드에는 결제 기능이 없으므로, 기본 요구사항을 넣은 뒤에 비교한다.
+
 | 측정할 것 | 시작 코드에 넣었을 때 | 풀이에 넣었을 때 | 측정 방법 |
 |---|---|---|---|
-| 고친 파일 수 | | | `git diff --stat` |
-| 고친 줄 수 | | | `git diff --stat` |
-| 응용 계층에서 고친 줄 수 | | | `git diff --stat` |
-| 테스트 실행 시간 | | | `python -m unittest` |
-| 의존 방향 위반 수 | 1개 (시작 상태) | 0개 (풀이 상태) | `python tools/check_deps.py 폴더` |
+| 고친 파일 수 | | | 폴더 비교 (README의 측정 방법) |
+| 고친 줄 수 | | | 폴더 비교 (README의 측정 방법) |
+| 응용 계층에서 고친 줄 수 | | | 폴더 비교 (README의 측정 방법) |
+| 테스트 실행 시간 | | | 같은 테스트 묶음의 실행 시간 (README의 측정 방법) |
+| 의존 방향 위반 수 (검사한 파일 수도 함께) | | | `architecture` 폴더에서 `python tools/check_deps.py 폴더` |
 | 파일이나 결제 업체 없이 테스트할 수 있는가 | | | 직접 확인 |
 
 **해석**: (직접 해 본 뒤 쓴다.)
@@ -102,4 +111,6 @@ python tools/check_deps.py code/s03_ports_adapters/start
 - Robert C. Martin, "The Clean Architecture": https://blog.cleancoder.com/uncle-bob/2012/08/13/the-clean-architecture.html
 - Martin Fowler, "Inversion of Control Containers and the Dependency Injection pattern": https://martinfowler.com/articles/injection.html
 - Python 공식 문서, `sqlite3`: https://docs.python.org/3/library/sqlite3.html
-- 『Architecture Patterns with Python』 2장(저장소)과 3장(결합도와 추상화): https://www.cosmicpython.com/book/preface.html
+- 『Architecture Patterns with Python』 2장(저장소): https://www.cosmicpython.com/book/chapter_02_repository.html
+- 『Architecture Patterns with Python』 3장(결합도와 추상화): https://www.cosmicpython.com/book/chapter_03_abstractions.html
+- Jeffrey Palermo, "The Onion Architecture": https://jeffreypalermo.com/2008/07/the-onion-architecture-part-1/

@@ -11,27 +11,34 @@
 <nav class="top"><a href="index.html">아키텍처 학습</a></nav>
 <h1>8. 하나로 둘 것인가, 나눌 것인가</h1>
 <p>프로그램을 하나로 둘지(모놀리식, 모듈러 모놀리식), 여러 서비스로 나눌지(마이크로서비스) 판단하는 기준을 정리한다.</p>
-<p>이 단원은 예제 코드 대신 판단 기준과 사례 정리가 중심이다. 실제로 서비스를 나누고 서비스끼리 통신하는 일은 <a href="../api/index.html">백엔드 API 학습</a> 20–22단원에서 직접 해 본다.</p>
+<p>이 단원은 예제 코드 대신 판단 기준과 사례 정리가 중심이다. 실제로 서비스를 나누고 서비스끼리 통신하는 일은 <a href="../api/index.html">백엔드 API 학습</a> 20–22단원에서 직접 해 볼 예정이다(이 문서를 쓴 시점에는 세 단원 모두 시작 전이다).</p>
 <h2>이 단원이 답하는 질문</h2>
 <ul>
 <li>Q15. 여러 서비스로 나누면 지금 겪는 어떤 문제가 풀리고, 어떤 문제가 새로 생기는가?</li>
 <li>Q16. 나눈다면 어디를 경계로 삼는가? 지금의 모듈 경계를 그대로 써도 되는가?</li>
 </ul>
 <h2>해결하는 고민</h2>
-<p>7단원까지 카페 주문 서비스는 프로그램 하나 안에서 모듈로 나뉘어 있다. 모듈끼리의 호출은 함수 호출이라서 실패할 일이 거의 없고, 배포도 한 번에 한다.</p>
+<p>7단원까지 카페 주문 서비스는 프로그램 하나 안에서 모듈로 나뉘어 있다. 모듈끼리의 호출은 함수 호출이라서 네트워크를 거치지 않고, 배포도 한 번에 한다. 그래서 연결이 끊기거나 네트워크 때문에 늦어지는 일은 없다. 다만 부른 함수가 끝날 때까지 기다리고, 그 함수 안에서 오류가 나는 일은 지금도 생길 수 있다.</p>
 <p>서비스가 커지면 "모듈을 별도 서비스로 떼어 내야 하는가"라는 질문이 나온다. 떼어 내면 풀리는 문제도 있지만, 함수 호출이 네트워크 호출로 바뀌면서 새 문제가 생긴다.</p>
 <h2>한 줄 답</h2>
 <blockquote>
 <p>(직접 해 본 뒤 쓴다.)</p>
 </blockquote>
 <h2>판단 기준</h2>
-<p>아래 표의 "확인할 것"에 답해 보고, 나누는 쪽으로 기우는 답이 많을 때 나누기를 검토한다. 기준 하나만으로 정하지 않는다.</p>
+<p>나누는 쪽으로 기우는 답의 개수로 정하지 않는다. 예를 들어 표의 세 기준이 나누는 쪽을 가리켜도, 떼어 낸 서비스를 운영할 사람이 없으면 당장 나누기 어렵다. 그래서 표를 보기 전에 아래 네 가지를 먼저 쓴다.</p>
+<ol>
+<li>지금 풀려는 문제는 무엇인가?</li>
+<li>그 문제의 원인을 확인했는가? 확인한 방법은 무엇인가?</li>
+<li>지금 구조(프로그램 하나) 안에서 먼저 해 볼 수 있는 변경은 무엇인가?</li>
+<li>나눈 뒤 그 서비스의 배포와 장애 대응을 누가 맡는가?</li>
+</ol>
+<p>그다음 아래 표의 "확인할 것"을 하나씩 따져 본다.</p>
 <table>
 <thead>
 <tr>
 <th>기준</th>
 <th>확인할 것</th>
-<th>나누는 쪽으로 기우는 답</th>
+<th>나누는 쪽으로 기우는 답의 예</th>
 </tr>
 </thead>
 <tbody>
@@ -46,12 +53,12 @@
 <td>한 영역은 하루에 여러 번, 다른 영역은 한 달에 한 번 배포한다</td>
 </tr>
 <tr>
-<td>부하</td>
+<td>부하 (한꺼번에 몰리는 요청의 양)</td>
 <td>한 영역만 요청이 몰리는가?</td>
 <td>한 영역만 서버를 크게 늘려야 한다</td>
 </tr>
 <tr>
-<td>장애 격리</td>
+<td>장애 격리 (한 곳의 고장이 다른 곳으로 번지지 않게 막기)</td>
 <td>한 영역의 장애가 전체를 멈추면 안 되는가?</td>
 <td>통계가 멈춰도 주문은 받아야 한다</td>
 </tr>
@@ -62,7 +69,7 @@
 </tr>
 <tr>
 <td>운영 역량</td>
-<td>서비스 여러 개를 배포하고, 관측하고, 장애에 대응할 사람과 도구가 있는가?</td>
+<td>서비스 여러 개를 배포하고 장애에 대응할 사람과 도구가 있는가? 서비스가 남긴 기록을 보고 어디서 늦어지거나 실패했는지 찾을 수 있는가(관측)?</td>
 <td>이미 있다</td>
 </tr>
 <tr>
@@ -73,6 +80,7 @@
 </tbody>
 </table>
 <h2>나누면 새로 생기는 일</h2>
+<p>아래 "더 공부할 곳"의 API 학습 단원은 대부분 아직 시작 전이고, 다룰 예정이다.</p>
 <table>
 <thead>
 <tr>
@@ -105,7 +113,13 @@
 </tbody>
 </table>
 <h2>연습</h2>
-<p>카페 주문 서비스가 아래 세 상황으로 커졌다고 가정한다. 상황마다 "하나로 둔다 / 모듈러 모놀리식으로 둔다 / 일부를 떼어 낸다" 가운데 하나를 고르고, 위 판단 기준으로 이유를 쓴다. 떼어 낸다면 어느 모듈을 떼어 낼지도 쓴다.</p>
+<p>카페 주문 서비스가 아래 세 상황으로 커졌다고 가정한다. 상황마다 아래 세 가지 가운데 하나를 고르고, 위 판단 기준으로 이유를 쓴다. 떼어 낸다면 어느 모듈을 떼어 낼지도 쓴다.</p>
+<ul>
+<li>기술 역할별 구조(4단원까지의 모양)로 둔다</li>
+<li>업무 모듈로 나누되 한 번에 배포한다(모듈러 모놀리식)</li>
+<li>일부 모듈을 따로 배포하는 서비스로 떼어 낸다</li>
+</ul>
+<p>상황 설명에 빠진 정보가 있으면 "더 확인할 것"에 적는다. 어떤 사실이 확인되면 판단이 바뀌는지도 "판단을 뒤집을 조건"에 적는다. 확인하지 못한 채 가정한 것은 근거 종류를 "추측"으로 둔다.</p>
 <ol>
 <li>매장 3곳, 개발자 2명, 하루 주문 1,000건.</li>
 <li>전국 매장 200곳, 개발 팀 5개(주문, 결제, 회원, 통계, 매장 화면). 월말마다 통계 계산 때문에 주문 처리가 느려진다.</li>
@@ -118,11 +132,15 @@
 <th>고른 구조</th>
 <th>떼어 낼 모듈</th>
 <th>이유</th>
+<th>더 확인할 것</th>
+<th>판단을 뒤집을 조건</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>1</td>
+<td></td>
+<td></td>
 <td></td>
 <td></td>
 <td></td>
@@ -132,25 +150,30 @@
 <td></td>
 <td></td>
 <td></td>
+<td></td>
+<td></td>
 </tr>
 <tr>
 <td>3</td>
 <td></td>
 <td></td>
 <td></td>
+<td></td>
+<td></td>
 </tr>
 </tbody>
 </table>
-<p>1단원의 연습 4번에서 정한 품질 기준 순위와 이 답이 맞는지도 확인한다.</p>
+<p>1단원의 연습 4번에서 정한 품질 기준 순위와 이 답이 맞는지도 확인한다. 이 연습부터는 1단원에서 뺐던 "따로 배포할 수 있음"도 기준에 넣는다.</p>
 <h2>실제 사례</h2>
 <p>아래 칸은 직접 찾아 읽고 채운다. 출처 링크를 함께 적는다.</p>
 <table>
 <thead>
 <tr>
 <th>회사</th>
-<th>무엇을 했는가</th>
+<th>실제로 바꾼 구성요소</th>
 <th>왜 그렇게 했는가</th>
 <th>결과</th>
+<th>회사 규모와 팀 수</th>
 <th>출처</th>
 </tr>
 </thead>
@@ -161,15 +184,18 @@
 <td></td>
 <td></td>
 <td></td>
-</tr>
-<tr>
-<td></td>
-<td></td>
-<td></td>
-<td></td>
 <td></td>
 </tr>
 <tr>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td></td>
 <td></td>
 <td></td>
 <td></td>
@@ -180,10 +206,11 @@
 </table>
 <p>찾아볼 곳 힌트</p>
 <ul>
-<li>나눴다가 다시 합친 사례: Amazon Prime Video 기술 블로그의 2023년 글(영상 품질 감시 서비스를 하나로 합쳐 비용을 줄인 이야기), Segment의 "Goodbye Microservices"(2018년)</li>
+<li>나눴다가 다시 합친 사례: Amazon Prime Video 기술 블로그의 2023년 글. Prime Video 전체가 아니라 영상과 음성 품질을 감시하는 구성요소 하나를 합쳐 그 구성요소의 비용을 줄인 이야기다. "Prime Video Tech 2023 monitoring"으로 찾는다</li>
+<li>나눴다가 다시 합친 사례: Segment의 "Goodbye Microservices"(2018년): <a href="https://www.twilio.com/en-us/blog/developers/best-practices/goodbye-microservices">https://www.twilio.com/en-us/blog/developers/best-practices/goodbye-microservices</a></li>
 <li>하나로 두되 모듈로 나눈 사례: 5단원 참고 자료의 Shopify 글</li>
 <li>나눈 사례: 국내 배달, 쇼핑, 금융 회사의 기술 블로그에서 "마이크로서비스 전환"으로 찾아본다</li>
-<li>사례를 읽을 때는 "그 회사의 팀 수와 규모"를 함께 적는다. 규모가 다르면 같은 결론이 나오지 않는다</li>
+<li>사례를 읽을 때는 "그 회사의 팀 수와 규모"와 "실제로 바꾼 구성요소"를 함께 적는다. 규모가 다르면 같은 결론이 나오지 않는다. 글에서 팀 수를 밝히지 않았으면 "공개 자료에서 확인 못 함"으로 적는다</li>
 </ul>
 <h2>얻는 것과 포기하는 것</h2>
 <table>
@@ -226,10 +253,10 @@
 </ul>
 <h2>참고 자료</h2>
 <ul>
-<li>James Lewis, Martin Fowler, "Microservices": https://martinfowler.com/articles/microservices.html</li>
-<li>Martin Fowler, "Monolith First": https://martinfowler.com/bliki/MonolithFirst.html</li>
-<li>Martin Fowler, "Microservice Premium" (나누는 데 드는 추가 비용): https://martinfowler.com/bliki/MicroservicePremium.html</li>
-<li>Microsoft, 아키텍처 스타일 안내: https://learn.microsoft.com/azure/architecture/guide/architecture-styles/</li>
+<li>James Lewis, Martin Fowler, "Microservices": <a href="https://martinfowler.com/articles/microservices.html">https://martinfowler.com/articles/microservices.html</a></li>
+<li>Martin Fowler, "Monolith First": <a href="https://martinfowler.com/bliki/MonolithFirst.html">https://martinfowler.com/bliki/MonolithFirst.html</a></li>
+<li>Martin Fowler, "Microservice Premium" (나누는 데 드는 추가 비용): <a href="https://martinfowler.com/bliki/MicroservicePremium.html">https://martinfowler.com/bliki/MicroservicePremium.html</a></li>
+<li>Microsoft, 아키텍처 스타일 안내: <a href="https://learn.microsoft.com/azure/architecture/guide/architecture-styles/">https://learn.microsoft.com/azure/architecture/guide/architecture-styles/</a></li>
 </ul>
 </main>
 </body>
