@@ -34,6 +34,7 @@
   순서가 달라질 수 있고, 메모리 저장소(파이썬 문자열 비교)와 순서를 맞추기도 어렵다. 인덱스도 같은 규칙으로 만든다(0004)
 """
 
+import logging
 import os
 import threading
 from contextlib import contextmanager
@@ -224,14 +225,6 @@ class PgRepository:
                     if hint is not None:
                         # 무엇이든 썼으면 트랜잭션 번호가 붙어 있다(읽기만 했으면 NULL)
                         wrote = conn.execute("SELECT pg_current_xact_id_if_assigned() IS NOT NULL AS w").fetchone()["w"]
-                if wrote:
-                    hint.wrote = True
-                    if self.replicas.ryw == "lsn":
-                        # 커밋한 뒤 WAL 을 넣은 위치(insert). 이 위치까지 적용한 복제본은 이 쓰기를 본다. 쓰기 위치(pg_current_wal_lsn)는
-                        # synchronous_commit=off 면 커밋 기록이 아직 버퍼에만 있어 그보다 앞설 수 있다(교차검토 14번). 다른 요청의 쓰기가
-                        # 더해져 이 쓰기보다 뒤를 가리킬 수는 있다(더 기다릴 뿐 틀리지는 않는다)
-                        lsn = parse_lsn(conn.execute("SELECT pg_current_wal_insert_lsn()::text AS l").fetchone()["l"])
-                        hint.write_lsn = lsn if hint.write_lsn is None else max(hint.write_lsn, lsn)
             except psycopg.OperationalError as e:
                 # 16단계: 소켓이 끊기면 DB 가 오류 코드를 보낼 수 없어 sqlstate 가 없다. 그때 psycopg 가 연결을 깨졌다고(broken)
                 # 표시했는지를 예외에 붙인다. main.connection_lost 는 오류 코드나 이 표시가 있을 때만 "연결 끊김"으로 본다
@@ -240,6 +233,26 @@ class PgRepository:
                 raise
             finally:
                 self.local.conn = None
+            if wrote:
+                # 여기까지 왔으면 커밋은 끝났다. 아래 토큰 받아 오기는 커밋 결과와 따로 다룬다(2회차 교차검토 1번): 실패해도 예외를 내지
+                # 않는다. 예외를 내면 이미 커밋한 쓰기가 "처리 안 됨, 다시 보내라"로 답해지고 서비스는 캐시 무효화에 닿지 못한다
+                hint.wrote = True
+                if self.replicas.ryw == "lsn":
+                    self._record_write_lsn(conn, hint)
+
+    def _record_write_lsn(self, conn, hint) -> None:
+        """커밋한 뒤 WAL 을 넣은 위치(insert)를 hint 에 적는다. 이 위치까지 적용한 복제본은 이 쓰기를 본다. 쓰기 위치(pg_current_wal_lsn)는
+        synchronous_commit=off 면 커밋 기록이 아직 버퍼에만 있어 그보다 앞설 수 있다(교차검토 14번). 다른 요청의 쓰기가 더해져
+        이 쓰기보다 뒤를 가리킬 수는 있다(더 기다릴 뿐 틀리지는 않는다).
+        받아 오지 못하면 lsn_missing 을 켠다. 표현 계층은 그 요청의 응답에서 토큰 헤더를 빼고 sticky 쿠키를 대신 준다
+        (앞선 트랜잭션의 토큰만 보내면 이 쓰기를 덮지 못하는 위치를 주게 된다)."""
+        try:
+            lsn = parse_lsn(conn.execute("SELECT pg_current_wal_insert_lsn()::text AS l").fetchone()["l"])
+        except (psycopg.Error, ValueError):
+            logging.getLogger("library.read_routing").warning("커밋 뒤 WAL 위치를 받아 오지 못함(토큰 대신 쿠키)", exc_info=True)
+            hint.lsn_missing = True
+            return
+        hint.write_lsn = lsn if hint.write_lsn is None else max(hint.write_lsn, lsn)
 
     # --- 19단계: 읽기 나누기 ---
     def wants_fresh(self, kind: str) -> bool:
@@ -259,6 +272,10 @@ class PgRepository:
         - 복제본에 연결하지 못하거나 읽다가 DB 오류가 나면 회로 차단기에 알리고 주 DB 에서 다시 돌린다(읽기라 두 번 돌려도 된다)
         - 복제본에서는 행을 잠그지 않는다(복제본은 읽기 전용이라 SELECT … FOR UPDATE 가 오류다)"""
         if getattr(self.local, "conn", None) is not None:
+            if getattr(self.local, "on_replica", False) and READ_POLICY[kind] == PRIMARY:
+                # 복제본 읽기 안에서 "늘 주 DB" 읽기(auth 등)를 부르면 빌린 복제본 연결을 그대로 쓰게 된다. 정책을 건너뛰지 않게 막는다
+                # (2회차 교차검토 10번). 조회 함수가 보안 판단 읽기를 부르면 버그다
+                raise RuntimeError(f"복제본 읽기 안에서는 주 DB 전용 읽기({kind})를 부를 수 없다")
             return fn()
         if self.replicas is None:
             with self.transaction(track=False):
@@ -272,26 +289,32 @@ class PgRepository:
             token = node.breaker.before_call(self.replicas.clock())
         except CircuitOpen:
             return self._read_primary(fn, "replica_error")
+        # 주 DB 로 다시 읽어야 하면 이유만 적어 두고, 복제본 연결을 돌려준 뒤 예외 처리 범위 밖에서 한 번만 읽는다(2회차 교차검토 2번:
+        # 범위 안에서 읽으면 주 DB 읽기의 실패가 복제본 실패로 잡혀 주 DB 를 한 번 더 부르고, 그동안 복제본 연결도 붙잡는다)
+        fallback = None
         try:
             with node.pool.connection(timeout=self.replicas.pool_timeout) as conn:
                 if decision.check_lsn is not None:
                     row = conn.execute("SELECT pg_last_wal_replay_lsn()::text AS l").fetchone()
                     if row["l"] is None or parse_lsn(row["l"]) < decision.check_lsn:
-                        node.breaker.on_success(token)
-                        return self._read_primary(fn, "token_unmet")
-                self.local.conn, self.local.on_replica = conn, True
-                try:
-                    with conn.transaction():
-                        result = fn()
-                finally:
-                    self.local.conn, self.local.on_replica = None, False
+                        fallback = "token_unmet"
+                if fallback is None:
+                    self.local.conn, self.local.on_replica = conn, True
+                    try:
+                        with conn.transaction():
+                            result = fn()
+                    finally:
+                        self.local.conn, self.local.on_replica = None, False
         except (psycopg.OperationalError, PoolTimeout) as e:
             node.breaker.on_failure(self.replicas.clock(), e, token)
-            return self._read_primary(fn, "replica_error")
+            fallback = "replica_error"
         except BaseException:
             node.breaker.on_success(token)   # 업무 오류(찾지 못함 등)는 복제본이 제대로 답한 것이다
             raise
-        node.breaker.on_success(token)
+        else:
+            node.breaker.on_success(token)
+        if fallback is not None:
+            return self._read_primary(fn, fallback)
         self.replicas.counts.add(decision.target, decision.reason)
         return result
 

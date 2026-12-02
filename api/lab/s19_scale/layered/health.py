@@ -130,9 +130,12 @@ class _ReplicaCollector:
         for (target, reason), value in sorted(rs.counts.snapshot().items()):
             reads.add_metric([target, reason], value)
         yield reads
-        # 교차검토 17번: 마지막 확인 값만 내면 확인이 멈춘(답 없는) 복제본도 1 로 남는다. 지금 읽기를 보낼 수 있는가(살아 있음,
-        # 회로 닫힘, 확인이 1초 안)로 낸다. 지연 상한은 읽기마다 따로 보므로 여기에 넣지 않는다
-        up = GaugeMetricFamily("replica_up", "지금 이 복제본으로 읽기를 보낼 수 있는가(1/0, 지연 상한은 따로)", labels=["replica"])
+        # 교차검토 17번: 마지막 확인 값만 내면 확인이 멈춘(답 없는) 복제본도 1 로 남는다. 그래서 "최근 상태 확인이 성공했고, 그 확인이
+        # 멈추지 않았고(1초 안), 회로 차단기가 열려 있지 않음"을 낸다. 2회차 교차검토 8번: 이것은 "읽기를 보낼 수 있다"와 같지 않다.
+        # ① 지연 상한은 읽기마다 따로 본다(WAL 을 받지 못해 지연을 모르면 1 이어도 라우터는 lagging 으로 뺀다: replica_lag_ms 가 -1)
+        # ② 반쯤 열린 회로가 시험 요청 하나를 보내는 중이면 1 이어도 다음 요청은 거절한다(replica_breaker_state 가 1)
+        up = GaugeMetricFamily("replica_up", "최근 상태 확인 성공, 확인이 멈추지 않음, 회로 열림 아님(1/0). 지연 상한과 반쯤 열린 회로의 "
+                               "시험 중 여부는 replica_lag_ms, replica_breaker_state 로 본다", labels=["replica"])
         lag = GaugeMetricFamily("replica_lag_ms", "복제본 지연(밀리초, 모르면 -1)", labels=["replica"])
         breaker = GaugeMetricFamily("replica_breaker_state", "복제본 회로 차단기(0 닫힘, 1 반쯤 열림, 2 열림)", labels=["replica"])
         for s in rs.status():

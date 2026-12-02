@@ -10,6 +10,7 @@
 실행 (s19_scale 폴더에서): python -W ignore -m unittest test_book_cache_api -v
 """
 
+import dataclasses
 import logging
 import unittest
 
@@ -64,6 +65,24 @@ class CachedBooks(unittest.TestCase):
         self.assertNotEqual(self.c.get("/v2/books/1").json()["title"], "고친 제목")   # 표시 없는 요청: 캐시의 옛 판
         self.repo.wants_fresh = lambda kind: kind == "book"
         self.assertEqual(self.c.get("/v2/books/1").json()["title"], "고친 제목")      # 표시 있는 요청: 캐시를 건너뜀
+
+    def test_fresh_request_does_not_trust_date_or_max_age(self):
+        # 19단계 2회차 교차검토 4번 재현: 같은 초 안에 고치면 날짜(Last-Modified, 초 단위)가 그대로라 If-Modified-Since 만 보낸
+        # 요청에 304 가 나간다(옛 본문을 계속 쓰게 된다). 표시 있는 요청은 날짜 조건을 믿지 않고, 응답도 max-age 없이 no-cache 로 준다
+        self.s.http = dataclasses.replace(self.s.http, max_age=60)
+        changed = self.c.patch("/v2/books/1", json={"title": "고친 제목"}, headers=self.admin)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        same_second = changed.headers["last-modified"]        # 고치기 전 판이 같은 초였다면 클라이언트가 가진 날짜와 같다
+        plain = self.c.get("/v2/books/1", headers={"If-Modified-Since": same_second})
+        self.assertEqual((plain.status_code, plain.headers["cache-control"]), (304, "max-age=60"))   # 표시 없는 요청: 9단계 그대로
+        self.repo.wants_fresh = lambda kind: kind == "book"
+        fresh = self.c.get("/v2/books/1", headers={"If-Modified-Since": same_second})
+        self.assertEqual(fresh.status_code, 200)
+        self.assertEqual(fresh.json()["title"], "고친 제목")
+        self.assertEqual(fresh.headers["cache-control"], "no-cache")
+        # 판 번호 ETag 는 판마다 달라 믿을 수 있다: 같은 판이면 표시가 있어도 304
+        again = self.c.get("/v2/books/1", headers={"If-None-Match": fresh.headers["etag"]})
+        self.assertEqual((again.status_code, again.headers["cache-control"]), (304, "no-cache"))
 
     def test_delete_then_404(self):
         self.c.get("/v2/books/3")

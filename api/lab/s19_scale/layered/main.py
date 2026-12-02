@@ -1197,18 +1197,18 @@ def create_app(mode: str = "path", trust_request_id: bool | None = None) -> Fast
         now = time.time()
         consistency = read_routing.Consistency(
             min_lsn=read_routing.parse_read_after(request.headers.getlist(read_routing.READ_AFTER_HEADER)) if ryw == "lsn" else None,
-            primary_until=read_routing.parse_sticky(request.cookies.get(read_routing.STICKY_COOKIE), now, sticky_window)
-            if ryw == "sticky" else None)
+            # 쿠키는 lsn 방식에서도 읽는다: 토큰을 받아 오지 못한 쓰기에는 쿠키를 대신 준다(2회차 교차검토 1번)
+            primary_until=read_routing.parse_sticky(request.cookies.get(read_routing.STICKY_COOKIE), now, sticky_window))
         hint = read_context.ReadHint(consistency)
         token = read_context.read_hint_var.set(hint)
         try:
             response = await call_next(request)
         finally:
             read_context.read_hint_var.reset(token)
-        if hint.wrote and ryw == "sticky":
+        if hint.wrote and (ryw == "sticky" or hint.lsn_missing):
             response.set_cookie(read_routing.STICKY_COOKIE, read_routing.sticky_value(time.time(), sticky_window),
                                 max_age=max(1, math.ceil(sticky_window)), path="/", httponly=True, secure=True, samesite="lax")
-        if hint.write_lsn is not None and ryw == "lsn":
+        if hint.write_lsn is not None and ryw == "lsn" and not hint.lsn_missing:
             response.headers[read_routing.WRITE_LSN_HEADER] = read_routing.format_lsn(hint.write_lsn)
         return response
 

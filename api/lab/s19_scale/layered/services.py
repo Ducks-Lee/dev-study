@@ -109,6 +109,10 @@ class LibraryService:
             self.repo.count_books(filt) if with_total else None))
         return NumberedPage(rows[:page_size], len(rows) > page_size, total)
 
+    def wants_fresh(self, kind: str) -> bool:
+        """이 요청이 kind 읽기에서 자기 쓰기 읽기 표시를 가졌는가(표현 계층이 HTTP 캐시 헤더를 정할 때 묻는다)."""
+        return self.repo.wants_fresh(kind)
+
     def get_book(self, book_id: int) -> Book:
         """읽기 전용 조회. 캐시가 있으면 캐시를 먼저 본다(없거나 만료면 DB 에서 읽어 넣는다)."""
         if self.book_cache is None or self.repo.wants_fresh("book"):

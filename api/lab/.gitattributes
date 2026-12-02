@@ -1,0 +1,7 @@
+# 컨테이너 안에서 읽거나 실행하는 파일은 Windows 에서 내려받아도(core.autocrlf=true) 줄 끝을 LF 로 둔다.
+# 셸 스크립트가 CRLF 면 컨테이너의 sh 가 "\r" 때문에 실패한다(19단계 load/pg/*.sh)
+*.sh text eol=lf
+Dockerfile text eol=lf
+Caddyfile text eol=lf
+*.js text eol=lf
+*.sql text eol=lf

@@ -93,11 +93,24 @@ def make_secrets() -> None:
 class Stack:
     def __init__(self, tag: str):
         self.tag = tag
-        self.settings: dict[str, str] = {}
+        self.base_settings: dict[str, str] = {}   # 묶음 전체 설정(DB_CPUS 등). up_apps 가 바꾸지 않는다
+        self.settings: dict[str, str] = {}        # 서버 설정. up_apps 가 바꾼다
         self.apps: tuple[str, ...] = APPS
 
     def env(self) -> dict[str, str]:
-        return {"APP_TAG": self.tag, **self.settings}
+        # 19단계 2회차 교차검토 13번: 전에는 up_apps 가 settings 를 통째로 바꿔 DB_CPUS 가 빠졌다. 그 뒤 DB 를 다시 만드는 명령이
+        # 있었다면 기본값(1코어)으로 만들어졌을 것이다. 묶음 설정은 따로 두고 늘 넘긴다
+        return {"APP_TAG": self.tag, **self.base_settings, **self.settings}
+
+    def db_cpus(self) -> dict[str, float | None]:
+        """DB 노드마다 실제 컨테이너의 CPU 제한(docker inspect 의 NanoCpus, 코어). 컨테이너가 없거나 제한이 없으면 None.
+        선언값(DB_CPUS)은 묶음을 만들 때만 먹는다. 이미 있는 묶음에서 앱만 다시 만들면 DB 는 예전 제한 그대로라 실제 값을 함께 적는다."""
+        out: dict[str, float | None] = {}
+        for node in DB_NODES:
+            cid = self.compose("ps", "-q", node, check=False).stdout.strip()
+            raw = run(["docker", "inspect", "--format", "{{.HostConfig.NanoCpus}}", cid], check=False).stdout.strip() if cid else ""
+            out[node] = int(raw) / 1e9 if raw.isdigit() and int(raw) > 0 else None
+        return out
 
     def image_id(self) -> str:
         """지금 서버가 쓰는 이미지의 ID(앞 12글자). 태그는 내용 해시라 같은 태그면 같은 내용이지만, 실제로 만든 이미지도 함께 적는다."""

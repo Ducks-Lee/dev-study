@@ -485,8 +485,14 @@ def build_router(get_library: Callable[[], LibraryService], get_auth: Callable[[
         """9단계: 판 번호 ETag. 책을 읽은 뒤 ETag 만 비교하므로, 304 면 본문을 만들지(직렬화하지) 않는다. DB 조회는 200 과 같다."""
         book = svc.get_book(book_id)
         current = validators_of(book)
-        headers = {"ETag": str(current.etag), "Cache-Control": http_cache.cache_control(get_http().max_age)}
-        outcome = http_cache.evaluate("GET", request.headers, current)
+        # 19단계: 방금 쓴 사람의 읽기(sticky 쿠키나 LSN 토큰이 있는 요청)는 HTTP 캐시가 옛 본문을 다시 쓰지 않게 한다(2회차 교차검토 4번).
+        # ① 응답을 max-age 없이 no-cache 로 준다(이 응답을 쓸 때마다 확인하게) ② 날짜 조건(If-Modified-Since)으로는 304 를 주지 않는다
+        # (같은 초 안에 고친 판을 날짜로는 가려낼 수 없다). 판 번호 ETag(If-None-Match)는 판마다 달라 그대로 믿는다.
+        # 표시를 받기 전에 저장한 max-age 응답은 클라이언트가 서버에 묻지 않고 쓸 수 있다. 이것은 서버가 막지 못한다(문서의 한계)
+        fresh = svc.wants_fresh("book")
+        headers = {"ETag": str(current.etag),
+                   "Cache-Control": "no-cache" if fresh else http_cache.cache_control(get_http().max_age)}
+        outcome = http_cache.evaluate("GET", request.headers, current, trust_dates=not fresh)
         if outcome == NOT_MODIFIED:
             return Response(status_code=304, headers=headers)  # 304 에는 Last-Modified 를 넣지 않는다(ETag 가 있으면, RFC 9110 15.4.5)
         if outcome == FAILED:

@@ -39,6 +39,8 @@ class Placement(unittest.TestCase):
             sharding.even_map(0)
         with self.assertRaises(ValueError):
             sharding.rebalance(sharding.even_map(3), 2)
+        with self.assertRaises(ValueError):
+            sharding.rebalance(sharding.even_map(3), sharding.BUCKETS + 1)   # 2회차 교차검토 15번: 칸 수(64)보다 많은 샤드
 
 
 class Ids(unittest.TestCase):
@@ -48,9 +50,20 @@ class Ids(unittest.TestCase):
         self.assertEqual(sharding.shard_of_id(sharding.global_id(3, 77)), 3)
 
     def test_range(self):
-        for bad in ((-1, 1), (64, 1), (0, 0)):
-            with self.assertRaises(ValueError):
+        for bad in ((-1, 1), (64, 1), (0, 0), (1, 2 ** 57)):   # 2회차 교차검토 15번: 2^57 이면 PostgreSQL bigint(2^63-1)를 넘는다
+            with self.assertRaises(ValueError, msg=bad):
                 sharding.global_id(*bad)
+        self.assertEqual(sharding.global_id(63, 2 ** 57 - 1), 2 ** 63 - 1)   # bigint 에 들어가는 가장 큰 번호
+
+
+def fetcher(shards):
+    """샤드마다 정렬된 행 목록을 가진 가짜 샤드. merge_page 가 부른 n 을 기록한다."""
+    asked = []
+
+    def fetch(i, n):
+        asked.append(n)
+        return shards[i][:n]
+    return fetch, asked
 
 
 class Merge(unittest.TestCase):
@@ -61,22 +74,33 @@ class Merge(unittest.TestCase):
         ref = sorted(rows)
         cursor, got = None, []
         while True:
-            per = [[Row(k, v) for k, v in sh if cursor is None or k > cursor][:11] for sh in shards]
-            page, cursor = merge_page(per, 10)
+            fetch, _ = fetcher([[Row(k, v) for k, v in sh if cursor is None or k > cursor] for sh in shards])
+            page, cursor = merge_page(fetch, 3, 10)
             got += [(r.key, r.value) for r in page]
             if cursor is None:
                 break
         self.assertEqual(got, ref)
 
+    def test_asks_each_shard_for_one_extra_row(self):
+        # 2회차 교차검토 14번 재현: 옛 함수는 "샤드마다 limit 개"를 받으라고 적었다. 한 샤드에 2건, limit 1 이면 1건만 받아
+        # 다음 쪽이 없다고(None) 답했다. 이제 함수가 직접 limit+1 개를 묻는다
+        fetch, asked = fetcher([[Row((1,), "a"), Row((2,), "b")]])
+        page, cursor = merge_page(fetch, 1, 1)
+        self.assertEqual(([r.value for r in page], cursor, asked), (["a"], (1,), [2]))
+
+    def test_shard_returning_too_many_rows_rejected(self):
+        with self.assertRaises(ValueError):
+            merge_page(lambda i, n: [Row((k,), k) for k in range(n + 1)], 1, 2)
+
     def test_descending(self):
-        per = [[Row((5,), "a"), Row((1,), "b")], [Row((4,), "c")]]
-        page, cursor = merge_page(per, 2, descending=True)
+        fetch, _ = fetcher([[Row((5,), "a"), Row((1,), "b")], [Row((4,), "c")]])
+        page, cursor = merge_page(fetch, 2, 2, descending=True)
         self.assertEqual([r.value for r in page], ["a", "c"])
         self.assertEqual(cursor, (4,))
 
     def test_unsorted_input_rejected(self):
         with self.assertRaises(ValueError):
-            merge_page([[Row((2,), 1), Row((1,), 2)]], 5)
+            merge_page(lambda i, n: [Row((2,), 1), Row((1,), 2)], 1, 5)
 
 
 if __name__ == "__main__":

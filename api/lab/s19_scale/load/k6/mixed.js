@@ -11,13 +11,13 @@
 //   LOGIN_SHARE=0 이면 로그인 2% 를 목록으로 보낸다
 // MIX=read 면 읽기만(목록 60%, 저자 20%, 책 한 권 20%)
 //
-// 응답을 나눠 센다(outcome 지표의 cls 꼬리표):
+// 응답을 나눠 센다(outcome_ms 지표의 cls 꼬리표. 값은 걸린 시간):
 //   ok(2xx·3xx), client(그 밖의 4xx), r429(요청 수 제한), shed(503 overloaded: 서버가 덜어 냄),
 //   app5xx(서버가 만든 5xx. problem 의 type 을 type 꼬리표로), proxy5xx(본문이 problem 이 아닌 5xx: 프록시가 만든 502·503 등),
 //   neterr(응답을 받지 못함: 연결 실패, 시간 초과)
 
 import http from 'k6/http';
-import { Counter } from 'k6/metrics';
+import { Counter, Trend } from 'k6/metrics';
 import exec from 'k6/execution';
 
 const BASE = 'https://localhost';
@@ -29,7 +29,7 @@ const MIX = __ENV.MIX || 'default';
 const TIMEOUT = __ENV.TIMEOUT || '10s';               // 클라이언트가 기다리는 최대 시간. 넘으면 neterr
 const LOGIN_SHARE = parseFloat(__ENV.LOGIN_SHARE || '0.02');  // 로그인 비율. 0 이면 그 몫을 목록으로 보낸다(병목 가려내기, 실험 3)
 
-const outcome = new Counter('outcome');
+const outcome = new Trend('outcome_ms');   // 값은 걸린 시간(ms). analyze.py 가 같은 줄에서 시작 시각을 구한다(19단계 2회차)
 const scenarioStart = new Counter('scenario_start');   // setup 이 끝난 시각(본 부하가 시작되는 시각). analyze.py 가 구간의 0초로 쓴다
 const arrival = new Counter('arrival');                 // 반복 하나가 시작된 시각(도착). 계단마다 실제로 보낸 반복 수를 센다
 
@@ -98,7 +98,7 @@ function classify(res, name) {
   } else {
     cls = 'ok';
   }
-  outcome.add(1, { cls, name, type, status: String(res.status) });
+  outcome.add(res.timings.duration, { cls, name, type, status: String(res.status) });
   return cls;
 }
 

@@ -117,7 +117,8 @@ def choose(policy: str, replicas: list[ReplicaView], c: Consistency, now: float,
     if not replicas:
         return Decision(PRIMARY, "no_replica")
     ryw_applies = policy == "replica_ryw" and ryw != "off"
-    if ryw_applies and ryw == "sticky" and c.primary_until is not None and now < c.primary_until:
+    # sticky 시각은 lsn 방식에서도 따른다(토큰을 받아 오지 못한 쓰기에 대신 준 쿠키. 2회차 교차검토 1번)
+    if ryw_applies and c.primary_until is not None and now < c.primary_until:
         return Decision(PRIMARY, "recent_write")
     alive = [r for r in replicas if r.healthy]
     if not alive:
@@ -160,14 +161,25 @@ WRITE_LSN_HEADER = "Books-Write-LSN"    # 응답: 이 쓰기가 끝난 주 DB �
 READ_AFTER_HEADER = "Books-Read-After"  # 요청: 이 위치까지 따라온 곳에서 읽어 달라
 
 
+# 입력 상한(2회차 교차검토 7번). 같은 이름 헤더를 여러 번 보낸 것까지 합쳐 센다. 정상 클라이언트는 응답에서 받은 값 하나를 보낸다.
+# 가장 긴 LSN 은 17자("FFFFFFFF/FFFFFFFF")라 8개를 쉼표와 공백으로 이어도 150자 안이다
+MAX_READ_AFTER_ITEMS = 8
+MAX_READ_AFTER_LENGTH = 256
+
+
 def parse_read_after(values: list[str]) -> int | None:
-    """요청 헤더 값(여러 개일 수 있다). 가장 큰 위치를 쓴다(여러 쓰기를 한 뒤 모두 보이게). 형식이 틀린 값은 버린다."""
+    """요청 헤더 값(여러 개일 수 있다). 가장 큰 위치를 쓴다(여러 쓰기를 한 뒤 모두 보이게). 형식이 틀린 값은 버린다.
+    전체 길이나 항목 수가 상한을 넘으면 헤더 전체를 버린다(토큰이 없는 요청처럼 복제본에서 읽는다)."""
+    if sum(len(v) for v in values) > MAX_READ_AFTER_LENGTH:
+        return None
+    parts = [part for v in values for part in v.split(",")]
+    if len(parts) > MAX_READ_AFTER_ITEMS:
+        return None
     best = None
-    for v in values:
-        for part in v.split(","):
-            try:
-                n = parse_lsn(part)
-            except ValueError:
-                continue
-            best = n if best is None or n > best else best
+    for part in parts:
+        try:
+            n = parse_lsn(part)
+        except ValueError:
+            continue
+        best = n if best is None or n > best else best
     return best

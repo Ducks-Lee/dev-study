@@ -107,6 +107,21 @@ class Lsn(unittest.TestCase):
         self.assertIsNone(rr.parse_read_after(["nope"]))
         self.assertIsNone(rr.parse_read_after([]))
 
+    def test_read_after_input_caps(self):
+        # 2회차 교차검토 7번 재현: 헤더 전체 길이와 항목 수에 상한이 없어, 큰 헤더 하나로 항목 수천 개를 파싱하게 할 수 있었다.
+        # 상한을 넘으면 헤더 전체를 버린다(토큰이 없는 요청처럼 다룬다). 정상 클라이언트는 응답에서 받은 값 하나를 보낸다
+        many = ", ".join(f"0/{i:X}" for i in range(1, rr.MAX_READ_AFTER_ITEMS + 2))
+        self.assertIsNone(rr.parse_read_after([many]))
+        self.assertIsNone(rr.parse_read_after(["0/1"] * (rr.MAX_READ_AFTER_ITEMS + 1)))   # 같은 이름 헤더를 여러 번 보내도 합쳐 센다
+        self.assertIsNone(rr.parse_read_after(["0/1" + " " * rr.MAX_READ_AFTER_LENGTH]))
+        ok = ", ".join(["FFFFFFFF/FFFFFFFF"] * rr.MAX_READ_AFTER_ITEMS)
+        self.assertEqual(rr.parse_read_after([ok]), (0xFFFFFFFF << 32) | 0xFFFFFFFF)   # 상한 안의 가장 긴 정상 값은 받는다
+
+    def test_cookie_counts_in_lsn_mode(self):
+        # 2회차 교차검토 1번: 토큰을 받아 오지 못한 쓰기에는 lsn 방식에서도 sticky 쿠키를 준다. 그 쿠키를 따른다
+        d = pick("replica_ryw", ryw="lsn", c=Consistency(primary_until=1003.0), now=1000.0)
+        self.assertEqual(d, rr.Decision("primary", "recent_write"))
+
     def test_replica_already_past_token(self):
         d = pick("replica_ryw", ryw="lsn", c=Consistency(min_lsn=150))
         self.assertEqual(d, rr.Decision("replica2", "replica"))   # replica1(100)은 토큰(150)에 못 미친다

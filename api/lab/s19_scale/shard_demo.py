@@ -125,17 +125,17 @@ def run(say) -> None:
         ref = sorted(rows, key=lambda r: (r[3], r[0]))
         cursor, pages, got, q0, fetched = None, 0, [], s.queries, 0
         while pages < 5:
-            per_shard = []
-            for i in range(SHARDS):
-                if cursor is None:
+            def fetch(i, n, after=cursor):
+                nonlocal fetched
+                if after is None:
                     res = s.q(i, "SELECT id, member_id, book_id, created_at FROM rentals ORDER BY created_at, id LIMIT %s",
-                              (PAGE + 1,)).fetchall()
+                              (n,)).fetchall()
                 else:
                     res = s.q(i, "SELECT id, member_id, book_id, created_at FROM rentals WHERE (created_at, id) > (%s, %s) "
-                                 "ORDER BY created_at, id LIMIT %s", (cursor[0], cursor[1], PAGE + 1)).fetchall()
+                                 "ORDER BY created_at, id LIMIT %s", (after[0], after[1], n)).fetchall()
                 fetched += len(res)
-                per_shard.append([sharding.Row((r[3], r[0]), r) for r in res])
-            page, cursor = sharding.merge_page(per_shard, PAGE)
+                return [sharding.Row((r[3], r[0]), r) for r in res]
+            page, cursor = sharding.merge_page(fetch, SHARDS, PAGE)   # 샤드마다 PAGE+1 개를 묻는다
             got += [r.value for r in page]
             pages += 1
             if cursor is None:

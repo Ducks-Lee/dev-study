@@ -7,10 +7,10 @@
 // 어느 책을 읽을지: 앞쪽 책일수록 자주 읽는 Zipf 분포(인기 순위 k 인 책의 확률이 1/k^S 에 비례). 기본 HOT_BOOKS=10000, S=1.0.
 //   이 설정이면 1위 책 하나가 요청의 약 10%, 상위 100권이 약 53%, 상위 1000권이 약 77% 를 받는다(아래 setup 이 계산해 로그로 남긴다).
 // HOT_BOOKS=1 이면 모든 요청이 책 1 하나로 간다(실험 0: 같은 행을 읽는 요청끼리 잠금을 기다리는지).
-// 도착 비율 방식(mixed.js 머리말과 같다). 응답을 나눠 세는 방법도 mixed.js 와 같다(outcome 지표의 cls 꼬리표).
+// 도착 비율 방식(mixed.js 머리말과 같다). 응답을 나눠 세는 방법도 mixed.js 와 같다(outcome_ms 지표의 cls 꼬리표).
 
 import http from 'k6/http';
-import { Counter } from 'k6/metrics';
+import { Counter, Trend } from 'k6/metrics';
 
 const BASE = 'https://localhost';
 const HOT_BOOKS = parseInt(__ENV.HOT_BOOKS || '10000');
@@ -19,7 +19,7 @@ const TIMEOUT = __ENV.TIMEOUT || '10s';
 const KIND = __ENV.KIND || 'detail';
 if (KIND !== 'detail' && KIND !== 'list') throw new Error(`모르는 KIND: ${KIND}`);
 
-const outcome = new Counter('outcome');
+const outcome = new Trend('outcome_ms');   // 값은 걸린 시간(ms). analyze.py 가 같은 줄에서 시작 시각을 구한다(19단계 2회차)
 const scenarioStart = new Counter('scenario_start');
 const arrival = new Counter('arrival');
 
@@ -83,7 +83,7 @@ function classify(res) {
     } else cls = 'proxy5xx';
   } else if (res.status >= 400) cls = 'client';
   else cls = 'ok';
-  outcome.add(1, { cls, name: KIND, type, status: String(res.status) });
+  outcome.add(res.timings.duration, { cls, name: KIND, type, status: String(res.status) });
 }
 
 export function setup() {

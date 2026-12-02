@@ -112,7 +112,8 @@ class Run:
             shift = t0_box[0] - rec.start
             self.marks = [(t + shift, m) for t, m in self.marks]
         say(f"  (기록 {self.name}: 이미지 {self.st.image_id()}, 설정 {json.dumps(self.st.settings, ensure_ascii=False, sort_keys=True)}, "
-            f"k6 {json.dumps(self.k6env, ensure_ascii=False)})")
+            f"k6 {json.dumps(self.k6env, ensure_ascii=False)}, DB CPU 선언 {self.st.base_settings.get('DB_CPUS', '-')} "
+            f"실제 {json.dumps(self.st.db_cpus(), sort_keys=True)})")
         return rec, before, after
 
 
@@ -235,9 +236,12 @@ WORKERS = "2"
 
 
 def exp_preflight_detail(st: stack.Stack) -> None:
-    """처음 고른 조건(책 한 권 읽기, DB 0.5코어). DB 가 먼저 막히지 않아 버렸다. 그 기록을 남기려고 둔다(DB_CPUS=0.5 로 묶음을 만들어야 같다)."""
-    say("[1-0a] 병목 확인(처음 고른 조건): 책 한 권 읽기, 캐시 끔, 복제본 0대(모든 읽기가 주 DB), DB 한 대 CPU 0.5코어, "
-        f"서버 두 대 × 작업 프로세스 {WORKERS}개 × CPU 2코어")
+    """처음 고른 조건(책 한 권 읽기, DB 0.5코어). DB 가 먼저 막히지 않아 버렸다. 그 기록을 남기려고 둔다.
+    2회차 교차검토 13번: 전에는 머리줄에 늘 "0.5코어"라고 적었다. 그러나 --reset 은 DB_CPUS(0.15)로 묶음을 만든다. 그래서 지금은
+    실제 컨테이너 제한을 적는다. 0.5코어 조건을 다시 보려면 DB_CPUS 를 0.5 로 바꾸고 --reset 으로 묶음을 새로 만들어야 한다."""
+    actual = st.db_cpus().get("db")
+    say(f"[1-0a] 병목 확인(처음 고른 조건): 책 한 권 읽기, 캐시 끔, 복제본 0대(모든 읽기가 주 DB), DB CPU 실제 {actual}코어"
+        f"(처음 기록은 0.5코어), 서버 두 대 × 작업 프로세스 {WORKERS}개 × CPU 2코어")
     _preflight(st, "preflight", DETAIL_RAMP)
 
 
@@ -256,7 +260,7 @@ def _preflight(st: stack.Stack, name: str, ramp: dict) -> None:
     steps = ramp_steps(rec, ramp)
     say_steps(steps)
     ok = analyze.last_ok(steps)
-    say(f"  → 기준(실패 1% 미만, p99 1초 미만)을 지킨 마지막 계단: {ok.target if ok else '없음'}/초")
+    say(f"  → 기준(실패율 1% 이하, p99 1초 이하, 못 보낸 반복 0)을 지킨 마지막 계단: {ok.target if ok else '없음'}/초")
     say(cpu_line(run))
     say(db_line(run, last(rec)))
     say()
@@ -353,22 +357,36 @@ def ryw_case(st: stack.Stack, label: str, delay_ms: int, sync: str = "", cache: 
     st.up_apps(BOOKS_BOOK_CACHE=cache, BOOKS_READ_REPLICAS="2", BOOKS_REPLICA_MAX_LAG_MS="10000", **settings)
     if cache != "off":
         flush_redis(st)
-    for n in NODES[1:]:
-        st.set_apply_delay(n, delay_ms)
-    sync_state = None
-    if sync:
-        st.set_sync_standby(sync)
-        time.sleep(0.5)
-        # 정말 동기로 바뀌었는지 주 DB 에서 확인한다(첫 실행에서는 서버에 synchronous_commit 설정이 전해지지 않아 동기 복제가 효과가 없었다)
-        sync_state = st.psql("SELECT string_agg(application_name || ' ' || sync_state, ', ' ORDER BY application_name) FROM pg_stat_replication")
-    time.sleep(1.5)
-    before = {a: stack.scrape(a) for a in st.apps}
     me, other = ApiClient(), ApiClient()
-    token = me.login()
-    other.headers = {"Authorization": f"Bearer {token}"}   # 같은 사람의 다른 기기: 로그인은 같고 쿠키·토큰 헤더는 없다
     patch_ms, get_ms, mine, others = [], [], 0, 0
     stale_titles = []
+    sync_state = None
+    left = None
+    # 2회차 교차검토 13번: 첫 설정 변경(적용 지연)부터 복구 범위에 넣는다. 전에는 로그인까지 성공해야 try 에 들어가,
+    # 그 사이에 실패하면 적용 지연과 동기 복제가 켜진 채로 남았다(동기 복제가 남으면 복제본이 멈출 때 주 DB 커밋이 끝없이 기다린다)
     try:
+        for n in NODES[1:]:
+            st.set_apply_delay(n, delay_ms)
+            # SHOW 는 단위를 바꿔 보여 준다(1000ms → 1s). pg_settings 의 setting 은 ms 숫자다. 설정 다시 읽기는 신호로 전해져
+            # 바로 다음 접속에는 아직 옛 값일 수 있어 2초까지 다시 본다
+            for _ in range(10):
+                got = st.psql("SELECT setting FROM pg_settings WHERE name = 'recovery_min_apply_delay'", n)
+                if got == str(int(delay_ms)):
+                    break
+                time.sleep(0.2)
+            if got != str(int(delay_ms)):
+                raise RuntimeError(f"{n} 의 적용 지연이 {delay_ms}ms 가 아니다: {got}")
+        if sync:
+            st.set_sync_standby(sync)
+            time.sleep(0.5)
+            # 정말 동기로 바뀌었는지 주 DB 에서 확인한다(첫 실행에서는 서버에 synchronous_commit 설정이 전해지지 않아 동기 복제가 효과가 없었다)
+            sync_state = st.psql("SELECT string_agg(application_name || ' ' || sync_state, ', ' ORDER BY application_name) FROM pg_stat_replication")
+            if sync_state != "replica1 sync, replica2 sync":
+                raise RuntimeError(f"동기 복제가 기대(replica1 sync, replica2 sync)와 다르다: {sync_state}")
+        time.sleep(1.5)
+        before = {a: stack.scrape(a) for a in st.apps}
+        token = me.login()
+        other.headers = {"Authorization": f"Bearer {token}"}   # 같은 사람의 다른 기기: 로그인은 같고 쿠키·토큰 헤더는 없다
         base = 101 + (uuid.uuid4().int % 5000) * 20
         for i in range(ROUNDS):
             book = base + i % 20
@@ -383,7 +401,6 @@ def ryw_case(st: stack.Stack, label: str, delay_ms: int, sync: str = "", cache: 
                 others += 1
             stale_titles.append((book, title))
         # 캐시를 켰으면: 적용 지연이 다 지난 뒤에도 캐시에 옛 값이 남았는가(다른 기기로 다시 읽어 본다)
-        left = None
         if cache != "off":
             time.sleep(delay_ms / 1000 + 2)
             # 같은 책을 두 번 고치므로(40번에 책 20권) 책마다 마지막에 고친 제목과 비교한다. 첫 실행은 첫 제목과도 비교해
@@ -557,7 +574,7 @@ def main() -> None:
     stack.make_secrets()
     tag = stack.content_tag()
     st = stack.Stack(tag)
-    st.settings = {"DB_CPUS": DB_CPUS}
+    st.base_settings = {"DB_CPUS": DB_CPUS}
     if args.down:
         st.down()
         return

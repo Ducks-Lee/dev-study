@@ -152,10 +152,13 @@ def _joined(headers: Mapping, name: str) -> str | None:
     return headers.get(name)
 
 
-def evaluate(method: str, headers: Mapping, current: Validators | None) -> str:
+def evaluate(method: str, headers: Mapping, current: Validators | None, trust_dates: bool = True) -> str:
     """요청의 조건 헤더를 RFC 9110 13.2.2 순서로 확인한다. current 가 None 이면 지금 표현이 없다(자원이 없음).
     읽을 수 없는 조건 헤더: If-Match 는 거짓(412), If-None-Match 는 참(그냥 처리), 날짜 헤더는 무시한다.
-    각 규칙의 "Otherwise"(목록이 아니면)와 "올바른 날짜가 아니면 무시한다"를 그대로 따른 것이다."""
+    각 규칙의 "Otherwise"(목록이 아니면)와 "올바른 날짜가 아니면 무시한다"를 그대로 따른 것이다.
+    19단계: trust_dates=False 면 GET 의 If-Modified-Since 를 보지 않는다(304 를 날짜로 주지 않는다). 날짜는 초 단위라 같은 초 안에
+    고친 판을 가려내지 못한다. 방금 쓴 사람의 읽기(자기 쓰기 읽기 표시가 있는 요청)에 쓴다(2회차 교차검토 4번).
+    날짜 조건을 보지 않으면 본문을 새로 줄 뿐이라(200) 틀린 답이 되지는 않는다."""
     safe = method in ("GET", "HEAD")
     if_match = _joined(headers, "if-match")
     if if_match is not None:
@@ -186,7 +189,7 @@ def evaluate(method: str, headers: Mapping, current: Validators | None) -> str:
             if matched:
                 return NOT_MODIFIED if safe else FAILED
         return PROCEED
-    if safe:
+    if safe and trust_dates:
         since = parse_http_date(_joined(headers, "if-modified-since"))
         if since is not None and current is not None and current.last_modified is not None:
             if to_second(current.last_modified) <= since:

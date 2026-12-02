@@ -19,6 +19,7 @@ class ReadHint:
     consistency: Consistency = field(default_factory=Consistency)
     wrote: bool = False              # 이 요청이 주 DB 에 쓰고 커밋했다
     write_lsn: int | None = None     # 그 뒤 주 DB 의 WAL 위치(lsn 방식일 때만 잰다)
+    lsn_missing: bool = False        # 커밋은 했지만 WAL 위치를 받아 오지 못했다(이 요청에는 토큰 대신 sticky 쿠키를 준다)
 
 
 read_hint_var: ContextVar[ReadHint | None] = ContextVar("read_hint", default=None)

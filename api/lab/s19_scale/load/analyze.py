@@ -2,7 +2,9 @@
 
 k6 의 CSV 기록(요청마다 한 줄씩, 여러 지표)에서 쓰는 줄
 - http_req_duration: 요청 하나가 걸린 시간(ms). 꼬리표 name(요청 종류), status(상태 코드. 0 이면 응답 없음)
-- outcome:           mixed.js 가 응답을 나눈 것. 꼬리표 cls(ok, client, r429, shed, app5xx, proxy5xx, neterr), type(problem 의 type)
+- outcome_ms:        스크립트가 응답을 나눈 것. 값은 그 요청이 걸린 시간(ms), 꼬리표 cls(ok, client, r429, shed, app5xx, proxy5xx, neterr),
+                     type(problem 의 type). 19단계 2회차부터. 같은 줄의 시각과 값으로 시작 시각을 구한다
+- outcome:           그 전 기록의 분류(값은 늘 1). 걸린 시간이 없어 같은 요청의 http_req_duration 줄과 잇는다(parse 의 설명)
 - dropped_iterations: 보낼 사용자(VU)가 모자라 시작하지 못한 반복(부하 도구 쪽 한계)
 - scenario_start:    mixed.js 의 setup 이 끝난 시각. 본 부하가 시작되는 때라 구간의 0초로 쓴다(이 줄이 없는 옛 기록은 첫 요청 시각)
 - arrival:           반복 하나가 시작된 시각
@@ -18,6 +20,7 @@ k6 의 CSV 기록(요청마다 한 줄씩, 여러 지표)에서 쓰는 줄
 - 부하 도구가 정한 비율을 보내지 못함(dropped_iterations > 0). 계단 부하에서는 계단을 오르는 2초까지 포함해 센다
 """
 
+import bisect
 import csv
 import gzip
 import math
@@ -68,10 +71,15 @@ def seconds(raw: str) -> float:
 
 
 def parse(path: str) -> Record:
+    """k6 CSV 를 읽는다.
+    옛 기록의 outcome 줄에는 걸린 시간이 없다. 같은 이름·상태의 http_req_duration 줄 가운데 아직 잇지 않았고 outcome 보다 늦지 않게 끝난
+    것 중 가장 늦게 끝난 것과 잇는다(스크립트는 응답을 받은 바로 뒤에 outcome 을 더한다). 19단계 2회차 교차검토 11번 전에는 시각까지
+    정확히 같아야 이었다. 두 줄의 시각이 1ms 만 달라도 잇지 못해 끝난 시각을 시작 시각으로 써서, 20초에 시작한 10초짜리 시간 초과가
+    30초 구간에 들어갔다. 같은 이름·상태의 요청이 같은 때 여러 개 끝나면 서로 바뀔 수 있다(걸린 시간이 비슷해 구간은 거의 같다)."""
     rec = Record()
     opener = gzip.open if str(path).endswith(".gz") else open
-    # outcome 줄에는 걸린 시간이 없다. 같은 요청의 http_req_duration 줄(같은 시각·이름·상태, 바로 앞에 적힌다)에서 시작 시각을 가져온다
-    pending: dict[tuple[str, str, str], list[float]] = {}
+    # (name, status) → 아직 잇지 않은 요청들의 (끝난 시각, 시작 시각). 끝난 시각 순으로 둔다
+    pending: dict[tuple[str, str], list[tuple[float, float]]] = {}
     with opener(path, "rt", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             name = row["metric_name"]
@@ -86,11 +94,15 @@ def parse(path: str) -> Record:
                 ms = float(row["metric_value"])
                 start = t - ms / 1000
                 rec.requests.append(Request(start, row["name"], int(row["status"] or 0), ms))
-                pending.setdefault((row["timestamp"], row["name"], row["status"]), []).append(start)
+                bisect.insort(pending.setdefault((row["name"], row["status"]), []), (t, start))
+            elif name == "outcome_ms":
+                tags = _tags(row["extra_tags"])
+                rec.outcomes.append((t - float(row["metric_value"]) / 1000, row["name"], tags.get("cls", ""), tags.get("type", "")))
             elif name == "outcome":
                 tags = _tags(row["extra_tags"])
-                starts = pending.get((row["timestamp"], row["name"], row["status"]))
-                start = starts.pop(0) if starts else t
+                waiting = pending.get((row["name"], row["status"]), [])
+                i = bisect.bisect_right(waiting, (t, math.inf)) - 1
+                start = waiting.pop(i)[1] if i >= 0 else t
                 rec.outcomes.append((start, row["name"], tags.get("cls", ""), tags.get("type", "")))
             elif name == "dropped_iterations":
                 rec.dropped.append((t, float(row["metric_value"])))

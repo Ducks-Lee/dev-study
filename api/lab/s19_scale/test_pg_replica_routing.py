@@ -16,6 +16,7 @@ experiment.py 의 실험이 부하 묶음에서 확인한다(results.txt).
 import logging
 import os
 import unittest
+from unittest import mock
 from urllib.parse import quote
 
 import psycopg
@@ -28,11 +29,35 @@ from layered.replicas import ReplicaSet
 from pg_support import TEST_URL, migrate, needs_pg
 
 STALE = "stale19"
+AHEAD = "ahead19"
 
 
-def replica_url(schema: str = STALE) -> str:
+def failing_sql(marker: str):
+    """marker 가 들어간 SQL 만 QueryCanceled(문장 취소)로 실패시키는 psycopg.Connection.execute 대신 함수."""
+    original = psycopg.Connection.execute
+
+    def execute(self, query, *args, **kwargs):
+        if marker in str(query):
+            raise psycopg.errors.QueryCanceled(f"시험: {marker} 취소")
+        return original(self, query, *args, **kwargs)
+    return mock.patch.object(psycopg.Connection, "execute", execute)
+
+
+def catch_up_replica() -> None:
+    """토큰을 넘은 복제본 흉내: ahead19 에 지금 주 DB 의 표를 복사하고, 적용 위치 함수(pg_last_wal_replay_lsn)를 "지금 주 DB 의
+    WAL 위치"를 돌려주는 함수로 가린다. 복제본 연결은 search_path 를 ahead19, pg_catalog 순으로 두어 이 함수가 먼저 잡히게 한다."""
+    with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {AHEAD}")
+        for table in ("books", "members", "rentals"):
+            conn.execute(f"DROP TABLE IF EXISTS {AHEAD}.{table}")
+            conn.execute(f"CREATE TABLE {AHEAD}.{table} AS SELECT * FROM public.{table}")
+        conn.execute(f"CREATE OR REPLACE FUNCTION {AHEAD}.pg_last_wal_replay_lsn() RETURNS pg_lsn LANGUAGE sql "
+                     f"AS 'SELECT pg_catalog.pg_current_wal_insert_lsn()'")
+
+
+def replica_url(schema: str = STALE, path: str | None = None) -> str:
     sep = "&" if "?" in TEST_URL else "?"
-    return TEST_URL + sep + "options=" + quote(f"-c search_path={schema},public", safe="")
+    return TEST_URL + sep + "options=" + quote(f"-c search_path={path or schema + ',public'}", safe="")
 
 
 def freeze_replica() -> None:
@@ -114,6 +139,42 @@ class Routing(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.repo.read("book", sneaky)
         self.assertEqual(self.repo.replicas.nodes["replica1"].breaker.failures, 0)
+
+    def test_nested_primary_read_inside_replica_read_is_refused(self):
+        # 2회차 교차검토 10번 재현: 복제본 읽기 안에서 read("auth") 를 부르면 이미 빌린 연결(복제본)을 그대로 써서
+        # "늘 주 DB" 정책을 건너뛰었다. 조회 함수가 보안 판단 읽기를 부르면 버그이므로 막는다
+        where = []
+        with self.assertRaises(RuntimeError):
+            self.repo.read("book", lambda: self.repo.read("auth", lambda: where.append(self.repo.local.on_replica)))
+        self.assertEqual(where, [])
+        # 같은 정책(복제본 가능)의 중첩 읽기는 같은 연결에서 돈다
+        self.assertIsNotNone(self.repo.read("book", lambda: self.repo.read("member", lambda: self.repo.peek_book(1))))
+
+    def test_token_unmet_primary_failure_runs_once(self):
+        # 2회차 교차검토 2번 재현: 토큰 미달 뒤 주 DB 읽기가 실패하면, 그 실패가 복제본 실패로 잡혀 주 DB 에서 한 번 더 돌았다
+        repo = make_repo("lsn")
+        calls = []
+
+        replica_pool = repo.replicas.nodes["replica1"].pool
+        lent = []
+
+        def fail_on_primary():
+            calls.append(getattr(repo.local, "on_replica", False))
+            stats = replica_pool.get_stats()
+            lent.append(stats.get("pool_size", 0) - stats.get("pool_available", 0))
+            raise psycopg.errors.QueryCanceled("시험: 주 DB 읽기 취소")
+        hint = read_context.ReadHint(read_routing.Consistency(min_lsn=2 ** 60))
+        token = read_context.read_hint_var.set(hint)
+        try:
+            with self.assertRaises(psycopg.errors.QueryCanceled):
+                repo.read("book", fail_on_primary)
+            self.assertEqual(calls, [False])                                    # 주 DB 에서 한 번만
+            self.assertEqual(repo.replicas.nodes["replica1"].breaker.failures, 0)   # 복제본 실패로 세지 않는다
+            self.assertEqual(repo.replicas.counts.snapshot(), {("primary", "token_unmet"): 1})
+            self.assertEqual(lent, [0])   # 주 DB 를 읽을 때 복제본 연결은 이미 돌려줬다
+        finally:
+            read_context.read_hint_var.reset(token)
+            repo.close()
 
     def test_business_error_is_not_replica_failure(self):
         def boom():
@@ -211,6 +272,18 @@ class WriteTracking(unittest.TestCase):
         self.assertLessEqual(hint.write_lsn, now)
         self.assertGreater(hint.write_lsn, 0)
 
+    def test_token_failure_keeps_committed_write(self):
+        # 2회차 교차검토 1번 재현: 커밋한 뒤 WAL 위치를 묻는 SQL 만 실패하면 transaction() 이 예외를 내어, 이미 커밋한 쓰기가
+        # 실패(재전송 권유)로 답해졌다. 커밋 결과와 토큰 받아 오기를 나눈다: 예외 없이 끝나고, 토큰은 없고, 빠졌다고 적는다
+        def write():
+            with self.repo.transaction():
+                self.repo._q("UPDATE books SET title = '토큰 실패 시험' WHERE id = 2")
+        with failing_sql("pg_current_wal_insert_lsn"):
+            hint = self.run_with_hint(write)
+        self.assertEqual((hint.wrote, hint.write_lsn, hint.lsn_missing), (True, None, True))
+        with psycopg.connect(TEST_URL) as conn:
+            self.assertEqual(conn.execute("SELECT title FROM books WHERE id = 2").fetchone()[0], "토큰 실패 시험")
+
     def test_wants_fresh_only_with_a_mark(self):
         # 캐시를 건너뛸지(교차검토 13번): 표시(sticky 시각, LSN 토큰)가 있고 자기 쓰기 읽기를 적용하는 읽기일 때만 참
         self.assertFalse(self.repo.wants_fresh("book"))   # 요청 문맥 없음
@@ -269,10 +342,11 @@ class ReadYourWritesApi(unittest.TestCase):
             os.environ["BOOKS_READ_YOUR_WRITES"] = self._env
         with psycopg.connect(TEST_URL, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA IF EXISTS {STALE} CASCADE")
+            conn.execute(f"DROP SCHEMA IF EXISTS {AHEAD} CASCADE")
 
-    def client(self, ryw: str) -> TestClient:
+    def client(self, ryw: str, url: str | None = None) -> TestClient:
         os.environ["BOOKS_READ_YOUR_WRITES"] = ryw
-        self.repo = make_repo(ryw)
+        self.repo = make_repo(ryw, url)
         services = make_services(self.repo)
         main.set_services(services)
         c = TestClient(main.create_app("path"), base_url="https://testserver")
@@ -330,6 +404,28 @@ class ReadYourWritesApi(unittest.TestCase):
         self.repo.replicas.nodes["replica1"].replay_lsn = read_routing.parse_lsn(token)
         res = c.get("/v2/books/1", headers={read_routing.READ_AFTER_HEADER: token})
         self.assertNotEqual(res.json()["title"], "방금 고친 제목")
+
+    def test_lsn_token_met_reads_replica(self):
+        # 2회차 교차검토 6번: 토큰을 넘은 복제본에서 실제로 읽는 길. 복제본(ahead19)은 고친 뒤의 표와 "토큰을 넘은 적용 위치"를 가진다
+        c = self.client("lsn", replica_url(path=f"{AHEAD},pg_catalog,public"))
+        catch_up_replica()
+        token = self.patch_title(c).headers[read_routing.WRITE_LSN_HEADER]
+        catch_up_replica()                                    # 복제본이 고친 것까지 따라옴
+        res = c.get("/v2/books/1", headers={read_routing.READ_AFTER_HEADER: token})
+        self.assertEqual(res.json()["title"], "방금 고친 제목")
+        counts = self.repo.replicas.counts.snapshot()
+        self.assertEqual(counts.get(("replica", "replica_checked")), 1, counts)   # 주 DB 로 가지 않았다
+        self.assertNotIn(("primary", "token_unmet"), counts)
+
+    def test_lsn_token_failure_falls_back_to_cookie(self):
+        # 2회차 교차검토 1번(API): 토큰을 받아 오지 못해도 커밋한 PATCH 는 200 이다. 토큰 헤더는 빼고, 대신 sticky 쿠키를 준다
+        c = self.client("lsn")
+        with failing_sql("pg_current_wal_insert_lsn"):
+            res = self.patch_title(c)
+        self.assertNotIn(read_routing.WRITE_LSN_HEADER.lower(), res.headers)
+        self.assertIn(read_routing.STICKY_COOKIE, res.cookies)
+        self.assertEqual(c.get("/v2/books/1").json()["title"], "방금 고친 제목")
+        self.assertEqual(self.repo.replicas.counts.snapshot().get(("primary", "recent_write")), 1)
 
 
 if __name__ == "__main__":

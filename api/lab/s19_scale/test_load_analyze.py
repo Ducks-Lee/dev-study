@@ -101,6 +101,27 @@ class ParseAndWindows(unittest.TestCase):
         w = analyze.window(rec, 0, 1)
         self.assertEqual((w.requests, w.classes, w.arrivals), (1, {"ok": 1}, 1))
 
+    def test_outcome_joins_request_even_when_timestamps_differ(self):
+        # 19단계 2회차 교차검토 11번 재현: outcome 줄의 시각이 같은 요청의 http_req_duration 줄보다 1ms 늦게 적히면, 시각이 정확히
+        # 같아야 잇던 옛 분석기는 걸린 시간을 찾지 못해 끝난 시각(10초 뒤)을 시작 시각으로 썼다. 그 사이에 끝난 다른 요청이 있어도
+        # (이름·상태가 다르면) 섞이지 않는다
+        rows = [row("scenario_start", BASE_MS, 1, name="", scenario=""),
+                row("http_req_duration", BASE_MS + 30_200, 10_000, status="0"),
+                row("http_req_duration", BASE_MS + 30_200, 5),
+                row("outcome", BASE_MS + 30_200, 1, extra="cls=ok&type="),
+                row("outcome", BASE_MS + 30_201, 1, status="0", extra="cls=neterr&type=")]
+        rec = analyze.parse(self.write(rows))
+        starts = {cls: round(t - rec.start, 3) for t, _, cls, _ in rec.outcomes}
+        self.assertEqual(starts, {"ok": 30.195, "neterr": 20.2})
+
+    def test_outcome_ms_carries_its_own_duration(self):
+        # 2회차부터의 k6 스크립트: 분류 지표(outcome_ms)가 걸린 시간을 값으로 가져, 같은 줄에서 시작 시각을 구한다
+        rows = [row("scenario_start", BASE_MS, 1, name="", scenario=""),
+                row("http_req_duration", BASE_MS + 30_200, 10_000, status="0"),
+                row("outcome_ms", BASE_MS + 30_203, 10_000, status="0", extra="cls=neterr&type=")]
+        rec = analyze.parse(self.write(rows))
+        self.assertEqual([(round(t - rec.start, 3), cls) for t, _, cls, _ in rec.outcomes], [(20.203, "neterr")])
+
     def steps_rows(self, slow_ms: float, second_count: int = 40) -> list[str]:
         """계단 두 개(올리는 2초 + 머무는 3초). 첫 계단은 빠르고, 둘째 계단은 slow_ms 걸린다(밀리초 시각)."""
         rows = [row("scenario_start", BASE_MS, 1, name="", scenario="")]
