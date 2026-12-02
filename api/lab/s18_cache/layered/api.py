@@ -386,7 +386,9 @@ def build_router(get_library: Callable[[], LibraryService], get_auth: Callable[[
         if current == 1 and "page_size" not in request.query_params:
             page_size = MAX_PAGE_SIZE  # 모양 1: 6단계 클라이언트는 page_size 를 모른다. 전체에 가깝게 상한만큼 준다
         filt, order = BookFilter(author, available), Sort.parse(sort)
-        cache_headers = {"Cache-Control": http_cache.cache_control(policy.max_age)}
+        # 18단계 2회차 교차검토 9번: available 필터는 대여·반납으로 바로 바뀌는 "남은 권수"로 고른다. max-age 를 켠 실험에서도
+        # 이 목록은 no-cache 로 보내 매번 서버에 확인하게 한다(서버는 ETag 가 같으면 304). 책 한 권과 다른 목록은 9단계 그대로
+        cache_headers = {"Cache-Control": http_cache.cache_control(0 if available is not None else policy.max_age)}
         if policy.list_etag == "summary":
             # 요약 ETag: 목록을 읽기 전에 한 줄 요약으로 확인한다. 커서는 먼저 검사한다(잘못된 커서가 304 로 가려지지 않게, RFC 9110 13.2.1)
             if cursor is not None:

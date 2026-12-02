@@ -645,7 +645,8 @@ def build_book_cache(cfg: CacheConfig):
     if cfg.kind == "redis":
         return BookCache(remote, cfg.settings)
     from .cache_tiered import TieredCacheStore
-    return BookCache(TieredCacheStore(MemoryCacheStore(cfg.local_items), remote, local_ttl=cfg.local_ttl), cfg.settings)
+    return BookCache(TieredCacheStore(MemoryCacheStore(cfg.local_items), remote, local_ttl=cfg.local_ttl,
+                                      floor_ttl=cfg.settings.tombstone_ttl), cfg.settings)
 
 
 def build_services_from_env() -> Services:
@@ -772,12 +773,14 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         with _build_lock:
-            repo = getattr(getattr(_services, "library", None), "repo", None)
-            if hasattr(repo, "close"):
-                repo.close()
+            # 18단계 2회차 교차검토 8번: 캐시를 먼저 닫는다(새 갱신을 받지 않고, 돌고 있는 갱신을 정한 시간까지 기다린 뒤 Redis 를 닫는다).
+            # 그다음에 DB 연결 묶음을 닫는다. 거꾸로 하면 뒤에서 도는 갱신이 닫힌 DB 묶음을 쓴다
             cache = getattr(getattr(_services, "library", None), "book_cache", None)
             if cache is not None:
                 cache.close()
+            repo = getattr(getattr(_services, "library", None), "repo", None)
+            if hasattr(repo, "close"):
+                repo.close()
             policy = getattr(_services, "http", None)
             for limiter in (getattr(policy, "limiter", None), getattr(policy, "login_limiter", None)):
                 store = getattr(limiter, "store", None)

@@ -65,6 +65,9 @@ return 0
 """
 
 
+INVALIDATE_TIMEOUT = 0.05   # 무효화 연결의 시간 제한(초). BOOKS_REDIS_TIMEOUT 의 기본값과 같다
+
+
 def prefix_for(env: str) -> str:
     return f"books:{env}:{SCHEMA}:"
 
@@ -103,10 +106,13 @@ class RedisCacheStore:
         self.prefix = prefix_for(env)
         self.channel = self.prefix + "invalidate"
         self.client = client or connect(url, timeout)
+        # 커밋 뒤 무효화는 요청을 붙잡는다. 시간 제한을 끈 실험(timeout=None, BOOKS_REDIS_TIMEOUT=off)에서도 무효화만은
+        # 기본 시간 제한(INVALIDATE_TIMEOUT)이 걸린 연결을 따로 쓴다. 실패하면 BookCache 가 기억했다가 뒤에서 다시 보낸다(2회차 6번)
+        self.write_client = self.client if (client is not None or timeout is not None) else connect(url, INVALIDATE_TIMEOUT)
         self.breaker = breaker
         self.clock = clock
         self._put = self.client.register_script(PUT_LUA)
-        self._invalidate = self.client.register_script(INVALIDATE_LUA)
+        self._invalidate = self.write_client.register_script(INVALIDATE_LUA)
         self._unlock = self.client.register_script(UNLOCK_LUA)
         self.failures = 0     # Redis 에 보냈다가 실패한 수
         self.short_circuited = 0  # 회로가 열려 보내지 않은 수
@@ -178,6 +184,8 @@ class RedisCacheStore:
 
     def close(self) -> None:
         self.client.close()
+        if self.write_client is not self.client:
+            self.write_client.close()
 
 
 class InvalidationListener:

@@ -24,7 +24,7 @@ import logging
 import random
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Callable
@@ -38,7 +38,9 @@ log = logging.getLogger("library.cache")
 
 PROTECTIONS = ("none", "lock", "xfetch", "swr")
 EVENTS = ("hit", "stale_served", "miss", "db_load", "put", "put_rejected", "coalesced", "lock_wait_hit", "lock_timeout",
-          "early_refresh", "background_refresh", "error", "invalidated", "invalidate_failed", "invalidate_retried")
+          "early_refresh", "background_refresh", "error", "invalidated", "invalidate_failed", "invalidate_retried",
+          "fill_too_old", "pending_bypass")
+_REDO = object()   # 합류한 요청에게 "결과가 없으니 직접 채워라"(뒤에서 도는 갱신이 잠금을 못 얻었거나 실패했을 때)
 
 
 @dataclass(frozen=True)
@@ -50,8 +52,12 @@ class CacheSettings:
     lock_poll: float = 0.01     # 그동안 몇 초마다 볼지
     xfetch_beta: float = 1.0
     tombstone_ttl: float = 60.0  # 무효화 표시를 남겨 두는 초. 커밋 전에 옛 판을 읽은 요청이 끝날 때까지는 남아야 한다
+    max_fill_age: float = 10.0   # DB 읽기를 시작한 뒤 이 초보다 늦게 돌아온 값은 캐시에 넣지 않는다(2회차 교차검토 3번).
+                                 # 표시 수명보다 짧아야, 표시가 사라진 뒤에 옛 판이 들어가는 일이 없다
 
     def __post_init__(self):
+        if not 0 < self.max_fill_age < self.tombstone_ttl:
+            raise ValueError("max_fill_age 는 0 보다 크고 tombstone_ttl 보다 작아야 한다")
         if self.protect not in PROTECTIONS:
             raise ValueError(f"protect 는 {PROTECTIONS} 중 하나여야 한다")
         if self.protect == "swr" and self.ttl.stale <= 0:
@@ -95,7 +101,7 @@ def key_of(book_id: int) -> str:
 class BookCache:
     def __init__(self, store: CacheStore, settings: CacheSettings, clock: Callable[[], float] = time.time,
                  rnd: Callable[[], float] = random.random, sleep: Callable[[float], None] = time.sleep,
-                 background: ThreadPoolExecutor | None = None):
+                 background: ThreadPoolExecutor | None = None, retry_interval: float | None = 1.0, retry_batch: int = 100):
         self.store = store
         self.settings = settings
         self.clock = clock
@@ -105,8 +111,13 @@ class BookCache:
         self._inflight: dict[str, Future] = {}
         self._refreshing: set[str] = set()
         self._lock = threading.Lock()
-        self._pending: dict[str, int] = {}   # 지우지 못한 무효화: 키 → 판. Redis 가 돌아오면 다시 보낸다
-        self._pending_tried = 0.0
+        self._pending: dict[str, int] = {}   # 지우지 못한 무효화: 키 → 판. 뒤에서 도는 스레드가 다시 보낸다
+        self._retry_interval = retry_interval  # None 이면 뒤에서 다시 보내지 않는다(시험이 retry_pending 을 직접 부른다)
+        self._retry_batch = retry_batch
+        self._retry_thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._closed = False
+        self._running: set[Future] = set()   # 뒤에서 도는 swr 갱신(닫을 때 정한 시간까지 기다린다)
         self._background = background
         if background is None and settings.protect == "swr":
             self._background = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cache-refresh")
@@ -114,14 +125,20 @@ class BookCache:
     # --- 읽기 ---
     def get(self, book_id: int, load: Callable[[], Book | None]) -> Book | None:
         """책 한 권. 캐시에 신선한 값이 있으면 그것을, 없으면 load()(DB)로 읽어 캐시에 넣고 준다. 없는 책이면 None."""
-        if self._pending:
-            self._retry_pending()
         key = key_of(book_id)
+        if self._pending and key in self._pending:
+            # 커밋은 됐는데 아직 지우지 못한 키다. 캐시에 옛 값이 있을 수 있으므로 믿지 않고 DB 에서 읽는다(넣지도 않는다).
+            # 다시 보내기는 뒤에서 도는 스레드가 한다. 상관없는 읽기가 쌓인 목록을 대신 보내며 기다리지 않는다(2회차 교차검토 6번)
+            self.stats.inc("pending_bypass")
+            return self._load(load)
         try:
             entry = self.store.get(key)
         except CacheUnavailable:
             self.stats.inc("error")
-            return self._load(load)  # 캐시가 없는 것처럼 DB 로. 넣기도 하지 않는다(어차피 실패한다)
+            # 캐시가 없는 것처럼 DB 로. 넣기도 하지 않는다(어차피 실패한다). 같은 프로세스의 같은 키는 한 번만 읽는다(2회차 6번)
+            if self.settings.protect == "none":
+                return self._load(load)
+            return self._single_flight(key, lambda: self._load(load))
         if entry is not None and not entry.is_tombstone:
             now = self.clock()
             state = cache_policy.freshness(entry.fresh_until, entry.stale_until, now)
@@ -154,12 +171,17 @@ class BookCache:
 
     def _load_and_put(self, key: str, load: Callable[[], Book | None]) -> Book | None:
         started = time.monotonic()
+        began = self.clock()
         book = self._load(load)
         load_ms = (time.monotonic() - started) * 1000
         if book is None:
             return None   # 없는 책은 넣지 않는다(부정 캐시는 하지 않는다. 18-cache.md "아직 모르는 것")
         ttl = self.settings.ttl
         now = self.clock()
+        if now - began > self.settings.max_fill_age:
+            # 너무 오래 걸린 읽기다. 그사이 커밋된 고치기의 무효화 표시가 이미 사라졌을 수 있다. 이 요청에는 주되 넣지 않는다
+            self.stats.inc("fill_too_old")
+            return book
         fresh = cache_policy.fresh_seconds(ttl, self.rnd())
         entry = CacheEntry(book.version, encode(book), now + fresh, now + fresh + ttl.stale, load_ms)
         try:
@@ -180,7 +202,8 @@ class BookCache:
                 self._inflight[key] = future
         if not leader:
             self.stats.inc("coalesced")
-            return future.result(timeout=30)
+            got = future.result(timeout=30)
+            return fill() if got is _REDO else got
         try:
             book = fill()
         except BaseException as e:
@@ -256,17 +279,23 @@ class BookCache:
 
     def _refresh_later(self, key: str, load: Callable[[], Book | None]) -> None:
         """swr: 뒤에서 한 번만 새로 채운다. 다른 서버와는 저장소 잠금으로 나눈다(못 얻으면 다른 서버가 채우는 중이다)."""
-        if not self._begin_refresh(key):
-            return
+        # 2회차 교차검토 8번: 이 갱신을 "진행 중인 읽기"로 올려 둔다. 그동안 완전히 만료되어 들어온 읽기는 잠금을 기다리다
+        # DB 를 한 번 더 읽지 않고 이 갱신의 결과에 합류한다
+        with self._lock:
+            if self._closed or key in self._refreshing or key in self._inflight:
+                return
+            self._refreshing.add(key)
+            future: Future = Future()
+            self._inflight[key] = future
 
         def run():
             token = None
+            result = _REDO
             try:
                 token = self.store.try_lock(key, self.settings.lock_ttl)
-                if token is None:
-                    return
-                self.stats.inc("background_refresh")
-                self._load_and_put(key, load)
+                if token is not None:   # 못 얻으면 다른 서버가 채우는 중이다
+                    self.stats.inc("background_refresh")
+                    result = self._load_and_put(key, load)
             except Exception:
                 log.warning("background refresh failed", exc_info=True)
             finally:
@@ -275,8 +304,26 @@ class BookCache:
                         self.store.unlock(key, token)
                     except CacheUnavailable:
                         pass
-                self._end_refresh(key)
-        self._background.submit(run)
+                with self._lock:
+                    self._inflight.pop(key, None)
+                    self._refreshing.discard(key)
+                future.set_result(result)
+        try:
+            submitted = self._background.submit(run)
+        except RuntimeError:   # 닫히는 중
+            with self._lock:
+                self._inflight.pop(key, None)
+                self._refreshing.discard(key)
+            future.set_result(_REDO)
+            return
+        if isinstance(submitted, Future):
+            with self._lock:
+                self._running.add(submitted)
+            submitted.add_done_callback(self._discard_running)
+
+    def _discard_running(self, f: Future) -> None:
+        with self._lock:
+            self._running.discard(f)
 
     # --- 무효화 ---
     def invalidate(self, book_id: int, min_version: int) -> None:
@@ -292,24 +339,39 @@ class BookCache:
                 if len(self._pending) > 10_000:
                     # 너무 오래 끊겼다. 가장 오래된 것부터 버린다(수명이 지나면 어차피 사라진다)
                     self._pending.pop(next(iter(self._pending)))
+                start = self._retry_interval is not None and self._retry_thread is None and not self._closed
+                if start:
+                    self._retry_thread = threading.Thread(target=self._retry_loop, name="cache-invalidation-retry",
+                                                          daemon=True)
+            if start:
+                self._retry_thread.start()
             log.warning("cache invalidation failed; will retry", extra={"cache_key": key})
 
-    def _retry_pending(self) -> None:
-        now = time.monotonic()
+    def _retry_loop(self) -> None:
+        """뒤에서 돈다. retry_interval 초마다 미뤄 둔 무효화를 retry_batch 개까지 보낸다(요청 경로에서 하지 않는다)."""
+        while not self._stop.wait(self._retry_interval):
+            if self._pending:
+                try:
+                    self.retry_pending(self._retry_batch)
+                except Exception:
+                    log.warning("pending invalidation retry failed", exc_info=True)
+
+    def retry_pending(self, limit: int) -> int:
+        """미뤄 둔 무효화를 먼저 들어온 것부터 limit 개까지 보낸다. 보낸 수를 돌려준다. 저장소가 아직 죽어 있으면 멈춘다."""
         with self._lock:
-            if now - self._pending_tried < 1.0 or not self._pending:
-                return
-            self._pending_tried = now
-            items = list(self._pending.items())
+            items = list(self._pending.items())[:limit]
+        sent = 0
         for key, version in items:
             try:
                 self.store.invalidate(key, version, self.settings.tombstone_ttl)
             except CacheUnavailable:
-                return
+                break
+            sent += 1
             self.stats.inc("invalidate_retried")
             with self._lock:
                 if self._pending.get(key) == version:
                     del self._pending[key]
+        return sent
 
     def pending(self) -> int:
         with self._lock:
@@ -320,8 +382,15 @@ class BookCache:
             self._pending.clear()
         self.store.clear()
 
-    def close(self) -> None:
+    def close(self, timeout: float = 5.0) -> None:
+        """새 갱신을 받지 않고, 기다리는 갱신은 버리고, 돌고 있는 갱신은 timeout 초까지만 기다린 뒤 저장소를 닫는다.
+        서버를 끌 때 DB 연결 묶음보다 먼저 부른다(main.lifespan). 2회차 교차검토 8번"""
+        with self._lock:
+            self._closed = True
+            running = set(self._running)
+        self._stop.set()
         if self._background is not None:
-            # 기다리는 갱신은 버리고, 돌고 있는 갱신(DB 읽기 하나)은 끝나기를 기다린 뒤 저장소를 닫는다(교차검토 9번)
-            self._background.shutdown(wait=True, cancel_futures=True)
+            self._background.shutdown(wait=False, cancel_futures=True)
+        if running:
+            wait(running, timeout=timeout)
         self.store.close()

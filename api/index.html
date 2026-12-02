@@ -1590,7 +1590,7 @@
 </tr>
 <tr>
 <td>18</td>
-<td>부하 묶음 실험 (books-cache 묶음을 지우고 새로 만든다. 실험만 61분 12초, 묶음 만들기 제외. 8454–8458, 5481번 포트를 쓴다)</td>
+<td>부하 묶음 실험 (books-cache 묶음을 지우고 새로 만든다. 실험만 61분 12초, 묶음 만들기 제외. 8454–8458, 5481번 포트를 쓴다. 실행마다 묶음 전용 Redis의 키를 모두 지운다(FLUSHALL). 다른 Redis를 가리키게 바꾸지 않는다)</td>
 <td><code>python experiment.py --reset idle readlock capacity capacity_fine capacity_warm workers modes redis_fault</code></td>
 </tr>
 <tr>

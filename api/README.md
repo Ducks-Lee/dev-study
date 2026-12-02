@@ -421,7 +421,7 @@ python -m pip install --user -r requirements.txt
 | 18 | 시험 (빠른 묶음. PostgreSQL·Redis 시험까지 모두 하려면 api-lab PostgreSQL과 Redis를 띄우고 `all`. Redis가 없으면 Redis 시험만 건너뛴다) | `python run_tests.py fast` |
 | 18 | 서버 실행 (캐시 설정은 `layered/main.py` 머리말. 예: Redis 캐시) | `$env:BOOKS_BOOK_CACHE="redis"; python -m uvicorn layered.main:app --port 8081 --http h11 --no-proxy-headers` |
 | 18 | 이 컴퓨터 실험 (api-lab의 PostgreSQL과 Redis를 쓴다. 약 7분. 결과는 `results.txt`) | `python experiment.py hitmodel race staleness stampede keysize` |
-| 18 | 부하 묶음 실험 (books-cache 묶음을 지우고 새로 만든다. 실험만 61분 12초, 묶음 만들기 제외. 8454–8458, 5481번 포트를 쓴다) | `python experiment.py --reset idle readlock capacity capacity_fine capacity_warm workers modes redis_fault` |
+| 18 | 부하 묶음 실험 (books-cache 묶음을 지우고 새로 만든다. 실험만 61분 12초, 묶음 만들기 제외. 8454–8458, 5481번 포트를 쓴다. 실행마다 묶음 전용 Redis의 키를 모두 지운다(FLUSHALL). 다른 Redis를 가리키게 바꾸지 않는다) | `python experiment.py --reset idle readlock capacity capacity_fine capacity_warm workers modes redis_fault` |
 | 18 | Toxiproxy 통로와 걸린 독 보기 | `curl.exe -s http://127.0.0.1:5481/proxies` |
 | 18 | 부하 묶음 내리기 (DB 볼륨까지 지운다) | `python experiment.py --down` |
 | 15 | 배포 실험 (books-prod 묶음의 DB 볼륨과 `deploy/state`(백업 포함)를 지우고 새로 만든다. 약 6–8분. 8443, 8481–8484번 포트를 쓴다) | `python experiment.py --reset` |

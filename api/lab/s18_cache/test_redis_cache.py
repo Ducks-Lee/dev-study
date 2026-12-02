@@ -189,6 +189,20 @@ class Tiered(unittest.TestCase):
         self.assertIsNone(t.local.get("book:1"))
 
 
+class Naming(unittest.TestCase):
+    """2회차 교차검토 4번: 키와 무효화 알림 채널 이름에 환경 이름과 값 모양의 판(v1)이 들어간다. Redis 없이 돈다.
+    Redis 의 pub/sub 채널은 논리 DB 번호(/0, /1)와 상관없이 같은 Redis 전체에서 나눠 쓰므로 채널에도 환경 이름이 있어야 한다."""
+
+    def test_key_and_channel_carry_env_and_schema(self):
+        s = RedisCacheStore("redis://127.0.0.1:1/0", "prod-a")
+        self.addCleanup(s.close)
+        self.assertEqual(s.prefix, "books:prod-a:v1:")
+        self.assertEqual(s.channel, "books:prod-a:v1:invalidate")
+        other = RedisCacheStore("redis://127.0.0.1:1/1", "prod-b")
+        self.addCleanup(other.close)
+        self.assertNotEqual(s.channel, other.channel)
+
+
 class SilentServer:
     """연결은 받지만 아무 답도 하지 않는 가짜 Redis(느리거나 멈춘 Redis 흉내). Redis 없이 돈다."""
 
@@ -239,6 +253,25 @@ class Outage(unittest.TestCase):
         clock[0] = 11                                # 쉬는 시간이 지나면 한 번 다시 시도한다
         cache.get(1, db.load)
         self.assertEqual(s.failures, 4)
+
+    def test_invalidate_is_bounded_even_with_timeout_off(self):
+        """2회차 6번: BOOKS_REDIS_TIMEOUT=off(실험 전용)여도 커밋 뒤 무효화가 요청을 끝없이 붙잡지 않는다."""
+        s = RedisCacheStore(self.url, ENV, timeout=None)
+        self.addCleanup(s.close)
+        done = []
+
+        def call():
+            try:
+                s.invalidate("book:1", 2, 60)
+            except CacheUnavailable:
+                done.append("unavailable")
+        t = threading.Thread(target=call, daemon=True)
+        started = time.monotonic()
+        t.start()
+        t.join(2)
+        self.assertFalse(t.is_alive(), "무효화가 2초 넘게 멈춰 있다")
+        self.assertEqual(done, ["unavailable"])
+        self.assertLess(time.monotonic() - started, 1.0)
 
     def test_unreachable_port_fails_fast(self):
         self.srv.close()

@@ -137,6 +137,8 @@ def cache_events(before: dict, after: dict, apps) -> dict[str, float]:
 def flush_redis(st: stack.Stack) -> None:
     """부하 묶음의 Redis 를 비운다(모드끼리 같은 조건: 빈 캐시에서 시작). 비밀번호는 표준 입력으로 넘겨 docker 명령줄과 오류 문장에
     남기지 않는다(교차검토 11번. 이 단계의 실험을 돌릴 때는 -e REDISCLI_AUTH=… 로 넘겨 docker 명령줄에 들어갔다)."""
+    # 경고: 부하 묶음 전용 Redis(books-cache 묶음의 redis)의 키를 모두 지운다(FLUSHALL). 다른 Redis 를 가리키게 바꾸지 말 것
+    print("경고: books-cache 묶음 전용 Redis 의 키를 모두 지운다(FLUSHALL)", file=sys.stderr)
     password = (stack.SECRETS / "redis_password").read_text(encoding="utf-8").rstrip("\n")
     # 줄바꿈 없이 보낸다(Windows 에서 글 모드 입력의 줄바꿈이 \r\n 이 되어 비밀번호 끝에 \r 이 붙는다)
     res = st.compose("exec", "-T", "redis", "sh", "-c", 'p=$(cat); REDISCLI_AUTH="$p" exec redis-cli --user api FLUSHALL',
@@ -619,11 +621,15 @@ STACK_EXPERIMENTS = {"idle": exp_idle, "readlock": exp_readlock, "capacity": exp
 EXPERIMENTS = {**STACK_EXPERIMENTS, **LOCAL_EXPERIMENTS}
 
 
+def commit() -> str:
+    return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=HERE).stdout.strip()
+
+
 def header(tag: str) -> list[str]:
     docker = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True).stdout.strip()
-    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=HERE).stdout.strip()
-    return [f"# 18단계 실험 결과 (마지막으로 돌린 때 {time.strftime('%Y-%m-%d %H:%M')})",
-            f"# 기준 커밋 {commit} 위의 커밋하지 않은 변경. 이미지 태그 {tag}(이미지에 들어가는 파일의 내용 해시)",
+    return [f"# 18단계 실험 결과 (마지막으로 돌린 때 {time.strftime('%Y-%m-%d %H:%M')}, 기준 커밋 {commit()}, 내용 해시 {tag})",
+            "# 실험마다 돌린 코드가 다를 수 있다. 절마다 첫 줄에 돌린 때, 기준 커밋(그 위의 커밋하지 않은 변경 포함), 내용 해시를 적었다",
+            "# 내용 해시 = 이미지에 들어가는 파일(layered/ 등)의 내용 해시. 서버 코드가 같으면 같다",
             f"# Docker {docker}, k6 1.4.2, 파이썬 {platform.python_version()}, CPU {os.cpu_count()}개(논리), 모두 이 컴퓨터 한 대",
             "# 부하 묶음: Caddy → 서버 두 대(CPU 2코어씩, uvicorn 작업 프로세스 하나씩) → Toxiproxy → PostgreSQL 17.12(CPU 4코어), Redis 8.2.11(CPU 1코어)",
             "# 부하 묶음 데이터: 책 200,000권, 회원 2,000명. 요청 수 제한 끔. 부하는 책 한 권 읽기(GET /v2/books/{id})만",
@@ -660,7 +666,7 @@ def main() -> None:
     for n in names:
         start = len(lines)
         t = time.monotonic()
-        say(f"(돌린 때 {time.strftime('%Y-%m-%d %H:%M')}" + (f", 이미지 {tag})" if n in STACK_EXPERIMENTS else ")"))
+        say(f"(돌린 때 {time.strftime('%Y-%m-%d %H:%M')}, 기준 커밋 {commit()} 위의 커밋하지 않은 변경, 내용 해시 {tag})")
         EXPERIMENTS[n](st)
         say(f"  (실험 {n}: {time.monotonic() - t:.0f}초 걸림)")
         say()

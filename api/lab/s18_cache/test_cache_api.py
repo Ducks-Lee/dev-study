@@ -117,6 +117,18 @@ class CacheApi:
         self.s.http.max_age = 60
         self.assertEqual(self.c.get("/v2/books/1").headers["cache-control"], "max-age=60")
 
+    def test_available_filter_is_never_max_age(self):
+        # 18단계 2회차 교차검토 9번: "빌릴 수 있음"은 대여·반납으로 바뀌는 값이라, max-age 를 켜도 이 목록은 늘 서버에 확인하게 한다
+        self.s.http.max_age = 60
+        self.assertEqual(self.c.get("/v2/books").headers["cache-control"], "max-age=60")
+        for path in ("/v2/books?available=true", "/v2/books?available=false", "/v1/books?available=true"):
+            with self.subTest(path=path):
+                first = self.c.get(path)
+                self.assertEqual(first.headers["cache-control"], "no-cache")
+                again = self.c.get(path, headers={"If-None-Match": first.headers["etag"]})
+                self.assertEqual(again.status_code, 304)
+                self.assertEqual(again.headers["cache-control"], "no-cache")
+
     # --- 412 ---
     def test_two_clients_lost_update_prevented(self):
         """두 관리자가 같은 판을 읽고 차례로 고친다. 두 번째는 412 를 받고, 첫 번째 고친 내용이 남는다."""

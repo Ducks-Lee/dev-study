@@ -375,6 +375,7 @@ class StoreOutage(unittest.TestCase):
         self.store = FlakyStore()
         self.db = Db(book(1))
         self.cache = BookCache(self.store, CacheSettings(Ttl(60, 0.0), protect="lock"))
+        self.addCleanup(self.cache.close)
 
     def test_reads_go_to_db_when_down(self):
         self.store.down = True
@@ -390,9 +391,256 @@ class StoreOutage(unittest.TestCase):
         self.cache.invalidate(1, 2)                  # 커밋했지만 지우지 못했다
         self.assertEqual(self.cache.pending(), 1)
         self.store.down = False
-        self.assertEqual(self.cache.get(1, self.db.load).version, 2)   # 읽기 전에 미뤄 둔 무효화를 먼저 보낸다
+        self.assertEqual(self.cache.get(1, self.db.load).version, 2)   # 아직 못 지운 키는 캐시를 믿지 않고 DB 에서 읽는다
+        deadline = time.monotonic() + 3                                # 다시 보내기는 뒤에서 도는 스레드가 한다(1초마다)
+        while self.cache.pending() and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertEqual(self.cache.pending(), 0)
         self.assertEqual(self.cache.stats.snapshot()["invalidate_retried"], 1)
+        self.assertEqual(self.cache.get(1, self.db.load).version, 2)
+
+
+
+# --- 2회차 교차검토에서 찾은 순서들. 고치기 전에 이 시험들로 먼저 재현했다 ---
+
+class EvictRemoteTombstone(MemoryCacheStore):
+    """2단 자리의 저장소: 무효화 표시를 남기지 못하고 잃는다(Redis 의 LRU 퇴출이나 다시 켬을 흉내)."""
+
+    def invalidate(self, key, min_version, ttl):
+        self.drop(key)
+
+
+class TieredVersionFloor(unittest.TestCase):
+    """2회차 1번: 2단이 비어 있어도 1단에서 본 무효화 판을 BookCache 에 넘겨야 한다."""
+
+    def joined(self, new: Book | None) -> Book | None:
+        tiered = TieredCacheStore(MemoryCacheStore(), EvictRemoteTombstone(), local_ttl=30, listen=False)
+        db = Db(book(1))
+        cache = BookCache(tiered, CacheSettings(Ttl(60, 0.0), protect="lock"))
+        loaded, release = threading.Event(), threading.Event()
+
+        def slow_load():
+            b = db.current
+            loaded.set()
+            release.wait(5)
+            return b
+        reader = threading.Thread(target=lambda: cache.get(1, slow_load))
+        reader.start()
+        self.assertTrue(loaded.wait(5))
+        db.current = new
+        cache.invalidate(1, cache_policy.DELETED_VERSION if new is None else new.version)   # 1단에는 표시, 2단은 잃음
+        got = []
+        late = threading.Thread(target=lambda: got.append(cache.get(1, db.load)))
+        late.start()
+        time.sleep(0.05)
+        release.set()
+        reader.join(5)
+        late.join(5)
+        return got[0]
+
+    def test_delete_with_empty_l2(self):
+        self.assertIsNone(self.joined(None))
+
+    def test_update_with_empty_l2(self):
+        self.assertEqual(self.joined(book(2)).version, 2)
+
+    def test_get_returns_highest_version_seen(self):
+        remote = MemoryCacheStore()
+        t = TieredCacheStore(MemoryCacheStore(), remote, local_ttl=30, listen=False)
+        remote.invalidate("book:1", 1, 60)          # 2단: 더 낮은 표시
+        t.local.invalidate("book:1", 3, 60)         # 1단: 판 3 표시(알림으로 받음)
+        got = t.get("book:1")
+        self.assertTrue(got.is_tombstone)
+        self.assertEqual(got.version, 3)
+
+
+class PausingRemote(MemoryCacheStore):
+    """2단 자리의 저장소: 넣기를 받은 직후(또는 읽은 직후) hook 을 한 번 부른다(그 순간 멈춘 요청 흉내)."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.after_put = None
+        self.after_get = None
+
+    def put(self, key, entry, ttl):
+        ok = super().put(key, entry, ttl)
+        hook, self.after_put = self.after_put, None
+        if hook:
+            hook()
+        return ok
+
+    def get(self, key):
+        got = super().get(key)
+        hook, self.after_get = self.after_get, None
+        if hook:
+            hook()
+        return got
+
+
+class TieredL1Fill(unittest.TestCase):
+    """2회차 2번과 5번: 1단 채우기가 그사이의 무효화와 다시 구독을 건너뛰면 안 된다."""
+
+    def make(self, max_items=10_000):
+        remote = PausingRemote()
+        return TieredCacheStore(MemoryCacheStore(max_items=max_items), remote, local_ttl=30, listen=False), remote
+
+    def test_l1_tombstone_evicted_before_late_l1_fill(self):
+        t, remote = self.make(max_items=1)
+
+        def meanwhile():                             # A 가 2단 승인을 받고 멈춘 사이
+            t.invalidate("book:1", 2, 60)            # B: 두 단에 판 2 표시
+            t.local.put("book:9", CacheEntry(1, encode(book(1, book_id=9)), 2e9, 2e9), 30)   # 1단 표시가 LRU 로 밀려남
+        remote.after_put = meanwhile
+        t.put("book:1", CacheEntry(1, encode(book(1)), 2e9, 2e9), 60)   # A: 판 1
+        got = t.get("book:1")
+        self.assertTrue(got is None or got.is_tombstone or got.version >= 2)
+
+    def test_copy_after_resubscribe_reset_is_dropped(self):
+        t, remote = self.make()
+        remote.put("book:1", CacheEntry(1, encode(book(1)), 2e9, 2e9), 60)
+
+        def meanwhile():                             # 2단 응답을 받은 직후: 구독이 끊긴 동안 고쳐졌고(알림 잃음) 다시 구독하며 1단을 비움
+            MemoryCacheStore.invalidate(remote, "book:1", 2, 60)
+            t.listener_reset()
+        remote.after_get = meanwhile
+        got = t.get("book:1")
+        self.assertIsNone(t.local.get("book:1"))     # 비우기 전에 받은 옛 판을 1단에 넣지 않는다
+        self.assertTrue(got is None or got.is_tombstone)
+
+
+class FillAgeLimit(unittest.TestCase):
+    """2회차 3번: 무효화 표시의 수명보다 오래 걸린 읽기는 캐시에 넣지 않는다."""
+
+    def test_read_longer_than_tombstone_is_not_cached(self):
+        clock = Clock()
+        store = MemoryCacheStore(clock=clock)
+        db = Db(book(1))
+        cache = BookCache(store, CacheSettings(Ttl(60, 0.0), protect="none"), clock=clock)
+
+        def slow_load():
+            b = db.current                           # 판 1 을 읽었다
+            db.current = book(2)
+            cache.invalidate(1, 2)                   # 그사이 커밋하고 지움(표시 수명 60초)
+            clock.now += 61                          # 표시가 사라진 뒤에야 돌아온다
+            return b
+        self.assertEqual(cache.get(1, slow_load).version, 1)   # 이 요청 자신은 읽은 값을 준다
+        clock.now += 1
+        self.assertEqual(cache.get(1, db.load).version, 2)       # 다음 요청은 옛 판을 받지 않는다
+
+    def test_fill_age_must_be_shorter_than_tombstone(self):
+        with self.assertRaises(ValueError):
+            CacheSettings(Ttl(60, 0.0), max_fill_age=60.0, tombstone_ttl=60.0)
+
+
+class CountingStore(FlakyStore):
+    """무효화 횟수를 센다."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.invalidations = 0
+
+    def invalidate(self, key, min_version, ttl):
+        self.invalidations += 1
+        super().invalidate(key, min_version, ttl)
+
+
+class PendingOffRequestPath(unittest.TestCase):
+    """2회차 6번: 복구 뒤 쌓인 무효화를 상관없는 읽기가 대신 보내며 기다리지 않는다."""
+
+    def setUp(self):
+        self.store = CountingStore()
+        self.db = Db(book(1))
+        self.cache = BookCache(self.store, CacheSettings(Ttl(60, 0.0), protect="lock"), retry_interval=None)
+        self.addCleanup(self.cache.close)
+
+    def fail_many(self, n):
+        self.store.down = True
+        for i in range(100, 100 + n):
+            self.cache.invalidate(i, 2)
+        self.store.down = False
+        self.store.invalidations = 0
+
+    def test_unrelated_read_does_not_send_pending(self):
+        self.fail_many(300)
+        self.cache.get(1, self.db.load)
+        self.assertEqual(self.store.invalidations, 0)
+
+    def test_pending_key_is_read_from_db(self):
+        self.cache.get(1, self.db.load)              # 판 1 이 캐시에 있다
+        self.store.down = True
+        self.db.current = book(2)
+        self.cache.invalidate(1, 2)                  # 지우지 못했다
+        self.store.down = False
+        self.assertEqual(self.cache.get(1, self.db.load).version, 2)   # 아직 보내지 못한 키는 캐시를 믿지 않는다
+
+    def test_retry_sends_a_bounded_batch(self):
+        self.fail_many(300)
+        self.assertEqual(self.cache.retry_pending(limit=100), 100)
+        self.assertEqual(self.cache.pending(), 200)
+
+
+class OutageSingleFlight(unittest.TestCase):
+    """2회차 6번: 저장소가 죽었을 때도 같은 프로세스의 같은 키는 DB 로 한 번만 간다."""
+
+    def test_down_store_still_coalesces(self):
+        store = FlakyStore()
+        store.down = True
+        db = Db(book(1), delay=0.05)
+        cache = BookCache(store, CacheSettings(Ttl(60, 0.0), protect="lock"))
+        barrier = threading.Barrier(16)
+
+        def one(_):
+            barrier.wait()
+            return cache.get(1, db.load)
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(one, range(16)))
+        self.assertLess(db.loads, 4)
+
+
+class SwrRefreshShared(unittest.TestCase):
+    """2회차 8번: 뒤에서 도는 swr 갱신과, 완전히 만료된 뒤 들어온 읽기가 DB 를 두 번 읽지 않는다."""
+
+    def test_expired_read_joins_background_refresh(self):
+        clock = Clock()
+        db = Db(book(1))
+        store = MemoryCacheStore(clock=clock)
+        pool = ThreadPoolExecutor(2)
+        self.addCleanup(pool.shutdown)
+        cache = BookCache(store, CacheSettings(Ttl(10, 0.0, stale=5), protect="swr", lock_wait=0.05), clock=clock,
+                          background=pool)
+        cache.get(1, db.load)
+        started, release = threading.Event(), threading.Event()
+
+        def slow_load():
+            db.loads += 1
+            started.set()
+            release.wait(5)
+            return book(2)
+        clock.now += 11
+        cache.get(1, slow_load)                      # 옛 값을 주고 뒤에서 갱신 시작
+        self.assertTrue(started.wait(5))
+        clock.now += 10                              # 이제 완전히 만료
+        got = []
+        t = threading.Thread(target=lambda: got.append(cache.get(1, slow_load)))
+        t.start()
+        time.sleep(0.2)                              # lock_wait(0.05초)보다 길게
+        release.set()
+        t.join(5)
+        self.assertEqual(got[0].version, 2)
+        self.assertEqual(db.loads, 2)                # 처음 읽기 1 + 갱신 1. 두 번째 DB 읽기는 없다
+
+    def test_close_waits_bounded(self):
+        db = Db(book(1))
+        clock = Clock()
+        cache = BookCache(MemoryCacheStore(clock=clock), CacheSettings(Ttl(10, 0.0, stale=5), protect="swr"), clock=clock)
+        cache.get(1, db.load)
+        stuck = threading.Event()
+        clock.now += 11
+        cache.get(1, lambda: stuck.wait(5) and None)  # 뒤에서 도는 갱신이 멈춰 있다
+        started = time.monotonic()
+        cache.close(timeout=0.2)
+        self.assertLess(time.monotonic() - started, 1.0)
+        stuck.set()
 
 
 if __name__ == "__main__":
