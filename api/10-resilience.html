@@ -1266,8 +1266,8 @@ python experiment.py --out results.txt
 </ul>
 <h2>실제 사례</h2>
 <ul>
-<li>Stripe 블로그, "Designing robust and predictable APIs with idempotency"(2017-02-22, Brandur Leach). 두 서버 사이 호출의 실패를 셋(연결 실패, 처리 도중 실패, 처리했는데 응답 전에 연결 끊김)으로 나누고, 뒤의 둘은 클라이언트 쪽에서 결과를 알 수 없다고 적는다. 해결로 멱등 키(클라이언트가 만든 고유 값을 다시 보낼 때 같이 보냄)와 지수 간격 재시도, 무작위 지터를 든다. Stripe Ruby 라이브러리가 멱등 키와 늘어나는 간격, 지터로 자동 재시도한다고 적는다(2017년 글 기준의 설명이다). https://stripe.com/blog/idempotency</li>
-<li>AWS Builders' Library, "Timeouts, retries, and backoff with jitter"(2019-12-05). 원격 호출마다 연결 시간 제한과 요청 시간 제한을 두고, 값은 허용할 가짜 시간 초과 비율(예: 0.1%)에 맞는 상대 서비스의 응답 시간 백분위수(p99.9)에서 시작한다고 적는다. 재시도는 "이기적"이고, 여러 층이 따로 재시도하면 곱해지므로(다섯 층이 각각 세 번씩 시도하면 맨 아래는 243배) 비용이 작은 작업은 한 지점에서만 재시도하고, 간격에 상한과 지터를 둔다고 적는다. 회로 차단기는 시험하기 어렵고 회복을 늦출 수 있어, 대신 클라이언트마다 재시도를 토큰 버킷으로 제한하며 2016년에 AWS SDK에 넣었다고 적는다. 부작용이 있는 API는 멱등성을 제공하지 않으면 재시도가 안전하지 않다고 적는다. https://builder.aws.com/content/2xXHRmOhMEkuxJJl0RqQjq7ruNm/timeouts-retries-and-backoff-with-jitter</li>
+<li>Stripe 블로그, "Designing robust and predictable APIs with idempotency"(2017-02-22, Brandur Leach). 두 서버 사이 호출의 실패를 셋(연결 실패, 처리 도중 실패, 처리했는데 응답 전에 연결 끊김)으로 나누고, 뒤의 둘은 클라이언트 쪽에서 결과를 알 수 없다고 적는다. 해결로 멱등 키(클라이언트가 만든 고유 값을 다시 보낼 때 같이 보냄)와 지수 간격 재시도, 무작위 지터를 든다. Stripe Ruby 라이브러리가 멱등 키와 늘어나는 간격, 지터로 자동 재시도한다고 적는다(2017년 글 기준의 설명이다). <a href="https://stripe.com/blog/idempotency">https://stripe.com/blog/idempotency</a></li>
+<li>AWS Builders' Library, "Timeouts, retries, and backoff with jitter"(2019-12-05). 원격 호출마다 연결 시간 제한과 요청 시간 제한을 두고, 값은 허용할 가짜 시간 초과 비율(예: 0.1%)에 맞는 상대 서비스의 응답 시간 백분위수(p99.9)에서 시작한다고 적는다. 재시도는 "이기적"이고, 여러 층이 따로 재시도하면 곱해지므로(다섯 층이 각각 세 번씩 시도하면 맨 아래는 243배) 비용이 작은 작업은 한 지점에서만 재시도하고, 간격에 상한과 지터를 둔다고 적는다. 회로 차단기는 시험하기 어렵고 회복을 늦출 수 있어, 대신 클라이언트마다 재시도를 토큰 버킷으로 제한하며 2016년에 AWS SDK에 넣었다고 적는다. 부작용이 있는 API는 멱등성을 제공하지 않으면 재시도가 안전하지 않다고 적는다. <a href="https://builder.aws.com/content/2xXHRmOhMEkuxJJl0RqQjq7ruNm/timeouts-retries-and-backoff-with-jitter">https://builder.aws.com/content/2xXHRmOhMEkuxJJl0RqQjq7ruNm/timeouts-retries-and-backoff-with-jitter</a></li>
 <li>이 예제와 비교: 두 글의 권고(시간 제한, 한 곳에서 지터 있는 재시도, 부작용 있는 호출의 멱등 키)를 결제 한 곳에 적용했다. AWS 글이 회로 차단기 대신 쓴다고 적은 재시도 예산은 만들지 않았다(아래 "아직 모르는 것"). 두 글 모두 실제 장애 보고서가 아니라 설계 원칙을 설명한 글이다. 이 예제의 실험 숫자와 두 회사의 운영 숫자를 비교할 수는 없다.</li>
 </ul>
 <h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
@@ -1295,14 +1295,14 @@ python experiment.py --out results.txt
 </blockquote>
 <h2>참고 자료</h2>
 <ul>
-<li>IETF 초안 draft-ietf-httpapi-idempotency-key-header-09, The Idempotency-Key HTTP Header Field(2026-11-21): https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/</li>
-<li>RFC 9110, HTTP Semantics: 10.2.3절(Retry-After), 15.3.3절(202), 15.6.5절(504): https://www.rfc-editor.org/rfc/rfc9110</li>
-<li>RFC 9651, Structured Field Values for HTTP: 3.3.3절(String): https://www.rfc-editor.org/rfc/rfc9651</li>
-<li>httpx 문서, Timeouts: https://www.python-httpx.org/advanced/timeouts/</li>
-<li>Stripe API Reference, Idempotent requests: https://docs.stripe.com/api/idempotent_requests</li>
-<li>Stripe Docs, Advanced error handling: https://docs.stripe.com/error-low-level</li>
-<li>Stripe 블로그, Designing robust and predictable APIs with idempotency (2017): https://stripe.com/blog/idempotency</li>
-<li>AWS Builders' Library, Timeouts, retries, and backoff with jitter (2019): https://builder.aws.com/content/2xXHRmOhMEkuxJJl0RqQjq7ruNm/timeouts-retries-and-backoff-with-jitter</li>
+<li>IETF 초안 draft-ietf-httpapi-idempotency-key-header-09, The Idempotency-Key HTTP Header Field(2026-11-21): <a href="https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/">https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/</a></li>
+<li>RFC 9110, HTTP Semantics: 10.2.3절(Retry-After), 15.3.3절(202), 15.6.5절(504): <a href="https://www.rfc-editor.org/rfc/rfc9110">https://www.rfc-editor.org/rfc/rfc9110</a></li>
+<li>RFC 9651, Structured Field Values for HTTP: 3.3.3절(String): <a href="https://www.rfc-editor.org/rfc/rfc9651">https://www.rfc-editor.org/rfc/rfc9651</a></li>
+<li>httpx 문서, Timeouts: <a href="https://www.python-httpx.org/advanced/timeouts/">https://www.python-httpx.org/advanced/timeouts/</a></li>
+<li>Stripe API Reference, Idempotent requests: <a href="https://docs.stripe.com/api/idempotent_requests">https://docs.stripe.com/api/idempotent_requests</a></li>
+<li>Stripe Docs, Advanced error handling: <a href="https://docs.stripe.com/error-low-level">https://docs.stripe.com/error-low-level</a></li>
+<li>Stripe 블로그, Designing robust and predictable APIs with idempotency (2017): <a href="https://stripe.com/blog/idempotency">https://stripe.com/blog/idempotency</a></li>
+<li>AWS Builders' Library, Timeouts, retries, and backoff with jitter (2019): <a href="https://builder.aws.com/content/2xXHRmOhMEkuxJJl0RqQjq7ruNm/timeouts-retries-and-backoff-with-jitter">https://builder.aws.com/content/2xXHRmOhMEkuxJJl0RqQjq7ruNm/timeouts-retries-and-backoff-with-jitter</a></li>
 <li>확인한 방법: 위 문서와 초안 원문을 내려받아 읽었다(2026-12-01). 결제 서비스에는 요청을 보내지 않았다. 실험의 결제 서비스는 모두 내 컴퓨터의 가짜 결제 서비스다.</li>
 </ul>
 </main>

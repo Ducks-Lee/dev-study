@@ -1341,7 +1341,7 @@ python external_check.py --out external_results.txt
 </table>
 <h2>실제 사례</h2>
 <ul>
-<li>Stripe, "Scaling your API with rate limiters"(2017-03-30, Paul Tarjan). Stripe가 운영하는 제한기 네 가지를 설명한다. ① 사용자마다 초당 N개로 막는 요청 수 제한(가장 중요하다고 적는다) ② 동시에 처리 중인 요청 수 제한(예: 동시에 20개) ③ 중요한 요청(결제 만들기)을 위해 용량을 남겨 두는 부하 버리기(예: 중요하지 않은 요청이 할당의 80%를 넘으면 503) ④ 작업자가 과부하일 때 우선순위 낮은 요청부터 버리는 마지막 방어선. 요청 수 제한은 토큰 버킷 방식이고 Redis로 만들었다. 글은 "요청 수 제한부터 만들고, 새 제한기는 먼저 막지 않고 기록만 하며(dark launch) 지켜보고, 끌 수 있게 만들고, 제한기 코드가 실패하면 요청을 통과시키라(fail open)"고 권한다. https://stripe.com/blog/rate-limiters</li>
+<li>Stripe, "Scaling your API with rate limiters"(2017-03-30, Paul Tarjan). Stripe가 운영하는 제한기 네 가지를 설명한다. ① 사용자마다 초당 N개로 막는 요청 수 제한(가장 중요하다고 적는다) ② 동시에 처리 중인 요청 수 제한(예: 동시에 20개) ③ 중요한 요청(결제 만들기)을 위해 용량을 남겨 두는 부하 버리기(예: 중요하지 않은 요청이 할당의 80%를 넘으면 503) ④ 작업자가 과부하일 때 우선순위 낮은 요청부터 버리는 마지막 방어선. 요청 수 제한은 토큰 버킷 방식이고 Redis로 만들었다. 글은 "요청 수 제한부터 만들고, 새 제한기는 먼저 막지 않고 기록만 하며(dark launch) 지켜보고, 끌 수 있게 만들고, 제한기 코드가 실패하면 요청을 통과시키라(fail open)"고 권한다. <a href="https://stripe.com/blog/rate-limiters">https://stripe.com/blog/rate-limiters</a></li>
 <li>이 예제와 비교: 이 예제는 ①과 로그인 시도 제한만 만들었다. 공유 카운터(PostgreSQL)가 실패하면 요청이 실패한다(fail open이 아니다). 연결 묶음이 바닥나면 5단계의 503 처리로 간다. 제한기 실패 때 통과시킬지는 정하지 않았다(아래 "아직 모르는 것").</li>
 </ul>
 <h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
@@ -1369,15 +1369,15 @@ python external_check.py --out external_results.txt
 </blockquote>
 <h2>참고 자료</h2>
 <ul>
-<li>RFC 9110, HTTP Semantics: 8.8절(검증자), 13장(조건부 요청), 15.4.5절(304): https://www.rfc-editor.org/rfc/rfc9110</li>
-<li>RFC 9111, HTTP Caching: 3.5절(Authorization), 4.2.2절(휴리스틱 신선도), 5.2절(Cache-Control): https://www.rfc-editor.org/rfc/rfc9111</li>
-<li>RFC 6585, Additional HTTP Status Codes (428, 429): https://www.rfc-editor.org/rfc/rfc6585</li>
-<li>RFC 9457, Problem Details for HTTP APIs: https://www.rfc-editor.org/rfc/rfc9457</li>
-<li>IETF 초안 draft-ietf-httpapi-ratelimit-headers-12, RateLimit header fields for HTTP: https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/</li>
-<li>GitHub Docs, Rate limits for the REST API: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api</li>
-<li>GitHub Docs, Best practices for using the REST API: https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api</li>
-<li>Stripe Docs, Rate limits: https://docs.stripe.com/rate-limits</li>
-<li>Stripe 블로그, Scaling your API with rate limiters (2017): https://stripe.com/blog/rate-limiters</li>
+<li>RFC 9110, HTTP Semantics: 8.8절(검증자), 13장(조건부 요청), 15.4.5절(304): <a href="https://www.rfc-editor.org/rfc/rfc9110">https://www.rfc-editor.org/rfc/rfc9110</a></li>
+<li>RFC 9111, HTTP Caching: 3.5절(Authorization), 4.2.2절(휴리스틱 신선도), 5.2절(Cache-Control): <a href="https://www.rfc-editor.org/rfc/rfc9111">https://www.rfc-editor.org/rfc/rfc9111</a></li>
+<li>RFC 6585, Additional HTTP Status Codes (428, 429): <a href="https://www.rfc-editor.org/rfc/rfc6585">https://www.rfc-editor.org/rfc/rfc6585</a></li>
+<li>RFC 9457, Problem Details for HTTP APIs: <a href="https://www.rfc-editor.org/rfc/rfc9457">https://www.rfc-editor.org/rfc/rfc9457</a></li>
+<li>IETF 초안 draft-ietf-httpapi-ratelimit-headers-12, RateLimit header fields for HTTP: <a href="https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/">https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/</a></li>
+<li>GitHub Docs, Rate limits for the REST API: <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api">https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api</a></li>
+<li>GitHub Docs, Best practices for using the REST API: <a href="https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api">https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api</a></li>
+<li>Stripe Docs, Rate limits: <a href="https://docs.stripe.com/rate-limits">https://docs.stripe.com/rate-limits</a></li>
+<li>Stripe 블로그, Scaling your API with rate limiters (2017): <a href="https://stripe.com/blog/rate-limiters">https://stripe.com/blog/rate-limiters</a></li>
 <li>확인한 명령: 외부 관찰은 <code>python external_check.py --out external_results.txt</code>(인증 없는 GET 4번: GitHub 3번, Cloudflare 1번). RFC와 초안, 문서 원문은 위 주소를 내려받아 읽었다.</li>
 </ul>
 </main>

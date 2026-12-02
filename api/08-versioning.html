@@ -911,8 +911,8 @@ python external_check.py --out external_results.txt
 </table>
 <h2>실제 사례</h2>
 <ul>
-<li>Stripe, "APIs as infrastructure: future-proofing Stripe with versioning"(2017-08-05, Brandur Leach). 은행 계좌의 <code>verified</code> 불리언을 <code>status</code> 필드로 바꾼 일(2014년)을 깨지는 변경의 예로 든다. 날짜로 이름 붙인 버전, 첫 요청 때 계정 고정, 요청마다 헤더로 바꾸기, 최신 응답을 버전 변경 모듈로 거꾸로 변환하는 구조를 설명한다. 글에 따르면 6년 동안 깨지는 변경 100개 가까이를 이 방식으로 냈다. 주소의 <code>/v1</code>은 당분간 바꿀 생각이 없다고 적었다. https://stripe.com/blog/api-versioning</li>
-<li>GitHub, "To infinity and beyond: enabling the future of GitHub's REST API with API versioning"(2022-11-28, Tim Rogers). 날짜 기반 버전을 도입하면서, 새 버전이 나와도 이전 버전을 적어도 24개월 지원하고, 끝낼 때는 블로그와 이메일로 알린다고 밝혔다. https://github.blog/developer-skills/github/to-infinity-and-beyond-enabling-the-future-of-githubs-rest-api-with-api-versioning/</li>
+<li>Stripe, "APIs as infrastructure: future-proofing Stripe with versioning"(2017-08-05, Brandur Leach). 은행 계좌의 <code>verified</code> 불리언을 <code>status</code> 필드로 바꾼 일(2014년)을 깨지는 변경의 예로 든다. 날짜로 이름 붙인 버전, 첫 요청 때 계정 고정, 요청마다 헤더로 바꾸기, 최신 응답을 버전 변경 모듈로 거꾸로 변환하는 구조를 설명한다. 글에 따르면 6년 동안 깨지는 변경 100개 가까이를 이 방식으로 냈다. 주소의 <code>/v1</code>은 당분간 바꿀 생각이 없다고 적었다. <a href="https://stripe.com/blog/api-versioning">https://stripe.com/blog/api-versioning</a></li>
+<li>GitHub, "To infinity and beyond: enabling the future of GitHub's REST API with API versioning"(2022-11-28, Tim Rogers). 날짜 기반 버전을 도입하면서, 새 버전이 나와도 이전 버전을 적어도 24개월 지원하고, 끝낼 때는 블로그와 이메일로 알린다고 밝혔다. <a href="https://github.blog/developer-skills/github/to-infinity-and-beyond-enabling-the-future-of-githubs-rest-api-with-api-versioning/">https://github.blog/developer-skills/github/to-infinity-and-beyond-enabling-the-future-of-githubs-rest-api-with-api-versioning/</a></li>
 </ul>
 <h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
 <ul>
@@ -937,17 +937,17 @@ python external_check.py --out external_results.txt
 </blockquote>
 <h2>참고 자료</h2>
 <ul>
-<li>RFC 9745, The Deprecation HTTP Response Header Field: https://www.rfc-editor.org/rfc/rfc9745</li>
-<li>RFC 8594, The Sunset HTTP Header Field: https://www.rfc-editor.org/rfc/rfc8594</li>
-<li>RFC 8288, Web Linking (Link 헤더): https://www.rfc-editor.org/rfc/rfc8288</li>
-<li>RFC 9110, HTTP Semantics, 12.5.5절 Vary: https://www.rfc-editor.org/rfc/rfc9110#section-12.5.5</li>
-<li>RFC 9111, HTTP Caching, 3.5절(Authorization이 있는 요청의 저장): https://www.rfc-editor.org/rfc/rfc9111#section-3.5</li>
-<li>OpenAPI Specification 3.1: https://spec.openapis.org/oas/v3.1.0</li>
-<li>FastAPI, Response Model: https://fastapi.tiangolo.com/tutorial/response-model/</li>
-<li>GitHub Docs, API Versions: https://docs.github.com/en/rest/about-the-rest-api/api-versions</li>
-<li>Stripe API Reference, Versioning와 Enums: https://docs.stripe.com/api/versioning</li>
-<li>Stripe Docs, Upgrade your integration: https://docs.stripe.com/upgrades</li>
-<li>Google AIP-185, API Versioning: https://google.aip.dev/185</li>
+<li>RFC 9745, The Deprecation HTTP Response Header Field: <a href="https://www.rfc-editor.org/rfc/rfc9745">https://www.rfc-editor.org/rfc/rfc9745</a></li>
+<li>RFC 8594, The Sunset HTTP Header Field: <a href="https://www.rfc-editor.org/rfc/rfc8594">https://www.rfc-editor.org/rfc/rfc8594</a></li>
+<li>RFC 8288, Web Linking (Link 헤더): <a href="https://www.rfc-editor.org/rfc/rfc8288">https://www.rfc-editor.org/rfc/rfc8288</a></li>
+<li>RFC 9110, HTTP Semantics, 12.5.5절 Vary: <a href="https://www.rfc-editor.org/rfc/rfc9110#section-12.5.5">https://www.rfc-editor.org/rfc/rfc9110#section-12.5.5</a></li>
+<li>RFC 9111, HTTP Caching, 3.5절(Authorization이 있는 요청의 저장): <a href="https://www.rfc-editor.org/rfc/rfc9111#section-3.5">https://www.rfc-editor.org/rfc/rfc9111#section-3.5</a></li>
+<li>OpenAPI Specification 3.1: <a href="https://spec.openapis.org/oas/v3.1.0">https://spec.openapis.org/oas/v3.1.0</a></li>
+<li>FastAPI, Response Model: <a href="https://fastapi.tiangolo.com/tutorial/response-model/">https://fastapi.tiangolo.com/tutorial/response-model/</a></li>
+<li>GitHub Docs, API Versions: <a href="https://docs.github.com/en/rest/about-the-rest-api/api-versions">https://docs.github.com/en/rest/about-the-rest-api/api-versions</a></li>
+<li>Stripe API Reference, Versioning와 Enums: <a href="https://docs.stripe.com/api/versioning">https://docs.stripe.com/api/versioning</a></li>
+<li>Stripe Docs, Upgrade your integration: <a href="https://docs.stripe.com/upgrades">https://docs.stripe.com/upgrades</a></li>
+<li>Google AIP-185, API Versioning: <a href="https://google.aip.dev/185">https://google.aip.dev/185</a></li>
 <li>확인한 명령: 외부 관찰은 <code>python external_check.py --out external_results.txt</code>(인증 없는 GET 6번: GitHub 5번, Google 1번), 문서 원문은 위 주소를 내려받아 읽었다.</li>
 </ul>
 </main>
