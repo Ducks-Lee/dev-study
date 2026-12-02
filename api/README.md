@@ -107,7 +107,7 @@ API를 설계하고 운영할 때 여러 방식 중 하나를 고르고, 그 이
 |---|---|---|---|
 | 13 | [API 보안 전체 점검](13-security.md) | 다른 회원의 대여 기록이 보인다는 신고가 들어온다 | 정리 완료 |
 | 14 | [작업 큐와 메시지 큐](14-queues.md) | 반납 기한 알림 메일을 보낸다. 메일 발송 때문에 응답이 느려진다 | 정리 완료 |
-| 15 | 배포, 자동화, 복구 | 서비스를 인터넷에 공개한다. 고칠 때마다 자동으로 시험하고 배포하며, 문제가 생기면 이전 버전으로 되돌린다 | 시작 전 |
+| 15 | [배포, 자동화, 복구](15-deploy.md) | 서비스를 인터넷에 공개한다. 고칠 때마다 자동으로 시험하고 배포하며, 문제가 생기면 이전 버전으로 되돌린다 | 정리 완료 |
 | 16 | 부하 시험과 장애 실험 | 신학기에 요청이 10배로 늘어난다. DB가 느려지는 상황에 대비한다 | 시작 전 |
 | 17 | 2부 마무리 과제 | 새 서비스(예: 스터디룸 예약)를 설계 문서부터 써서 만들고 배포한다 | 시작 전 |
 
@@ -178,8 +178,12 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | `library_s13_test` | 13단계 시험. 13단계 실험은 DB를 쓰지 않는다 | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 | `library_s14` | 14단계 서버, 작업자, 스케줄러, `setup_db.py`. 14단계는 표 구조가 달라(마이그레이션 0010: 반납 기한, 알림 작업 표, 보냄 기록) DB를 따로 쓴다 | `BOOKS_DATABASE_URL`. 14단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s14` |
 | `library_s14_test` | 14단계 시험과 실험 | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
+| `library_s15` | 15단계 서버를 컨테이너 없이 직접 띄울 때, `setup_db.py`. 표 구조는 14단계와 같다(마이그레이션 0010) | `BOOKS_DATABASE_URL`(또는 파일 경로 `BOOKS_DATABASE_URL_FILE`). 15단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s15` |
+| `library_s15_test` | 15단계 시험 | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 
 시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.
+
+15단계의 운영 비슷한 묶음(`lab/s15_deploy/deploy/compose.yml`, 프로젝트 이름 `books-prod`)은 api-lab을 쓰지 않고 자기 PostgreSQL 컨테이너(DB `library`, 계정 `books`, 밖으로 열지 않음)를 따로 띄운다. 비밀번호는 `deploy/secrets/`의 파일이다(git에 넣지 않는다).
 
 | 포트 | 쓰는 곳 |
 |---|---|
@@ -202,6 +206,10 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | 8178 | 13단계 가짜 결제 서비스를 직접 띄울 때. 13단계 서버의 기본 결제 서비스 주소다 |
 | 8179 | 14단계 가짜 결제 서비스를 직접 띄울 때. 14단계 서버의 기본 결제 서비스 주소다 |
 | 8279 | 14단계 가짜 메일 서버(`fake_smtp_server.py`). 14단계 서버와 작업자의 기본 메일 서버 주소이고, 14단계 실험도 이 포트를 쓴다. 실제 메일은 보내지 않는다 |
+| 8080 | 15단계 서버를 컨테이너 없이 직접 띄울 때 |
+| 8180, 8280 | 15단계 가짜 결제 서비스, 가짜 메일 서버를 직접 띄울 때 |
+| 8443 | 15단계 운영 비슷한 묶음의 프록시(Caddy, HTTPS). 주소는 `https://localhost:8443`이고, 인증서는 Caddy가 만든 내 컴퓨터용 CA로 서명했다(`deploy/state/caddy-root.crt`를 믿게 해야 확인을 통과한다) |
+| 8481–8484 | 15단계 묶음의 서버 네 대(blue1, blue2, green1, green2)를 프록시 없이 직접 부를 때. 배포 도구가 넘기기 전에 확인하고, 지표(`/metrics`)를 읽는다 |
 | 5770 | 14단계 RabbitMQ(`docker compose --profile broker up -d rabbitmq`로 필요할 때만 띄운다). 이 컴퓨터(127.0.0.1)에서만 접속한다. 큐 이름은 환경마다 다르다(`notify.<환경>.jobs`, 환경 이름은 `BOOKS_NOTIFY_ENV`, 기본은 DB 이름. 시험과 실험은 `library_s14_test`) |
 
 | 하려는 일 | 명령 (`api/lab` 폴더에서) |
@@ -376,6 +384,17 @@ python -m pip install --user -r requirements.txt
 | 14 | 알림 시험 (PostgreSQL이나 RabbitMQ가 없으면 해당 시험을 건너뛰고 결과 끝에 `skipped`로 센다. 브로커 시험과 실험은 시험 환경의 알림 큐 세 개(`notify.library_s14_test.*`)를 비운다. 서버용 DB로 띄운 작업자의 큐(`notify.library_s14.*`)는 건드리지 않는다) | `python -W ignore -m unittest test_notifications test_notification_service test_notification_api test_smtp_mailer test_pg_queue test_broker -v` |
 | 14 | 시험 모두 | `python -W ignore -m unittest` |
 | 14 | 작업 큐 실험 (PostgreSQL과 RabbitMQ를 먼저 띄운다. 8079, 8279번 포트를 쓴다) | `python experiment.py --out results.txt` |
+| 15 | 이 단계에서 더한 패키지 설치 (prometheus-client. 아래 행부터는 단계 폴더 `s15_deploy`에서) | `python -m pip install -r ../requirements.txt` |
+| 15 | 시험 (빠른 묶음. PostgreSQL 시험까지 모두 하려면 api-lab을 띄우고 `all`) | `python run_tests.py fast` |
+| 15 | 서버 이미지 만들기 (태그는 git 커밋. 실제로는 `pipeline.py`가 만든다) | `docker build -t books-api:dev --build-arg APP_VERSION=dev .` |
+| 15 | 파이프라인 전체: 빠른 시험 → 비밀 값 찾기 → 빌드 → 마이그레이션 → 파랑-초록 배포 → 배포 뒤 확인 → 실패하면 되돌리기 (처음 한 번은 `--seed`로 예제 데이터를 넣는다. 비밀 값 파일이 없으면 `deploy/secrets/`에 만든다) | `python pipeline.py --seed` |
+| 15 | 직전에 성공한 버전으로 되돌리기 | `python pipeline.py --rollback` |
+| 15 | 프록시를 거쳐 부르기 (Caddy의 CA를 믿게 하고, localhost를 IPv4로만 찾게 한다) | `python -c "import httpx; t=httpx.HTTPTransport(verify='deploy/state/caddy-root.crt', local_address='0.0.0.0'); print(httpx.Client(transport=t).get('https://localhost:8443/v1/books?page_size=2').text)"` |
+| 15 | 서버 한 대의 상태 확인과 지표 | `curl.exe -s http://127.0.0.1:8481/health/ready` / `curl.exe -s http://127.0.0.1:8481/metrics` |
+| 15 | 백업과 다른 DB로 복원 (`deploy/state/backups/`에 남는다) | `python -m deploy.backup dump` / `python -m deploy.backup restore <백업 파일>` |
+| 15 | 묶음 상태와 로그 (`deploy` 폴더에서) | `docker compose -p books-prod ps` / `docker compose -p books-prod logs blue1 --tail 20` |
+| 15 | 묶음 내리기 (`deploy` 폴더에서. `-v`를 붙이면 DB 데이터도 지운다) | `docker compose -p books-prod --profile blue --profile green --profile worker down` |
+| 15 | 배포 실험 (books-prod 묶음의 DB 볼륨과 `deploy/state`(백업 포함)를 지우고 새로 만든다. 약 6–8분. 8443, 8481–8484번 포트를 쓴다) | `python experiment.py --reset` |
 
 Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8"`을 실행한다.
 
@@ -401,6 +420,7 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 - 13단계는 12단계 서비스를 복사해 권한 표(`layered/access.py`), HTTP 보안 설정(`layered/http_security.py`), 대여 영수증 주소를 더했다. 표 구조는 12단계와 같고, 서버용은 `library_s13`, 시험용은 `library_s13_test`다. 새 주소를 만들면 `layered/access.py`의 권한 표에 한 줄을 더해야 한다. 빠뜨리면 앱을 만들 때 `AccessTableError`로 멈춘다.
   - 13단계부터 실습용 주소(`/_debug/reset`, `/_debug/stats`, `/_debug/reconcile`)는 `BOOKS_DEBUG_ROUTES=1`로 열어도 관리자 토큰(`Authorization: Bearer`)이 있어야 쓴다. 12단계까지의 실습 순서(로그인 없이 `/_debug/reset`으로 예제 데이터 넣기)는 13단계에서는 `python setup_db.py --seed`로 바꾼다.
 - 14단계는 13단계 서비스를 복사해 알림 작업(`layered/notifications.py`, `layered/notification_service.py`), 작업 표(마이그레이션 0010), 메일 보내기(`layered/smtp_mailer.py`), RabbitMQ 연결(`layered/rabbit_bus.py`), 작업자(`worker.py`), 스케줄러(`scheduler.py`), 가짜 메일 서버(`fake_smtp_server.py`)를 더했다. 서버용은 `library_s14`, 시험과 실험용은 `library_s14_test`다. 메일은 이 컴퓨터의 가짜 메일 서버로만 보낸다(`BOOKS_SMTP_HOST`가 이 컴퓨터가 아니면 서버와 작업자가 뜨지 않는다). 서버는 메일을 보내지 않고 작업 표에 넣기만 하므로(기본 `BOOKS_NOTIFY_MODE=queue`), 메일이 나가려면 `worker.py pg`를 함께 띄운다.
+- 15단계는 14단계 서비스를 복사해 상태 확인 주소와 지표(`layered/health.py`), 비밀 값 파일 읽기(`layered/env_secrets.py`), 컨테이너 이미지(`Dockerfile`, `.dockerignore`), 배포 도구(`deploy/`, `pipeline.py`)를 더했다. 컨테이너 없이 띄우는 서버용 DB는 `library_s15`, 시험용은 `library_s15_test`다. 운영 비슷한 묶음은 `deploy/compose.yml`로 자기 PostgreSQL을 따로 띄우고, `pipeline.py`가 띄우고 바꾼다. GitHub Actions 예시(`ci/github-actions.yml`)와 Fly.io 설정(`deploy/cloud/fly.toml`)은 만들기만 하고 실행하지 않았다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 
 ### 예제 코드의 계층 구조
@@ -409,10 +429,10 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 
 | 계층 | 파일 | 하는 일 | 이런 변경이면 여기를 고친다 |
 |---|---|---|---|
-| 표현 | `api.py`, `main.py`, 공통 `problems.py`, 12단계부터 `request_context.py`(요청 번호를 받는 규칙과 문맥), 13단계부터 `access.py`, `http_security.py`, 14단계부터 명령줄 `worker.py`, `scheduler.py` | 주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 `versions.py`(버전 헤더 해석, Deprecation·Sunset 값), `schemas.py`(문서에 적는 응답 모양과 오류, 예시). 9단계부터 `http_cache.py`(ETag, 조건부 요청, Cache-Control 값), `limits_http.py`(429 응답, RateLimit 헤더, 클라이언트 IP), `http_policy.py`(캐시와 제한 설정). 10단계부터 결제 주소, `Idempotency-Key` 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(`main.py`), 명령줄 대조 작업(`reconcile.py`). 11단계는 `rest_api.py`(리소스 주소와 홈 화면 묶음 주소), `graphql_api.py`(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), `grpc_api.py`(`library.proto`의 서비스 구현, 상태 코드 대응), `auth_header.py`(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 `request_id`. 13단계부터 주소마다 누가 쓸 수 있는지 적은 권한 표와 앱을 만들 때의 대조, 본문 크기 제한, 보안 헤더, CORS 출처와 문서 공개 설정. 14단계부터 202와 작업 주소(`Location`), 작업 상태 주소, 응답 뒤 백그라운드 보내기, 작업자·중계·소비자·스케줄러 명령줄 | 주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP), 결제 상태마다 돌려줄 상태 코드, 시간 제한과 재시도 설정값, GraphQL 필드와 제한 값, protobuf 메시지 |
-| 응용 | `services.py`, 5단계의 `retrying.py`, `reports.py`, 6단계부터 `auth_service.py`, 10단계부터 `payment_service.py`, 14단계부터 `notification_service.py` | 작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업). 11단계는 세 표현 계층이 함께 부르는 조회(홈 화면 묶음, 회원별 조회의 권한 확인, 공개 조회). 14단계부터 대여와 같은 트랜잭션에서 알림 작업 넣기(아웃박스), 작업자 한 번(잡기, 보냄 기록 확인, 보내기, 끝내기), 브로커 소비자의 판단, 중계, 스케줄러 | 작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT), 재시도를 어느 실패에 몇 번 할지, 외부 호출을 트랜잭션 밖에 둘지 |
-| 도메인 | `domain.py`, `ports.py` | 업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 `ratelimit.py`(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 `payments.py`(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), `resilience.py`(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(`ports.PaymentGateway`와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(`ports.TokenVerifier`). 14단계부터 `notifications.py`(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태, 현지 달력으로 반납 알림 날짜 고르기)와 메일·브로커의 약속(`ports.Mailer`, `ports.MessageBus`) | 대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준, 결제 상태가 바뀔 수 있는 길, 재시도 간격 계산 |
-| 인프라 | `sqlite_repo.py`, `memory_repo.py`, 5단계부터 `pg_repo.py`와 `migrations/`, 6단계부터 `passwords.py`, `jwt_codec.py`, 7단계부터 `cursor_codec.py`, 8단계는 마이그레이션 0005, 9단계부터 `counter_store.py`(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 `payment_gateway.py`(httpx로 결제 서비스 호출), `memory_gateway.py`(시험용 가짜 결제 서비스)와 마이그레이션 0007. 11단계는 `pg_repo.py`와 `schema.sql`, `memory_repo.py`, `tokens.py`(JWT), `clock.py`(고정 시계), 12단계부터 `logging_setup.py`(JSON 로그 형식, 요청 번호 붙이기, 가리는 필터)와 서버 실행 설정 `log_config.json`, 14단계부터 마이그레이션 0010, `smtp_mailer.py`, `memory_mailer.py`, `rabbit_bus.py` | DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(`ON CONFLICT DO NOTHING`), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(`SKIP LOCKED`, 임대, 시도 수 상한), 잡은 시도일 때만 임대 늘리기와 끝내기, SMTP 실패 나누기, RabbitMQ 큐(환경마다)·ack·prefetch | 표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스, 결제 서비스 주소와 요청 모양, 상태 코드를 실패 종류로 나누는 규칙 |
+| 표현 | `api.py`, `main.py`, 공통 `problems.py`, 12단계부터 `request_context.py`(요청 번호를 받는 규칙과 문맥), 13단계부터 `access.py`, `http_security.py`, 14단계부터 명령줄 `worker.py`, `scheduler.py`, 15단계부터 `health.py`, 배포 명령줄 `pipeline.py` | 주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 `versions.py`(버전 헤더 해석, Deprecation·Sunset 값), `schemas.py`(문서에 적는 응답 모양과 오류, 예시). 9단계부터 `http_cache.py`(ETag, 조건부 요청, Cache-Control 값), `limits_http.py`(429 응답, RateLimit 헤더, 클라이언트 IP), `http_policy.py`(캐시와 제한 설정). 10단계부터 결제 주소, `Idempotency-Key` 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(`main.py`), 명령줄 대조 작업(`reconcile.py`). 11단계는 `rest_api.py`(리소스 주소와 홈 화면 묶음 주소), `graphql_api.py`(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), `grpc_api.py`(`library.proto`의 서비스 구현, 상태 코드 대응), `auth_header.py`(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 `request_id`. 13단계부터 주소마다 누가 쓸 수 있는지 적은 권한 표와 앱을 만들 때의 대조, 본문 크기 제한, 보안 헤더, CORS 출처와 문서 공개 설정. 14단계부터 202와 작업 주소(`Location`), 작업 상태 주소, 응답 뒤 백그라운드 보내기, 작업자·중계·소비자·스케줄러 명령줄. 15단계부터 상태 확인 주소(살아 있음, 준비됨)와 지표 주소(`/metrics`), 파이프라인 단계 순서 | 주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP), 결제 상태마다 돌려줄 상태 코드, 시간 제한과 재시도 설정값, GraphQL 필드와 제한 값, protobuf 메시지 |
+| 응용 | `services.py`, 5단계의 `retrying.py`, `reports.py`, 6단계부터 `auth_service.py`, 10단계부터 `payment_service.py`, 14단계부터 `notification_service.py`, 15단계부터 배포 흐름 `deploy/bluegreen.py` | 작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업). 11단계는 세 표현 계층이 함께 부르는 조회(홈 화면 묶음, 회원별 조회의 권한 확인, 공개 조회). 14단계부터 대여와 같은 트랜잭션에서 알림 작업 넣기(아웃박스), 작업자 한 번(잡기, 보냄 기록 확인, 보내기, 끝내기), 브로커 소비자의 판단, 중계, 스케줄러. 15단계부터 파랑-초록 배포 순서(새 색 띄우기, 준비 확인, 스모크, 넘기기, 지켜보기, 되돌리기) | 작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT), 재시도를 어느 실패에 몇 번 할지, 외부 호출을 트랜잭션 밖에 둘지 |
+| 도메인 | `domain.py`, `ports.py` | 업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 `ratelimit.py`(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 `payments.py`(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), `resilience.py`(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(`ports.PaymentGateway`와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(`ports.TokenVerifier`). 14단계부터 `notifications.py`(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태, 현지 달력으로 반납 알림 날짜 고르기)와 메일·브로커의 약속(`ports.Mailer`, `ports.MessageBus`). 15단계부터 배포를 이어 갈지 되돌릴지 정하는 규칙 `deploy/gate.py`(5xx 비율, p99) | 대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준, 결제 상태가 바뀔 수 있는 길, 재시도 간격 계산 |
+| 인프라 | `sqlite_repo.py`, `memory_repo.py`, 5단계부터 `pg_repo.py`와 `migrations/`, 6단계부터 `passwords.py`, `jwt_codec.py`, 7단계부터 `cursor_codec.py`, 8단계는 마이그레이션 0005, 9단계부터 `counter_store.py`(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 `payment_gateway.py`(httpx로 결제 서비스 호출), `memory_gateway.py`(시험용 가짜 결제 서비스)와 마이그레이션 0007. 11단계는 `pg_repo.py`와 `schema.sql`, `memory_repo.py`, `tokens.py`(JWT), `clock.py`(고정 시계), 12단계부터 `logging_setup.py`(JSON 로그 형식, 요청 번호 붙이기, 가리는 필터)와 서버 실행 설정 `log_config.json`, 14단계부터 마이그레이션 0010, `smtp_mailer.py`, `memory_mailer.py`, `rabbit_bus.py`, 15단계부터 `env_secrets.py`(비밀 값 파일), 배포 도구 `deploy/ops.py`(docker compose, Caddy, HTTP 확인), `deploy/backup.py`, `Dockerfile`, `deploy/compose.yml` | DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(`ON CONFLICT DO NOTHING`), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(`SKIP LOCKED`, 임대, 시도 수 상한), 잡은 시도일 때만 임대 늘리기와 끝내기, SMTP 실패 나누기, RabbitMQ 큐(환경마다)·ack·prefetch. 15단계부터 준비 확인 SQL, 이미지와 컨테이너 설정, 백업과 복원 | 표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스, 결제 서비스 주소와 요청 모양, 상태 코드를 실패 종류로 나누는 규칙 |
 
 의존 방향: 표현 → 응용 → 도메인. 인프라는 도메인의 약속(`ports.py`)을 구현한다. 도메인은 다른 계층을 가져다 쓰지 않는다. 비교용인 한 파일 구조(`mixed_app.py`)와 중간안(`thin/`)은 일부러 이 규칙을 따르지 않는다.
 

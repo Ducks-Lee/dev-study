@@ -1,0 +1,1027 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15. 배포, 자동화, 복구 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>15. 배포, 자동화, 복구</h1>
+<p>2부(신입 실무)의 세 번째 단계다. 지금까지는 서버를 내 컴퓨터에서 <code>uvicorn</code> 명령으로 띄웠다. 이 단계에서는 서버를 컨테이너 이미지로 만들고, 프록시(HTTPS) 뒤에 두 대를 두고, 고칠 때마다 시험 → 이미지 → 마이그레이션 → 배포 → 확인을 사람 손 없이 한 명령으로 돌린다. 그리고 요청을 계속 보내는 동안 새 버전을 올려 실패한 요청을 세고, 일부러 고장 낸 버전을 올려 막히는지, 되돌려지는지, 되돌리는 데 몇 초가 걸리는지 쟀다. 마지막으로 DB를 백업하고 다른 DB에 복원해 시간을 쟀다.</p>
+<p>배포는 이 컴퓨터의 Docker에서만 했다. 실제 클라우드(Fly.io)에 올리는 설정과 명령은 만들어 두기만 하고 실행하지 않았다(계정 로그인도 하지 않았다).</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q21. 코드를 고친 뒤 서비스에 반영할 때 사람 손을 몇 번 거치는가? 배포한 버전에 문제가 있으면 몇 분 안에 되돌릴 수 있는가?</li>
+<li>Q18(비밀 값 관리 부분). 비밀번호와 키를 코드나 로그에 남기지 않는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항</li>
+<li>"서비스를 인터넷에 공개한다." HTTPS로 받고, 서버 한 대가 죽어도 서비스는 계속돼야 한다.</li>
+<li>"고칠 때마다 자동으로 시험하고 배포한다." 사람이 명령을 하나씩 치지 않는다.</li>
+<li>"문제가 생기면 이전 버전으로 되돌린다." 몇 초, 몇 분 안에 되돌릴 수 있는지 숫자로 안다.</li>
+<li>지금 코드(14단계)에서 불편한 점</li>
+<li>서버를 띄우려면 이 컴퓨터에 파이썬과 패키지가 깔려 있어야 한다. 다른 컴퓨터에서 같은 서버가 뜬다는 보장이 없다.</li>
+<li>서버가 "살아 있는지", "요청을 받을 준비가 됐는지" 밖에서 물어볼 주소가 없다. 프록시나 배포 도구가 판단할 근거가 없다.</li>
+<li>요청 수, 오류 비율, 응답 시간을 밖에서 볼 수 없다. 로그(12단계)를 세어야 한다.</li>
+<li>비밀 값(DB 비밀번호, JWT 키)을 환경 변수로만 받는다. 컨테이너에서는 환경 변수가 <code>docker inspect</code>에 그대로 보인다.</li>
+<li>표 구조가 맞지 않으면 서버가 시작을 멈춘다(10단계). 컨테이너에서는 이것이 "끝없이 다시 시작"이 된다.</li>
+<li>이 단계에서 정하는 것</li>
+<li>이미지를 어떻게 만들지(단계 나누기, 사용자, 고정한 패키지, 넣을 파일), 태그를 무엇으로 붙일지</li>
+<li>새 버전을 어떤 순서로 올릴지(파랑-초록 또는 하나씩 바꾸기), 무엇을 보고 넘기고 무엇을 보고 되돌릴지</li>
+<li>마이그레이션을 언제, 누가 돌릴지</li>
+<li>비밀 값을 어디에 두고 어떻게 넣을지</li>
+<li>백업을 어떻게 뜨고, 복원에 얼마나 걸리는지</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>컨테이너 이미지</h3>
+<p>이미지는 "이 서버를 돌리는 데 필요한 모든 파일"(운영체제의 최소 파일, 파이썬, 패키지, 코드)을 한 덩어리로 묶은 것이다. 같은 이미지는 어느 컴퓨터에서 띄워도 같은 파일로 돈다. 이미지는 층(layer)을 쌓아 만들고, 층마다 캐시가 있어 바뀌지 않은 층은 다시 만들지 않는다.</p>
+<ul>
+<li>단계 나누기(multi-stage build): 패키지를 설치하는 단계와 실제로 돌릴 단계를 나눈다. 설치 도구가 남긴 것(pip 캐시, 내려받은 파일)이 마지막 이미지에 들어가지 않는다.</li>
+<li>층의 순서: 자주 바뀌는 것(코드)을 뒤에 둔다. 패키지 목록이 바뀌지 않으면 설치 층을 캐시에서 그대로 쓴다.</li>
+<li>root가 아닌 사용자: 컨테이너 안의 프로그램이 뚫려도 할 수 있는 일을 줄인다. 이 이미지는 <code>app</code>(uid 10001)으로 돌고, 코드는 root 소유라 서버가 코드를 고칠 수 없다.</li>
+<li>고정한 패키지(lock 파일): 의존 패키지까지 버전을 모두 적은 목록으로 설치한다. 오늘 만든 이미지와 한 달 뒤 만든 이미지가 같은 패키지를 쓴다.</li>
+<li><code>.dockerignore</code>: 빌드에 보낼 파일을 고른다. 이 단계는 "모두 빼고 필요한 것만 넣는" 허용 목록으로 썼다. 빼는 목록으로 쓰면 새로 생긴 파일(비밀 값 파일, 백업, 로그)이 저절로 이미지에 들어간다.</li>
+<li>태그: 이미지에 붙이는 이름이다. <code>latest</code>처럼 움직이는 이름 대신 git 커밋(앞 7자리)을 붙이면 "지금 도는 서버가 어떤 코드인가"를 이름으로 안다. 커밋하지 않은 변경이 있으면 <code>-dirty</code>를 붙여 그 커밋과 같지 않음을 표시했다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>살아 있음과 준비됨</h3>
+<table>
+<thead>
+<tr>
+<th>주소</th>
+<th>묻는 것</th>
+<th>실패하면</th>
+<th>이 서비스에서 보는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/health/live</code> (liveness)</td>
+<td>프로세스가 요청에 답할 수 있는가</td>
+<td>컨테이너 관리자가 그 컨테이너를 다시 시작한다</td>
+<td>아무것도 보지 않고 200. DB를 보지 않는다</td>
+</tr>
+<tr>
+<td><code>/health/ready</code> (readiness)</td>
+<td>지금 요청을 받아도 되는가</td>
+<td>프록시가 그 서버에 요청을 보내지 않는다. 다시 시작하지는 않는다</td>
+<td>DB 접속, 마이그레이션 번호(이 코드가 기대하는 0010인가), 결제 인덱스 모양</td>
+</tr>
+</tbody>
+</table>
+<p>둘을 나누는 이유: DB가 잠깐 멈췄을 때 살아 있음까지 실패하면, 관리자가 멀쩡한 서버를 모두 다시 시작해 장애가 커진다. 반대로 준비됨이 DB를 보지 않으면, DB에 닿지 못하는 서버에도 요청이 가서 모두 503이 된다.</p>
+</section>
+<section class="card">
+<h3>파랑-초록 배포와 하나씩 바꾸기</h3>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>하는 일</th>
+<th>되돌리기</th>
+<th>대가</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>하나씩 바꾸기(rolling)</td>
+<td>서버를 한 대씩 새 버전으로 바꾼다</td>
+<td>바꾼 서버를 다시 한 대씩 이전 버전으로</td>
+<td>서버 수만큼만 있으면 된다. 바꾸는 동안 두 버전이 함께 요청을 받는다. 고장 난 버전도 준비 확인만 통과하면 곧바로 요청을 받는다</td>
+</tr>
+<tr>
+<td>파랑-초록(blue-green)</td>
+<td>지금 버전(파랑)을 둔 채 새 버전(초록)을 모두 띄우고, 확인한 뒤 프록시를 한 번에 초록으로 넘긴다</td>
+<td>프록시를 다시 파랑으로(파랑이 아직 떠 있으면 새로 띄울 것이 없다)</td>
+<td>배포하는 동안 서버가 두 배 필요하다</td>
+</tr>
+<tr>
+<td>카나리(canary)</td>
+<td>새 버전에 요청의 일부(예: 5%)만 보내 보고 늘린다</td>
+<td>비율을 0으로</td>
+<td>비율을 나누는 프록시 설정과 비교할 지표가 필요하다. 23단계에서 한다</td>
+</tr>
+</tbody>
+</table>
+<p>이 단계는 파랑-초록을 골랐다. 이유는 셋이다. ① 넘기기 전에 새 서버에 직접 확인 요청(스모크)을 보낼 수 있어, "준비 확인은 통과하는데 요청은 500"인 버전을 사용자 요청 없이 막는다. 하나씩 바꾸기에서는 준비 확인을 통과한 순간 프록시가 그 서버에 요청을 보낸다. ② 되돌리기가 프록시 설정 한 번이다. ③ 서버 두 대짜리 작은 서비스라 두 배(네 대)가 부담되지 않는다.</p>
+</section>
+<section class="card">
+<h3>배포를 이어 갈지 되돌릴지 정하는 기준</h3>
+<p>넘긴 뒤 정한 시간 동안 새 서버의 지표를 읽어 판단한다(<code>deploy/gate.py</code>).</p>
+<ul>
+<li>5xx 비율: 그 구간의 5xx 응답 수 / 전체 요청 수. 1%를 넘으면 되돌린다.</li>
+<li>p99: 요청의 99%가 이 시간 안에 끝난다는 값. 히스토그램 구간으로 어림한다(Prometheus의 <code>histogram_quantile</code>과 같은 계산). 1초를 넘으면 되돌린다.</li>
+<li>최소 요청 수: 20개보다 적으면 판단하지 않는다. 요청 2개 중 1개 실패를 "50%"로 보고 되돌리지 않게.</li>
+<li>상태 확인과 지표 주소의 요청(<code>/health/*</code>, <code>/metrics</code>)은 세지 않는다. 프록시가 1초마다 부르는 준비 확인이 비율을 낮춰 고장을 가리지 않게.</li>
+</ul>
+</section>
+<section class="card">
+<h3>기본 지표</h3>
+<p><code>/metrics</code>는 Prometheus 형식의 글이다. 이 서비스는 네 가지를 낸다(요청 수, 걸린 시간 분포, 버전, 켠 시각).</p>
+<pre><code>http_requests_total{method=&quot;GET&quot;,route=&quot;/v1/books/{book_id}&quot;,status=&quot;500&quot;} 3.0
+http_request_duration_seconds_bucket{le=&quot;0.05&quot;,method=&quot;GET&quot;,route=&quot;/v1/books&quot;} 412.0
+app_info{version=&quot;8ad35be-dirty&quot;} 1.0
+app_start_time_seconds 1.7806e+09
+</code></pre>
+<ul>
+<li>주소 틀(<code>/v1/books/{book_id}</code>)로 묶는다. 실제 주소(<code>/v1/books/17</code>)로 묶으면 책 번호마다 줄이 생겨 지표 저장소가 넘친다(높은 카디널리티). 맞은 주소가 없는 요청(404)은 <code>unmatched</code> 하나로, 모르는 메서드 이름은 <code>OTHER</code> 하나로 묶는다.</li>
+<li>누적 값이다. 비율과 분위수는 두 번 읽은 차이로 구한다. 서버가 다시 시작하면 0부터 다시 센다.</li>
+<li>서버마다 따로 센다. 프록시를 거쳐 <code>/metrics</code>를 읽으면 아무 한 대의 숫자만 나오므로, 프록시에서는 막고(밖에 보여 줄 이유도 없다) 지표 수집기와 배포 도구가 서버를 직접 부른다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>백업, RTO, RPO</h3>
+<ul>
+<li>RTO(Recovery Time Objective, 복구 목표 시간): 장애가 난 뒤 서비스를 다시 쓸 수 있게 될 때까지 허용하는 시간.</li>
+<li>RPO(Recovery Point Objective, 잃어도 되는 데이터 범위): 복구했을 때 잃어도 되는 최근 데이터의 길이(시간). 하루에 한 번 백업만 뜨면 RPO는 최대 하루다. 마지막 백업 뒤에 들어온 대여는 사라진다.</li>
+<li><code>pg_dump</code>는 뜨는 순간의 일관된 사진 한 장이다. 그 사이의 변경까지 살리려면 WAL(변경 기록)을 계속 보관해 원하는 시각까지 다시 적용하는 방법(PITR, point-in-time recovery)을 쓴다. 관리형 DB(예: Amazon RDS)는 이것을 기본으로 해 준다. 이 단계에서는 <code>pg_dump</code>만 했다.</li>
+<li>백업은 복원해 봐야 백업이다. 그래서 지금 DB를 덮어쓰지 않고 옆 DB에 복원해 행 수를 비교했다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>비밀 값을 넣는 방법</h3>
+<table>
+<thead>
+<tr>
+<th>방법</th>
+<th>보이는 곳</th>
+<th>이 단계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>코드나 설정 파일에 쓰기</td>
+<td>저장소, 이미지, 모든 복사본</td>
+<td>하지 않는다. 13단계의 비밀 값 찾기를 파이프라인에 넣었다</td>
+</tr>
+<tr>
+<td>환경 변수</td>
+<td><code>docker inspect</code>, 프로세스 정보(<code>/proc/&lt;번호&gt;/environ</code>), 오류 보고 도구가 모은 환경 정보</td>
+<td>개발할 때. 클라우드(Fly.io)의 <code>fly secrets</code>도 환경 변수로 넣는다</td>
+</tr>
+<tr>
+<td>파일(Docker secrets)</td>
+<td>그 컨테이너에 붙인 경로(<code>/run/secrets/…</code>)에만</td>
+<td>이 단계의 묶음. <code>BOOKS_JWT_SECRET_FILE=/run/secrets/jwt_secret</code>처럼 <code>_FILE</code>로 경로를 준다</td>
+</tr>
+<tr>
+<td>비밀 값 관리 서비스(Vault, AWS Secrets Manager)</td>
+<td>권한을 받은 프로그램만. 누가 언제 읽었는지 기록</td>
+<td>하지 않았다</td>
+</tr>
+</tbody>
+</table>
+<p>docker compose의 secrets는 Swarm처럼 암호화해 나르지 않는다. 내 컴퓨터의 파일을 컨테이너에 읽기 전용으로 붙일 뿐이다. 그래도 환경 변수와 달리 <code>docker inspect</code>에는 경로만 보이고 값은 보이지 않는다.</p>
+</section>
+<h2>비교한 방식</h2>
+<section class="card">
+<h3>예제 코드의 구성</h3>
+<p>14단계 서비스(<code>lab/s14_queues/</code>)를 복사해 <code>lab/s15_deploy/</code>에서 키웠다. 표 구조는 14단계와 같다(마이그레이션 0010).</p>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>계층</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>layered/health.py</code></td>
+<td>표현</td>
+<td><code>/health/live</code>, <code>/health/ready</code>, <code>/metrics</code>. 지표 저장소(앱마다 하나), 주소 틀로 묶기</td>
+</tr>
+<tr>
+<td><code>layered/main.py</code></td>
+<td>표현(조립)</td>
+<td>세 주소를 붙이고, 요청 수 제한에서 빼고, 접근 로그 미들웨어에서 지표를 적는다. <code>BOOKS_STARTUP_SCHEMA=wait</code>(표 구조가 맞지 않아도 뜬 채로 준비 안 됨)</td>
+</tr>
+<tr>
+<td><code>layered/access.py</code>, <code>access_check.py</code></td>
+<td>표현</td>
+<td>권한 표에 정책 <code>probe</code>(로그인 없이 누구나, 버전 접두 없음)를 더하고 세 주소를 적었다</td>
+</tr>
+<tr>
+<td><code>layered/env_secrets.py</code></td>
+<td>인프라</td>
+<td>비밀 값을 환경 변수 또는 <code>_FILE</code> 경로의 파일에서 읽는다. 둘 다 있으면 멈춘다</td>
+</tr>
+<tr>
+<td><code>layered/pg_repo.py</code></td>
+<td>인프라</td>
+<td>준비 확인(<code>check_ready</code>): 2초 안에 연결을 빌려 마이그레이션 번호와 인덱스를 확인한다</td>
+</tr>
+<tr>
+<td><code>Dockerfile</code>, <code>.dockerignore</code></td>
+<td>인프라(이미지)</td>
+<td>세 단계(deps → base → runtime, 실습용 <code>fakes</code>), root 아닌 사용자, lock 파일로 설치, 허용 목록</td>
+</tr>
+<tr>
+<td><code>deploy/requirements-runtime.in</code>, <code>.txt</code></td>
+<td>인프라(이미지)</td>
+<td>이미지에 넣는 패키지(직접 쓰는 15개)와 의존 패키지까지 고정한 lock 파일(32개)</td>
+</tr>
+<tr>
+<td><code>deploy/compose.yml</code>, <code>deploy/Caddyfile</code></td>
+<td>인프라(묶음)</td>
+<td>프록시(Caddy, HTTPS), blue1·2, green1·2, DB, 마이그레이션 작업, 작업자, 가짜 메일 서버. 비밀 값 파일. 모든 포트는 127.0.0.1에만</td>
+</tr>
+<tr>
+<td><code>deploy/make_secrets.py</code>, <code>deploy/secrets.example/</code></td>
+<td>인프라</td>
+<td>비밀 값 파일을 무작위로 만든다(이미 있으면 그대로). 저장소에는 모양만 보이는 예시</td>
+</tr>
+<tr>
+<td><code>deploy/gate.py</code></td>
+<td>도메인</td>
+<td>지표 두 번 읽은 차이로 요청 수, 5xx 비율, p99를 구하고 기준과 비교</td>
+</tr>
+<tr>
+<td><code>deploy/bluegreen.py</code></td>
+<td>응용</td>
+<td>파랑-초록 순서: 새 색 띄우기 → 준비 확인 → 스모크 → 넘기기 → 지켜보기 → (되돌리기) → 이전 색 멈추기</td>
+</tr>
+<tr>
+<td><code>deploy/ops.py</code></td>
+<td>인프라</td>
+<td>docker compose 호출, Caddy 설정 바꾸고 다시 읽히기, 서버 직접 확인, 배포 상태 파일(<code>state/deploy.json</code>)</td>
+</tr>
+<tr>
+<td><code>deploy/backup.py</code></td>
+<td>인프라</td>
+<td><code>pg_dump</code>로 백업, 다른 DB로 <code>pg_restore</code>, 표마다 행 수</td>
+</tr>
+<tr>
+<td><code>deploy/traffic.py</code></td>
+<td>실험 도구</td>
+<td>프록시로 초당 약 40개 요청을 계속 보내고 실패를 센다</td>
+</tr>
+<tr>
+<td><code>pipeline.py</code></td>
+<td>표현(명령줄)</td>
+<td>이 컴퓨터의 파이프라인. 단계 순서와 결과 JSON 한 줄</td>
+</tr>
+<tr>
+<td><code>ci/github-actions.yml</code></td>
+<td>예시(실행 안 함)</td>
+<td>같은 파이프라인을 GitHub Actions로 쓴 모양</td>
+</tr>
+<tr>
+<td><code>deploy/cloud/fly.toml</code></td>
+<td>예시(실행 안 함)</td>
+<td>Fly.io 설정과 명령, 비용과 공개 경고</td>
+</tr>
+<tr>
+<td><code>secret_scan.py</code></td>
+<td>시험 도구</td>
+<td>13단계 것에 "허용 아닌 것이 있으면 종료 코드 1"을 더했다(파이프라인이 멈추게)</td>
+</tr>
+<tr>
+<td><code>test_health.py</code>, <code>test_pg_health.py</code>, <code>test_env_secrets.py</code>, <code>test_deploy_gate.py</code></td>
+<td>시험</td>
+<td>이 단계에서 만든 것</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>이미지</h3>
+<pre><code class="language-dockerfile">FROM python:3.14-slim AS deps
+RUN python -m venv /opt/venv
+COPY deploy/requirements-runtime.txt /tmp/requirements-runtime.txt
+RUN /opt/venv/bin/pip install --no-deps -r /tmp/requirements-runtime.txt &amp;&amp; /opt/venv/bin/pip check
+
+FROM python:3.14-slim AS base
+COPY --from=deps /opt/venv /opt/venv
+COPY ... layered/ migrations/ ...            # 코드는 root 소유, 바이트코드는 빌드할 때 만든다
+
+FROM base AS runtime
+USER app                                       # uid 10001
+CMD [&quot;uvicorn&quot;, &quot;layered.main:app&quot;, &quot;--host&quot;, &quot;0.0.0.0&quot;, &quot;--port&quot;, &quot;8000&quot;, ..., &quot;--timeout-graceful-shutdown&quot;, &quot;20&quot;]
+</code></pre>
+<ul>
+<li>패키지는 lock 파일을 <code>--no-deps</code>로 설치한다. lock 파일에 없는 의존 패키지를 pip가 몰래 고르지 않고, 빠진 것이 있으면 <code>pip check</code>가 빌드를 멈춘다. lock 파일은 <code>requirements-runtime.in</code>(직접 쓰는 15개)을 <code>python:3.14-slim</code> 컨테이너에서 설치한 뒤 <code>pip freeze</code>로 만들었다. 패키지 파일의 해시까지 고정하는 <code>--require-hashes</code>는 하지 않았다.</li>
+<li>이미지에는 서버와 작업자, 마이그레이션에 필요한 것만 넣었다. 시험 도구(coverage, bandit), 11단계 비교용(GraphQL, gRPC)은 넣지 않았다. 가짜 메일 서버(aiosmtpd)는 <code>fakes</code> 단계에만 있다.</li>
+<li><code>CMD</code>는 대괄호(exec) 형식이다. 셸 형식(<code>CMD uvicorn ...</code>)이면 셸이 PID 1이 되어 <code>docker stop</code>의 SIGTERM을 uvicorn에 넘기지 않는다. uvicorn은 SIGTERM을 받으면 새 연결을 받지 않고, 처리 중인 요청을 최대 20초 기다린다. compose의 <code>stop_grace_period</code>(25초)를 그보다 길게 두었다. 짧으면 기다리는 도중에 SIGKILL로 끊긴다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>운영 비슷한 묶음</h3>
+<pre><code>                 https://localhost:8443 (127.0.0.1 에만)
+                            │
+                     proxy (Caddy, tls internal)
+                 /metrics 는 404, 나머지는 지금 색으로
+                  ┌─────────┴─────────┐
+           blue1, blue2          green1, green2     ← 한쪽만 요청을 받는다
+           (8481, 8482)          (8483, 8484)          (127.0.0.1 포트는 배포 도구용)
+                  └─────────┬─────────┘
+                       db (PostgreSQL 17.12, 밖으로 열지 않음)
+                            │
+     migrate (한 번 돌고 끝남)   worker + smtp (알림 메일. 가짜 메일 서버와 네트워크 공간을 함께 씀)
+</code></pre>
+<ul>
+<li>프록시(Caddy): <code>tls internal</code>로 Caddy가 만든 내 컴퓨터용 CA가 서명한 인증서를 쓴다(자체 서명). 클라이언트는 그 CA 인증서(<code>deploy/state/caddy-root.crt</code>)를 믿게 해야 확인을 끄지 않고 HTTPS로 부를 수 있다. 공개 서버라면 공인 CA(Let's Encrypt 등)의 인증서를 받는다.</li>
+<li>프록시는 1초마다 서버마다 <code>/health/ready</code>를 부르고(능동 확인), 200이 아닌 서버에는 보내지 않는다. 연결에 실패하면 5초 동안 다른 서버로 다시 시도하고, 그 서버를 10초 동안 뺀다(수동 확인).</li>
+<li>지금 색은 <code>deploy/state/upstream/active.caddy</code> 한 줄(<code>to blue1:8000 blue2:8000</code>)이다. 배포 도구가 이 파일을 바꾸고 <code>caddy reload</code>를 부른다. Caddy 문서는 설정을 바꿔 끼울 때 처리 중인 요청을 끝까지 처리한다고 하지만, 실험 3-2에서는 다시 읽는 순간 드물게 연결 오류가 났다. 오래 열어 두는 연결(스트리밍, WebSocket)은 따로 확인하지 않았다.</li>
+<li>서버 설정: <code>BOOKS_STARTUP_SCHEMA=wait</code>, 요청 수 제한은 PostgreSQL 카운터(서버 두 대가 같이 센다), 클라이언트 IP는 프록시(고정 주소 172.30.15.10)가 적은 <code>X-Forwarded-For</code>만 믿는다, 문서 주소는 닫는다(<code>BOOKS_DOCS=off</code>). 컨테이너는 읽기 전용 파일 시스템, 모든 권한(capability) 빼기, 권한 올리기 금지로 띄운다.</li>
+<li>결제 서비스는 이 묶음에 없다. 서버의 결제 서비스 주소는 기본값(컨테이너 안의 127.0.0.1:8180)이라 결제 요청은 실패한다. 실제로 공개한다면 결제 서비스의 https 주소와 인증 값을 비밀 값으로 넣는다.</li>
+<li>메일: 13단계부터 서버와 작업자는 메일 서버가 이 컴퓨터(127.0.0.1)가 아니면 뜨지 않는다(실제 메일을 보내지 않게). 그 규칙을 풀지 않고, 작업자 컨테이너가 가짜 메일 서버 컨테이너와 네트워크 공간을 함께 쓰게 했다(<code>network_mode: service:smtp</code>). 그러면 작업자에게 127.0.0.1:8280이 가짜 메일 서버다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>마이그레이션 작업</h3>
+<p>마이그레이션은 서버가 켜질 때 돌리지 않고, 한 번 돌고 끝나는 작업(<code>docker compose run --rm migrate</code>)으로 배포 전에 한 번 돌린다. 서버가 켜질 때 돌리면 서버 두 대가 동시에 같은 마이그레이션을 시작한다. 이 작업은 <code>--seed</code>를 하지 않는다(표를 비운다).</p>
+<p>새 버전이 쓰는 마이그레이션은 새 서버를 띄우기 전에 적용되므로, 그 순간 요청을 받고 있는 것은 이전 버전이다. 그래서 배포 전에 적용하는 마이그레이션은 이전 버전도 그대로 돌 수 있는 모양(열 추가처럼 늘리기만 하는 변경)이어야 한다. 다만 이 서비스의 준비 확인은 마이그레이션 번호가 정확히 같은지를 보므로, 지금은 열 추가 마이그레이션조차 이전 버전을 "준비 안 됨"으로 만든다(실험 7-2 아래 설명). 그래서 지금 코드로는 마이그레이션이 든 배포를 무중단으로 할 수 없다. 그렇지 않은 변경이 무엇을 막는지는 실험 7-2에서 짧게 보고, 자세한 방법(늘리기 → 옮기기 → 줄이기)은 23단계에서 다룬다.</p>
+</section>
+<section class="card">
+<h3>파이프라인</h3>
+<pre><code>python pipeline.py
+  1 빠른 시험      python run_tests.py fast
+  2 비밀 값 찾기   python secret_scan.py api/lab/s15_deploy        ← 허용 아닌 것이 있으면 멈춤
+  3 이미지 만들기  books-api:&lt;git 커밋&gt;[-dirty]
+  4 마이그레이션   docker compose run --rm migrate
+  5 배포           파랑-초록(새 색 → 준비 확인 → 스모크 → 넘기기 → 20초 지켜보기 → 이전 색 멈추기)
+  6 배포 뒤 확인   프록시를 거친 응답의 버전이 새 태그인가
+  7 되돌리기       5의 지켜보기나 6이 실패하면
+</code></pre>
+<ul>
+<li>사람이 치는 명령은 하나다. 앞 단계가 실패하면 뒤 단계로 가지 않는다.</li>
+<li>배포 두 개가 동시에 돌지 않게 잠금 파일(<code>deploy/state/deploy.lock</code>)을 잡는다. 도구가 강제로 죽어 잠금이 남으면 사람이 확인하고 지운다.</li>
+<li><code>--seed</code>(예제 데이터 넣기, 표를 비운다)는 처음 배포에만 받는다. 이미 성공한 배포가 있으면 빌드 전에 멈춘다.</li>
+<li>넘긴 뒤 지표를 읽지 못하면 새 버전이 괜찮은지 모르므로 되돌린다. 넘기기 전에 읽지 못하면 넘기지 않는다. 첫 배포라 돌아갈 곳이 없으면 "실패(되돌릴 이전 버전 없음)"로 적고 새 버전을 띄운 채 둔다.</li>
+<li>배포 뒤 확인이 실패하면 이 태그를 성공 기록에서 빼고 이전 색으로 돌린다. 작업자 바꾸기가 실패하면(작업자가 떠 있지 않으면) 종료 코드 1이다.</li>
+<li>배포 상태(<code>deploy/state/deploy.json</code>)에 지금 색, 마지막 성공 태그(<code>last_good</code>), 그 앞 성공 태그(<code>previous_good</code>)를 적는다. <code>python pipeline.py --rollback</code>은 <code>previous_good</code>을 같은 파랑-초록 순서로 다시 올린다. 되돌릴 대상을 "색"이 아니라 "태그"로 적은 이유: 실패한 배포가 그 색의 컨테이너를 고장 난 태그로 바꿔 놓았을 수 있다.</li>
+</ul>
+<p>GitHub Actions 예시(<code>lab/s15_deploy/ci/github-actions.yml</code>)는 저장소 맨 위 <code>.github/workflows/</code>에 두지 않았다. 그 폴더에 두면 원격 저장소에 올리는 순간 GitHub의 실행기가 시험과 빌드를 돌리고, 배포 단계는 실제 서버(Fly.io)에 쓰기를 시도한다. 이 저장소는 학습용이라 그런 일이 일어나면 안 된다. 예시는 "시험과 빌드는 고칠 때마다, 배포는 main에 합쳐질 때만, 사람이 승인한 뒤에(GitHub의 environment 승인)" 모양이다.</p>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에 결과를 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 캐시 없이 빌드하면 몇 초, 코드 한 줄만 바꾸고 다시 빌드하면 몇 초일까. 서버 이미지는 바탕 이미지보다 얼마나 클까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 초당 약 40개 요청을 보내며 파랑-초록으로 배포하면 실패한 요청은 몇 개일까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. 서버 두 대를 한꺼번에 다시 만들면 실패한 요청은 몇 개일까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 고장 난 세 버전(준비 확인 실패, 시작하자마자 500, 일부만 500)은 각각 어디서 멈출까. 사용자에게 간 500은 몇 개일까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 되돌리기에는 몇 초가 걸릴까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7. 책 20만 권짜리 DB를 백업하고 다른 DB에 복원하는 데 몇 초가 걸릴까</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Windows 11의 Docker Desktop(Docker 29.7.2, Compose 5.4.0), 파이썬 3.14.6, PostgreSQL 17.12 컨테이너. 요청을 보내는 쪽(<code>deploy/traffic.py</code>)과 묶음이 모두 이 컴퓨터에 있다. 시간은 한 번 잰 값이다.</li>
+<li>요청: 프록시(<code>https://localhost:8443</code>)로 스레드 4개가 초당 약 40개를 보낸다. 주소는 책 목록 두 가지(<code>/v1</code>, <code>/v2</code>), 책 한 권(번호 1–4), 살아 있음(버전 확인용)을 섞는다. 연결을 다시 쓰지 않고 요청마다 새로 연결한다. 서버를 바꿀 때 끊기는 연결을 드러내기 위해서다.</li>
+<li>"실패"는 5xx 응답과 연결 오류(응답을 받지 못함)를 합친 수다. 429(요청 수 제한)는 따로 센다.</li>
+<li>이미지 태그가 <code>8ad35be-dirty</code>인 것은 커밋 <code>8ad35be</code> 위에 커밋하지 않은 이 단계의 변경이 있어서다.</li>
+</ul>
+<pre><code>cd api/lab/s15_deploy
+python experiment.py --reset    # 모든 실험. 처음에 books-prod 묶음의 DB 볼륨과 deploy/state(백업 포함)를 지운다(그래서 --reset 을 붙여야 돈다)
+                                # 결과를 results.txt 에 쓴다. 끝나면 books-prod 묶음을 내리고(down -v) 만든 태그를 지운다
+python pipeline.py --seed       # 파이프라인만 한 번(처음이면 예제 데이터까지)
+python pipeline.py --rollback   # 직전 성공 버전으로
+python -m deploy.backup dump    # 백업 파일을 deploy/state/backups/ 에
+</code></pre>
+<p>아래 숫자는 모두 <code>lab/s15_deploy/results.txt</code>에서 옮겼다.</p>
+<section class="card">
+<h3>실험 1. 이미지 빌드 시간과 크기</h3>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>캐시 없이(<code>--no-cache</code>)</td>
+<td>18.8초</td>
+</tr>
+<tr>
+<td>바뀐 것 없이 다시</td>
+<td>1.6초</td>
+</tr>
+<tr>
+<td>코드 한 줄만 바꾸고 다시</td>
+<td>5.6초</td>
+</tr>
+<tr>
+<td>크기: 압축해 내려받는 크기(<code>docker image inspect</code>의 Size)</td>
+<td>바탕 <code>python:3.14-slim</code> 44MB, 서버 이미지 70MB</td>
+</tr>
+<tr>
+<td>크기: 풀어 놓은 디스크 크기(<code>docker images</code>의 SIZE)</td>
+<td>바탕 180MB, 서버 이미지 298MB</td>
+</tr>
+<tr>
+<td>이미지 안의 사용자 번호</td>
+<td>10001</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>코드만 바꾸면 패키지 설치 층을 캐시에서 쓰므로 18.8초가 5.6초가 됐다. 패키지 목록(<code>requirements-runtime.txt</code>)을 코드보다 먼저 복사한 덕이다.</li>
+<li>크기는 재는 방법에 따라 두 배 넘게 다르다. 내려받는 양은 압축 크기, 서버 디스크를 차지하는 양은 풀어 놓은 크기다. 비교할 때는 같은 기준끼리 본다.</li>
+<li>이 컴퓨터의 Docker는 containerd 이미지 저장소를 써서 <code>docker image inspect</code>의 Size가 압축 크기로 나온다. 저장소 방식에 따라 이 값의 뜻이 다를 수 있다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 파이프라인 한 번</h3>
+<p><code>python pipeline.py --seed</code>(처음 배포) 결과: 성공, 종료 코드 0, 태그 <code>8ad35be-dirty</code>.</p>
+<table>
+<thead>
+<tr>
+<th>단계</th>
+<th>시간</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>빠른 시험</td>
+<td>104.58초</td>
+</tr>
+<tr>
+<td>비밀 값 찾기</td>
+<td>0.43초</td>
+</tr>
+<tr>
+<td>이미지 만들기(캐시 있음)</td>
+<td>11.0초</td>
+</tr>
+<tr>
+<td>묶음 준비(비밀 값 파일, DB, 프록시)</td>
+<td>0.81초</td>
+</tr>
+<tr>
+<td>마이그레이션</td>
+<td>3.92초</td>
+</tr>
+<tr>
+<td>예제 데이터</td>
+<td>2.55초</td>
+</tr>
+<tr>
+<td>배포(파랑-초록)</td>
+<td>9.63초</td>
+</tr>
+<tr>
+<td>배포 뒤 확인</td>
+<td>0.24초</td>
+</tr>
+<tr>
+<td>작업자 바꾸기</td>
+<td>1.04초</td>
+</tr>
+</tbody>
+</table>
+<p>사람이 친 명령은 하나였다. 시간의 대부분은 빠른 시험이다. 빠른 시험은 같은 컴퓨터에서 따로 돌렸을 때 33초대였는데, 이 실행에서는 104.58초였다. 이 컴퓨터에서 Docker 빌드 등 다른 일이 함께 돌아 생긴 차이로 보이며 원인은 가리지 않았다. 이미지 만들기(11.0초)도 같은 이유로 실험 1의 캐시 빌드보다 길다.</p>
+</section>
+<section class="card">
+<h3>실험 3. 요청을 계속 보내며 파랑-초록 배포</h3>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>배포 결과</td>
+<td>성공</td>
+</tr>
+<tr>
+<td>배포 단계</td>
+<td>새 색 띄우기 0.7초, 준비 확인 기다리기 1.97초, 스모크 요청 0.27초, 프록시 넘기기 0.31초, 지켜보기 16.72초, 이전 색 멈추기 1.39초</td>
+</tr>
+<tr>
+<td>요청</td>
+<td>2384개</td>
+</tr>
+<tr>
+<td>실패</td>
+<td>0개(5xx 0, 연결 오류 0)</td>
+</tr>
+<tr>
+<td>버전이 바뀐 때</td>
+<td>요청 시작 뒤 21.7초에 새 버전이 처음 보임</td>
+</tr>
+<tr>
+<td>응답 시간</td>
+<td>중앙값 28ms, p99 82ms, 최대 121ms</td>
+</tr>
+</tbody>
+</table>
+<p>이번 실행에서는 실패가 0개였다. 그러나 앞서 같은 실험을 돌린 한 번에서는 넘긴 순간 연결 오류(<code>RemoteProtocolError</code>) 2개가 났다(그 실행의 결과 파일은 이 실행으로 덮어써 남아 있지 않다). 그래서 서버를 바꾸지 않고 프록시 설정만 다시 읽혀 봤다(실험 3-2).</p>
+</section>
+<section class="card">
+<h3>실험 3-2. 프록시 설정 다시 읽기만</h3>
+<p>서버 두 대는 그대로 두고, 프록시 설정의 서버 순서만 바꿔 약 1.3초마다 20번 다시 읽혔다(<code>caddy reload</code>).</p>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>요청</td>
+<td>1156개</td>
+</tr>
+<tr>
+<td>실패</td>
+<td>1개(연결 오류 <code>RemoteProtocolError</code> 1개, 27.82초)</td>
+</tr>
+<tr>
+<td>응답 시간</td>
+<td>중앙값 33ms, p99 88ms, 최대 105ms</td>
+</tr>
+</tbody>
+</table>
+<p>서버를 바꾸지 않아도 연결 오류가 났다. 그러니 넘기기 순간의 연결 오류는 새 버전이나 서버 교체가 아니라 Caddy가 설정을 다시 읽는 순간에 생긴다. 드물지만 0은 아니다. 다시 읽기 20번에 1개였다. 파랑-초록은 5xx를 없앴지만 "완전한 무중단"은 아니다. GET이라면 클라이언트가 한 번 다시 시도하면 되고, POST라면 10단계의 중복 요청 막기 열쇠를 붙여 다시 보낸다.</p>
+</section>
+<section class="card">
+<h3>실험 4. 대조군: 서버 두 대를 한꺼번에 다시 만들기</h3>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>다시 만들고 준비될 때까지</td>
+<td>3.2초</td>
+</tr>
+<tr>
+<td>요청</td>
+<td>153개</td>
+</tr>
+<tr>
+<td>실패</td>
+<td>4개(502가 3개, 503이 1개), 요청 시작 뒤 3.62–3.71초</td>
+</tr>
+<tr>
+<td>응답 시간</td>
+<td>중앙값 35ms, p99 5075ms, 최대 5084ms, 1초 넘은 요청 8개</td>
+</tr>
+</tbody>
+</table>
+<p>두 대가 동시에 없어지는 동안 프록시는 5초(<code>lb_try_duration</code>) 동안 다른 서버를 찾다가 실패를 돌려줬다. 실패하지 않은 요청도 그동안 기다려 5초가 걸렸다. 실험 3과의 차이는 "새 서버가 준비된 뒤에 넘기는가"다.</p>
+</section>
+<section class="card">
+<h3>실험 5. 고장 난 버전 세 가지</h3>
+<p>같은 파이프라인(<code>--skip-tests</code>)으로, 일부러 고친 소스 폴더에서 만든 이미지를 올렸다. 지켜보기 20초, 기준은 5xx 비율 1% 또는 p99 1초, 최소 20개.</p>
+<table>
+<thead>
+<tr>
+<th>고장</th>
+<th>멈춘 곳</th>
+<th>이유(파이프라인이 적은 것)</th>
+<th>사용자 요청의 실패</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 준비 확인 실패: 아직 없는 마이그레이션 0011을 기대한다</td>
+<td>넘기기 전(준비 확인 기다리기 20.62초 뒤)</td>
+<td>두 서버 모두 503 <code>{'db': 'ok', 'migration': '맞지 않음', 'expected': '0011'}</code></td>
+<td>요청 1861개 중 0개</td>
+</tr>
+<tr>
+<td>B. 시작하자마자 500: 책 목록이 늘 예외</td>
+<td>넘기기 전(스모크)</td>
+<td><code>/v1/books</code>, <code>/v2/books</code>가 두 서버 모두 500</td>
+<td>요청 1099개 중 0개</td>
+</tr>
+<tr>
+<td>C. 일부만 500: 짝수 번호 책을 읽으면 예외(스모크는 1번 책만 본다)</td>
+<td>넘긴 뒤 되돌림(지켜보기 2.08초)</td>
+<td>5xx 비율 35.4% &gt; 1.0% (65개 중 23개)</td>
+<td>요청 1216개 중 27개(5xx), 23.52–25.64초</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>세 경우 모두 프록시는 이전 버전(<code>8ad35be-dirty-v2</code>, 초록)에 남았다.</li>
+<li>C의 되돌리기: 판단한 뒤 프록시를 바꾸기까지 0.272초, 판단한 뒤 프록시를 거친 응답이 이전 버전이 될 때까지 0.315초. 이전 색이 아직 떠 있어서 새로 띄울 것이 없었다.</li>
+<li>C의 판단 근거(65개 중 23개)는 새 서버 두 대의 지표에서 센 값이고, 사용자 쪽에서 본 500 27개는 요청을 보낸 쪽에서 센 값이라 수가 다르다(되돌리는 0.3초 동안의 요청도 들어간다). 지켜보기 판단은 2초마다 하고, 넘긴 뒤 2.08초에 되돌렸다. 요청이 적은 서비스라면 20개가 쌓일 때까지 더 오래 걸린다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 6. 늦게 알아챈 되돌리기</h3>
+<p>배포가 성공해 이전 색을 멈춘 뒤, 직전 버전으로 되돌렸다(<code>python pipeline.py --rollback</code>, 지켜보기 5초).</p>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>결과</td>
+<td>성공. <code>8ad35be-dirty-v2</code> → <code>8ad35be-dirty</code></td>
+</tr>
+<tr>
+<td>명령 전체</td>
+<td>29.1초</td>
+</tr>
+<tr>
+<td>배포 단계</td>
+<td>새 색 띄우기 1.03초, 준비 확인 기다리기 1.85초, 스모크 0.24초, 넘기기 0.41초, 지켜보기 6.33초, 이전 색 멈추기 1.24초</td>
+</tr>
+<tr>
+<td>그 밖</td>
+<td>배포 뒤 확인 0.31초, 작업자 바꾸기 16.88초</td>
+</tr>
+<tr>
+<td>요청</td>
+<td>1404개, 실패 0개</td>
+</tr>
+<tr>
+<td>프록시를 거친 응답이 이전 버전이 된 때</td>
+<td>요청 시작 뒤 7.32초</td>
+</tr>
+</tbody>
+</table>
+<p>이전 색을 이미 멈췄으면 되돌리기도 배포 한 번이다. 다만 이미지가 태그로 남아 있어 다시 빌드하지 않는다. 사용자에게 보이는 버전은 넘기기 순간(명령을 시작하고 몇 초 뒤)에 바뀌었고, 나머지 시간은 지켜보기와 작업자 바꾸기다. 작업자 바꾸기 16.88초는 실험 2(1.04초)보다 훨씬 길었는데, 원인은 확인하지 못했다("아직 모르는 것").</p>
+</section>
+<section class="card">
+<h3>실험 7. 백업과 복원</h3>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>데이터</td>
+<td>책 200,004권(실험용 200,000권 포함), DB 크기 72.4MB</td>
+</tr>
+<tr>
+<td>백업(<code>pg_dump -Fc</code>, DB 컨테이너 안에서)</td>
+<td>0.81초, 파일 1.7MB</td>
+</tr>
+<tr>
+<td>복원(다른 DB <code>library_restore</code>로 <code>pg_restore -j 2</code>)</td>
+<td>2.01초</td>
+</tr>
+<tr>
+<td>확인</td>
+<td>표 11개의 행 수가 원본과 모두 같다. 마이그레이션 번호 0010</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>이 크기에서는 백업과 복원 모두 몇 초였다. 복원 시간은 RTO의 일부일 뿐이다. 실제로는 장애를 알아채는 시간, 결정하는 시간, 서버를 새 DB로 돌리는 시간이 더해진다.</li>
+<li>백업 파일(1.7MB)이 DB(72.4MB)보다 훨씬 작다. <code>-Fc</code>는 압축하고, 인덱스는 정의만 담아 복원할 때 다시 만든다. 그래서 DB가 클수록 복원은 백업보다 오래 걸린다.</li>
+<li>하루 한 번 이 백업만 뜬다면 RPO는 최대 하루(그날 대여 기록)다. 줄이려면 WAL을 계속 보관해 원하는 시각까지 다시 적용한다(이 단계에서 하지 않음).</li>
+<li>백업 파일은 <code>deploy/state/backups/</code>에 남고 저장소에는 올리지 않는다(<code>.gitignore</code>). 백업에는 회원 이메일과 비밀번호 해시가 들어 있어 비밀 값처럼 다룬다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 7-2. 되돌리기를 막는 마이그레이션 (짧게)</h3>
+<p>복원한 DB에 "책 제목 열 이름 바꾸기"를 마이그레이션 0011로 적용하고, 지금 이미지(0010을 기대)를 붙였다.</p>
+<table>
+<thead>
+<tr>
+<th>측정</th>
+<th>값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>준비 확인</td>
+<td>503. DB 표 구조가 0011이고 이 코드는 0010이 필요하다</td>
+</tr>
+<tr>
+<td>옛 코드로 책 읽기</td>
+<td><code>UndefinedColumn</code></td>
+</tr>
+</tbody>
+</table>
+<p>열 이름을 바꾸는 마이그레이션을 적용한 순간, 이전 버전은 그 표로 돌 수 없다. 이미지는 되돌릴 수 있어도 표 구조는 되돌릴 수 없다(되돌리는 마이그레이션은 그 사이에 들어온 데이터를 잃을 수 있다). 그래서 이전 버전과 새 버전이 함께 돌 수 있는 순서(새 열 추가 → 두 열에 함께 쓰기 → 옮기기 → 옛 열 지우기)로 나눠야 한다. 이 순서는 23단계에서 다룬다.</p>
+<p>이 서비스의 준비 확인은 마이그레이션 번호가 "정확히 같은지"를 본다. 그래서 열을 추가하기만 하는 마이그레이션도 이전 버전을 준비 안 됨으로 만든다. 지금 규칙으로는 마이그레이션이 있는 배포는 이미지만 되돌려서는 되돌릴 수 없다. "이 버전이 받을 수 있는 번호의 범위"를 두는 방법은 23단계에서 다룬다.</p>
+</section>
+<section class="card">
+<h3>실험 8. 정상 종료</h3>
+<p><code>docker compose stop</code>이 SIGTERM을 보낸 뒤 컨테이너가 끝나기까지.</p>
+<table>
+<thead>
+<tr>
+<th>컨테이너</th>
+<th>시간</th>
+<th>종료 코드</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>서버 1</td>
+<td>1.0초</td>
+<td>0</td>
+</tr>
+<tr>
+<td>서버 2</td>
+<td>0.9초</td>
+<td>0</td>
+</tr>
+<tr>
+<td>작업자</td>
+<td>0.6초</td>
+<td>0</td>
+</tr>
+<tr>
+<td>가짜 메일 서버</td>
+<td>0.4초</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>처음 실험에서는 가짜 메일 서버가 SIGTERM에 반응하지 않아 매번 10초를 기다린 뒤 SIGKILL로 끝났다. 컨테이너의 첫 프로세스(PID 1)는 처리기를 두지 않은 SIGTERM을 무시하기 때문이다. SIGTERM을 받으면 Ctrl+C와 같이 끝나게 고쳤다. 서버(uvicorn)와 작업자는 처음부터 SIGTERM을 처리했다.</p>
+</section>
+<h2>클라우드에 올린다면 (준비만 함, 실행하지 않음)</h2>
+<p>대상은 Fly.io로 골랐다. 이 단계의 로컬 묶음과 하는 일이 거의 일대일로 대응해서다. 설정 파일은 <code>lab/s15_deploy/deploy/cloud/fly.toml</code>이고, 명령은 그 파일 머리말에 있다. 어느 명령도 실행하지 않았고, Fly.io 계정에 로그인하지 않았다.</p>
+<table>
+<thead>
+<tr>
+<th>로컬 묶음</th>
+<th>Fly.io</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>docker compose run --rm migrate</code></td>
+<td><code>[deploy] release_command = "python setup_db.py"</code>. 새 이미지로 임시 서버를 띄워 한 번 돌리고, 0이 아닌 값으로 끝나면 배포를 멈춘다</td>
+</tr>
+<tr>
+<td><code>pipeline.py</code>의 파랑-초록</td>
+<td><code>[deploy] strategy = "bluegreen"</code>. 상태 확인이 하나 이상 있어야 쓸 수 있다</td>
+</tr>
+<tr>
+<td>Caddy의 <code>health_uri /health/ready</code></td>
+<td><code>[[http_service.checks]] path = "/health/ready"</code></td>
+</tr>
+<tr>
+<td>Caddy의 <code>tls internal</code></td>
+<td>Fly.io가 공인 인증서를 붙인다(<code>force_https = true</code>)</td>
+</tr>
+<tr>
+<td><code>deploy/secrets/</code> 파일</td>
+<td><code>fly secrets set ...</code>. 서버에는 환경 변수로 들어간다(이 앱은 둘 다 받는다)</td>
+</tr>
+<tr>
+<td><code>python pipeline.py --rollback</code></td>
+<td>이전 이미지 태그로 다시 <code>fly deploy --image ...</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>비용: 서버 두 대(<code>min_machines_running = 2</code>, <code>auto_stop_machines = "off"</code>)와 관리형 PostgreSQL은 켜 둔 시간만큼 요금이 나온다. 실험이 끝나면 앱(<code>fly apps destroy</code>)과 관리형 PostgreSQL을 각각 지운다. 앱을 지워도 관리형 PostgreSQL은 남아 요금이 계속 나온다. 요청이 없을 때 멈추게(<code>auto_stop_machines = "stop"</code>) 하면 요금이 줄지만 첫 요청이 느리다.</li>
+<li>공개: 배포하는 순간 <code>https://&lt;앱 이름&gt;.fly.dev</code>로 누구나 부를 수 있다. 실습용 주소(<code>BOOKS_DEBUG_ROUTES</code>)는 켜지 않는다. 이 묶음에서는 <code>/metrics</code>를 Caddy가 막았지만, Fly.io에는 앞에 Caddy가 없다. 지표 주소를 다른 포트로 나누거나 인증을 붙이는 일은 하지 않았다. 이 로컬 묶음에서도 서버의 직접 포트(127.0.0.1:8481–8484)로는 <code>/metrics</code>와 준비 확인(버전, 기대하는 마이그레이션 번호가 보인다)을 부를 수 있다. 이 컴퓨터 안에서만 열린 포트라 그대로 두었다.</li>
+<li>설정에 빠진 것: 작업자를 띄우는 설정이 없어 알림 작업이 쌓이기만 한다. 마이그레이션 작업(<code>setup_db.py</code>)이 관리형 PostgreSQL에서 필요한 권한을 가지는지 확인하지 않았다. 로컬 파이프라인의 스모크 요청과 지표로 되돌리기는 Fly.io의 파랑-초록에 없다(상태 확인만 보고 넘긴다).</li>
+<li>확인하지 않은 것: Fly.io 프록시 뒤에서 클라이언트 IP를 어느 헤더로 믿을지(<code>BOOKS_CLIENT_IP</code>, <code>BOOKS_TRUSTED_PROXIES</code>), 관리형 PostgreSQL의 연결 주소 모양과 TLS 설정.</li>
+</ul>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>컨테이너 이미지(단계 나누기, lock 파일, root 아닌 사용자)</td>
+<td>어느 컴퓨터에서나 같은 파일로 돈다. 태그 하나로 "지금 무엇이 도는가"를 안다. 되돌릴 때 다시 빌드하지 않는다</td>
+<td>빌드와 이미지 저장소를 관리해야 한다. lock 파일을 따로 갱신해야 한다</td>
+<td>서버를 두 대 이상, 또는 다른 컴퓨터에서 돌릴 때</td>
+<td>직접 확인(실험 1)</td>
+</tr>
+<tr>
+<td>살아 있음과 준비됨 나누기</td>
+<td>프록시가 준비 안 된 서버를 뺀다. DB가 잠깐 멈춰도 서버를 다시 시작하지 않는다</td>
+<td>준비 확인이 DB에 요청을 보낸다(서버마다 1초에 한 번)</td>
+<td>프록시나 컨테이너 관리자가 서버를 고를 때</td>
+<td>직접 확인(실험 5 A), 시험</td>
+</tr>
+<tr>
+<td>파랑-초록</td>
+<td>넘기기 전에 스모크로 막는다. 되돌리기가 프록시 설정 한 번</td>
+<td>배포하는 동안 서버가 두 배. 넘긴 뒤 스모크가 덮지 못한 고장은 지켜보는 동안 사용자에게 간다</td>
+<td>서버 수가 적고, 되돌리기를 빠르게 해야 할 때</td>
+<td>직접 확인(실험 3, 5)</td>
+</tr>
+<tr>
+<td>하나씩 바꾸기</td>
+<td>서버가 더 필요 없다</td>
+<td>바꾸는 동안 두 버전이 섞여 요청을 받는다. 준비 확인만 통과하면 고장 난 버전도 곧바로 요청을 받는다</td>
+<td>서버가 많고 늘릴 여유가 없을 때</td>
+<td>판단(실험하지 않음)</td>
+</tr>
+<tr>
+<td>지표로 지켜보고 되돌리기(5xx 1%, p99 1초, 최소 20개)</td>
+<td>스모크가 못 잡은 고장도 몇 초 안에 되돌린다</td>
+<td>지켜보는 동안의 고장 난 응답은 막지 못한다. 요청이 적으면 판단하지 못한다</td>
+<td>요청이 꾸준히 들어오는 서비스</td>
+<td>직접 확인(실험 5 C)</td>
+</tr>
+<tr>
+<td>마이그레이션을 따로 한 번 돌리기</td>
+<td>서버 여러 대가 동시에 마이그레이션하지 않는다. 실패하면 배포 전에 멈춘다</td>
+<td>새 버전보다 먼저 적용되므로 이전 버전이 그 표 구조로 돌 수 있어야 한다</td>
+<td>서버가 두 대 이상일 때</td>
+<td>직접 확인(실험 2), 판단</td>
+</tr>
+<tr>
+<td>비밀 값을 파일로(<code>_FILE</code>)</td>
+<td><code>docker inspect</code>와 프로세스 환경에 값이 보이지 않는다</td>
+<td>compose의 secrets는 암호화하지 않는다. 파일 관리(권한, 교체)가 따로 필요하다</td>
+<td>컨테이너로 띄울 때</td>
+<td>시험, 판단</td>
+</tr>
+<tr>
+<td><code>pg_dump</code> 백업</td>
+<td>명령 하나, 다른 DB로 그대로 복원</td>
+<td>뜬 순간까지만 살린다(RPO = 백업 간격). DB가 커지면 시간이 늘어난다</td>
+<td>작은 DB, 하루 단위 손실을 받아들일 때</td>
+<td>직접 확인(실험 7). 큰 DB는 확인하지 않음</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 API는 어떻게 했나</h2>
+<p>이번에는 실제 서비스의 배포 방식을 다시 열어 확인하지 못했다. 아래는 확인할 거리로만 남긴다(미조사).</p>
+<table>
+<thead>
+<tr>
+<th>서비스</th>
+<th>확인할 것</th>
+<th>내 결론과 같은가</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Kubernetes</td>
+<td><code>livenessProbe</code>와 <code>readinessProbe</code>를 나누는 권장, <code>RollingUpdate</code>의 <code>maxSurge</code>와 <code>maxUnavailable</code></td>
+<td>미조사</td>
+</tr>
+<tr>
+<td>GitHub Actions</td>
+<td><code>environment</code>의 승인자(required reviewers)로 배포 전에 사람이 누르게 하는 방법</td>
+<td>미조사</td>
+</tr>
+<tr>
+<td>Fly.io</td>
+<td><code>bluegreen</code> 전략과 <code>release_command</code>의 동작(설정 문서는 읽었다. 실제 배포는 하지 않았다)</td>
+<td>설정 문서와 같게 썼다</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 사례</h2>
+<p>미조사. 배포 중 마이그레이션이 이전 버전을 깨뜨린 사고나, 상태 확인을 잘못 둬 서버를 모두 다시 시작한 사고 보고서는 찾아 대조하지 않았다.</p>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>질문 목록의 "2부를 마치면 할 수 있어야 하는 일" 가운데 이 단계와 이어지는 항목이다.</p>
+<ul>
+<li>[ ] 서비스를 컨테이너로 만들고, 시험부터 배포까지 자동으로 돌리고, 문제가 생긴 버전을 되돌릴 수 있다.</li>
+</ul>
+<p>이 단계의 내용으로 정리한 확인 항목:</p>
+<ul>
+<li>[ ] 이미지의 층 순서와 단계 나누기가 빌드 시간과 크기에 주는 영향을 숫자로 말할 수 있다.</li>
+<li>[ ] 살아 있음과 준비됨에 각각 무엇을 넣고 무엇을 넣지 않을지, 그 이유를 말할 수 있다.</li>
+<li>[ ] 파랑-초록과 하나씩 바꾸기 중 하나를 고르고, 고장 난 버전이 각각 어디서 막히는지 말할 수 있다.</li>
+<li>[ ] 배포를 되돌릴 기준(5xx 비율, p99, 최소 요청 수)을 정하고, 지표의 주소 틀 묶기가 왜 필요한지 말할 수 있다.</li>
+<li>[ ] 이전 버전을 깨는 마이그레이션이 왜 되돌리기를 막는지 말할 수 있다.</li>
+<li>[ ] 비밀 값을 환경 변수와 파일로 넣을 때 각각 어디에 보이는지 말할 수 있다.</li>
+<li>[ ] RTO와 RPO를 정의하고, 이 서비스의 백업 방식에서 각각 얼마인지 말할 수 있다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<p>알고 남겨 둔 빈틈(교차검토에서 나온 것 포함):</p>
+<ul>
+<li>스모크 요청은 상태 코드만 본다. 내용이 틀린 200은 통과한다. 지켜보기는 서버 안의 지표만 읽으므로 프록시에서만 생기는 502, 503은 판단에 들어가지 않는다.</li>
+<li>요청이 20개보다 적으면 판단하지 않고 통과로 본다(첫 배포처럼 요청이 없을 때 배포가 끝나지 않는 것을 피하려고 고른 것). 요청이 적은 서비스에서는 지켜보기가 사실상 없는 셈이다.</li>
+<li>실험의 요청 보내기는 스레드 4개가 응답을 받은 뒤 다음 요청을 보낸다. 응답이 늦어지면 보내는 수도 준다(실험 4에서 5초씩 기다린 요청들). 실험마다 보낸 시간도 달라 요청 수(실험 3은 2384개, 실험 4는 153개)를 서로 비교하지 않는다. 실패 "개수"보다 "있었나, 언제였나"로 읽는다. GET만 보냈으므로 서버가 저장한 뒤 응답만 끊긴 POST의 경우는 이 실험으로 알 수 없다.</li>
+<li>준비 확인의 2초 제한은 연결 묶음에서 연결을 빌리는 데에만 걸린다. 묶음이 가득 차면 멀쩡한 서버도 준비 안 됨으로 빠질 수 있다.</li>
+<li><code>BOOKS_STARTUP_SCHEMA=wait</code>: 결제 인덱스 모양은 서버를 켤 때와 준비 확인 때 확인한다. 서버가 뜬 뒤 누가 인덱스를 지우면 다음 준비 확인에서 그 서버가 빠지지만, 그 사이의 업무 요청은 막지 않는다. 이것은 기본값(stop)도 같다.</li>
+<li>비밀 값 파일 권한: 리눅스에서는 <code>make_secrets.py</code>가 파일을 0600(만든 사용자만 읽기)으로 만드는데, 컨테이너의 서버는 uid 10001로 돌아 그 파일을 읽지 못할 수 있다. 이 실험은 Windows의 Docker Desktop에서만 했다. 리눅스 서버에서는 파일 소유자를 10001로 바꾸는 식의 조정이 필요하다(확인하지 않았다).</li>
+<li><code>--skip-tests</code>는 비밀 값 찾기도 건너뛴다(같은 코드를 여러 번 올리는 실험용). <code>.dockerignore</code>는 폴더 단위(<code>layered/</code>, <code>migrations/</code>)로 허용하므로, 그 폴더에 잘못 놓인 파일은 이미지에 들어간다. 가짜 메일 서버의 로그에는 받는 사람과 제목이 남는다(실습용 가짜 주소뿐이다).</li>
+<li>
+<p>백업 파일을 DB와 같은 컴퓨터에 둔다. 컴퓨터를 잃으면 백업도 잃는다. 복원 확인은 표마다 행 수 비교까지만 했다(내용까지 같은지는 보지 않았다).</p>
+</li>
+<li>
+<p>프록시 설정을 다시 읽는 순간의 연결 오류: Caddy가 설정을 바꿔 끼울 때 어느 연결을 닫는지 Caddy 코드와 문서로 확인하지 않았다. 실험 3-2에서는 다시 읽기 20번에 연결 오류 1개, 앞선 실험 3 한 번에서는 2개였다. 다시 읽기 대신 Caddy의 관리 API로 서버 목록만 바꾸거나, 프록시를 둘 두고 번갈아 바꾸거나, 클라이언트가 GET을 한 번 다시 시도하면 줄어드는지 재지 않았다. POST처럼 다시 보내면 안 되는 요청이 이 순간 끊기면 클라이언트는 처리됐는지 모른다(10단계의 중복 요청 막기 열쇠가 필요한 이유).</p>
+</li>
+<li>실험 6의 작업자 바꾸기 16.88초: 실험 2에서는 1.04초였다. 두 번 돌린 실험에서 모두 16초대였다. 작업자는 가짜 메일 서버와 네트워크 공간을 함께 써서, 메일 서버 컨테이너를 다시 만들 때 작업자도 함께 다시 만들어진다. 그 과정 어디에서 기다렸는지 확인하지 않았다.</li>
+<li>작업자 바꾸기의 순서: 지금은 서버를 넘긴 뒤 작업자를 바꾼다. 새 버전이 만든 작업을 옛 작업자가 잠깐 처리하는 틈이 있다. 작업 내용의 모양이 바뀌는 배포라면 문제가 된다(14단계의 "모르는 작업 내용은 실패 보관함"이 막아 주긴 한다).</li>
+<li>배포 도구가 중간에 죽는 경우: 상태 파일(<code>deploy.json</code>)은 원자적으로 바꾸지만, 프록시를 넘긴 뒤 상태를 적기 전에 죽으면 상태 파일과 실제 프록시가 어긋난다. 다음 배포 전에 실제 프록시 설정을 읽어 맞추는 일은 하지 않았다.</li>
+<li>사람이 고르는 결정: 배포 시각, 승인자, 되돌린 뒤 누구에게 알릴지는 정하지 않았다(GitHub Actions 예시에는 승인 자리만 있다).</li>
+<li>큰 DB의 백업과 복원 시간, WAL 보관으로 RPO를 줄이는 방법(PITR), 관리형 DB의 자동 백업은 재지 않았다.</li>
+<li><code>pip install --require-hashes</code>로 패키지 파일 해시까지 고정하는 것, 이미지 취약점 검사(예: Trivy), 이미지 서명은 하지 않았다.</li>
+<li>지표 저장과 경보: <code>/metrics</code>를 Prometheus로 모으고, 5분 창으로 경보를 거는 일은 23단계에서 한다. 아래 기준을 그때 쓴다.</li>
+</ul>
+<section class="card">
+<h3>23단계 카나리 중단 기준 (지금 정해 둔 것)</h3>
+<table>
+<thead>
+<tr>
+<th>지표</th>
+<th>계산(PromQL 모양)</th>
+<th>멈추는 기준</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5xx 비율</td>
+<td><code>sum(rate(http_requests_total{version="새", status=~"5.."}[5m])) / sum(rate(http_requests_total{version="새"}[5m]))</code></td>
+<td>1% 넘음, 그리고 5분 동안 요청이 100개 이상일 때만 판단</td>
+</tr>
+<tr>
+<td>p99</td>
+<td><code>histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{version="새"}[5m])))</code></td>
+<td>1초 넘음, 또는 이전 버전 p99의 2배 넘음</td>
+</tr>
+<tr>
+<td>비교</td>
+<td>같은 5분의 이전 버전 값</td>
+<td>새 버전만 나쁘면 멈춘다. 둘 다 나쁘면 배포 밖의 원인(DB, 외부 서비스)일 가능성이 크지만 단정하지 않고 사람이 본다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>version</code> 꼬리표는 지금 지표 줄에 없다(서버 버전은 <code>app_info{version}</code>에만 있다). 수집기가 대상마다 버전 꼬리표를 붙이거나(Prometheus의 대상 꼬리표), 23단계에서 지표에 버전을 더한다.</li>
+<li>상태 확인과 지표 주소는 계산에서 뺀다(이 단계의 <code>gate.py</code>와 같다).</li>
+<li>이 단계의 지켜보기(20초, 최소 20개)는 배포 직후 큰 고장을 잡는 용도다. 5분 창은 느리게 나타나는 고장(조금씩 느려짐, 드문 오류)을 잡는 용도다.</li>
+</ul>
+</section>
+<h2>참고 답</h2>
+<blockquote>
+<p>사람이 치는 명령은 하나다(<code>python pipeline.py</code>). 그 명령이 빠른 시험, 비밀 값 찾기, 이미지 빌드, 마이그레이션, 파랑-초록 배포, 배포 뒤 확인을 차례로 돌리고, 앞 단계가 실패하면 멈춘다. 새 버전을 이전 버전 옆에 모두 띄우고 준비 확인(DB 접속과 마이그레이션 번호)과 스모크 요청을 통과한 뒤에만 프록시를 넘겼더니, 초당 약 40개 요청 2384개 중 실패가 0개였다. 다만 프록시가 설정을 다시 읽는 순간 드물게 연결이 끊겼다(서버를 바꾸지 않고 다시 읽기만 20번 해도 요청 1156개 중 1개). 그래서 "완전한 무중단"은 아니고, 클라이언트의 다시 시도와 중복 요청 막기 열쇠가 함께 있어야 한다. 서버 두 대를 한꺼번에 다시 만든 대조군은 실패 4개와 5초 대기를 냈다. 고장 난 버전 세 가지 중 준비 확인 실패와 시작하자마자 500은 넘기기 전에 막혀 사용자 요청의 실패가 0개였다. 스모크가 덮지 못한 "일부만 500"은 넘긴 뒤 지표(5xx 비율 35.4% &gt; 1%)로 넘긴 뒤 2.08초에 되돌렸고, 그 사이 사용자에게 500이 27개 나갔다. 이전 색이 떠 있으면 되돌리기는 프록시 설정 한 번(판단 뒤 0.272초)이고, 이미 멈췄어도 남아 있는 이미지로 다시 배포해 명령 전체가 29.1초였다. 되돌리기를 막는 것은 이미지가 아니라 표 구조다. 열 이름을 바꾸는 마이그레이션을 적용하자 이전 버전은 준비되지 않았고 책을 읽지 못했다. 그래서 배포 전에 적용하는 마이그레이션은 이전 버전도 돌 수 있는 모양이어야 한다(23단계). 데이터는 <code>pg_dump</code>로 책 20만 권 DB를 0.81초에 백업하고 다른 DB에 2.01초에 복원해 행 수를 맞춰 봤다. 하루 한 번 백업이면 잃을 수 있는 데이터(RPO)는 최대 하루다. 비밀 값은 저장소에 예시 파일만 두고, 실제 값은 배포할 때 무작위로 만든 파일을 컨테이너에 붙여 <code>_FILE</code> 경로로 읽게 했다. 환경 변수와 달리 <code>docker inspect</code>에는 값이 보이지 않는다. 파이프라인은 비밀 값 모양이 보이면 빌드 전에 멈춘다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li>Docker, Multi-stage builds: <a href="https://docs.docker.com/build/building/multi-stage/">https://docs.docker.com/build/building/multi-stage/</a></li>
+<li>Docker, Build cache: <a href="https://docs.docker.com/build/cache/">https://docs.docker.com/build/cache/</a></li>
+<li>Docker, Dockerfile reference(CMD의 exec 형식, USER, .dockerignore): <a href="https://docs.docker.com/reference/dockerfile/">https://docs.docker.com/reference/dockerfile/</a></li>
+<li>Docker Compose, Secrets: <a href="https://docs.docker.com/compose/how-tos/use-secrets/">https://docs.docker.com/compose/how-tos/use-secrets/</a></li>
+<li>Docker Compose, Profiles: <a href="https://docs.docker.com/compose/how-tos/profiles/">https://docs.docker.com/compose/how-tos/profiles/</a></li>
+<li>Caddy, reverse_proxy(능동·수동 상태 확인, lb_try_duration): <a href="https://caddyserver.com/docs/caddyfile/directives/reverse_proxy">https://caddyserver.com/docs/caddyfile/directives/reverse_proxy</a></li>
+<li>Caddy, tls internal: <a href="https://caddyserver.com/docs/caddyfile/directives/tls">https://caddyserver.com/docs/caddyfile/directives/tls</a></li>
+<li>Kubernetes, Liveness, Readiness, and Startup Probes: <a href="https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/">https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/</a></li>
+<li>Prometheus, Metric types와 histogram_quantile: <a href="https://prometheus.io/docs/concepts/metric_types/">https://prometheus.io/docs/concepts/metric_types/</a> , <a href="https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile">https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile</a></li>
+<li>Prometheus, Instrumentation(꼬리표 수를 줄이는 이유): <a href="https://prometheus.io/docs/practices/instrumentation/">https://prometheus.io/docs/practices/instrumentation/</a></li>
+<li>prometheus-client(파이썬): <a href="https://prometheus.github.io/client_python/">https://prometheus.github.io/client_python/</a></li>
+<li>PostgreSQL 17, pg_dump와 pg_restore: <a href="https://www.postgresql.org/docs/17/app-pgdump.html">https://www.postgresql.org/docs/17/app-pgdump.html</a> , <a href="https://www.postgresql.org/docs/17/app-pgrestore.html">https://www.postgresql.org/docs/17/app-pgrestore.html</a></li>
+<li>PostgreSQL 17, Continuous Archiving and Point-in-Time Recovery: <a href="https://www.postgresql.org/docs/17/continuous-archiving.html">https://www.postgresql.org/docs/17/continuous-archiving.html</a></li>
+<li>uvicorn, Settings(--timeout-graceful-shutdown): <a href="https://www.uvicorn.org/settings/">https://www.uvicorn.org/settings/</a></li>
+<li>Fly.io, fly.toml 설정(deploy, http_service, checks): <a href="https://fly.io/docs/reference/configuration/">https://fly.io/docs/reference/configuration/</a></li>
+<li>GitHub Actions, Workflow syntax와 environments: <a href="https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions">https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions</a> , <a href="https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment">https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment</a></li>
+<li>Martin Fowler, BlueGreenDeployment: <a href="https://martinfowler.com/bliki/BlueGreenDeployment.html">https://martinfowler.com/bliki/BlueGreenDeployment.html</a></li>
+</ul>
+</main>
+</body>
+</html>

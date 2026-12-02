@@ -1,0 +1,118 @@
+"""15단계: 상태 확인 주소와 기본 지표. 표현 계층(HTTP 주소)이다. 지표 저장은 prometheus_client 가 한다.
+
+- GET /health/live  살아 있음(liveness). 프로세스가 요청을 받아 답할 수 있는가만 본다. DB 를 보지 않는다.
+                    DB 가 잠깐 멈췄다고 이 주소가 실패하면, 컨테이너 관리자가 멀쩡한 서버를 모두 다시 시작해 장애가 커진다
+- GET /health/ready 받을 준비가 됨(readiness). DB 에 접속되고, 표 구조(마이그레이션 번호)가 이 코드가 기대하는 번호인가.
+                    실패하면 503. 프록시(Caddy)는 이 주소가 200 인 서버에만 요청을 보낸다. 배포 도구는 새 버전이 이 주소로
+                    200 을 답할 때까지 기다린 뒤에 요청을 넘긴다
+- GET /metrics      Prometheus 형식 지표. 요청 수(메서드, 주소 틀, 상태 코드), 걸린 시간 분포(히스토그램), 버전.
+                    주소 틀(/v1/books/{book_id})로 묶는다. 실제 주소(/v1/books/17)로 묶으면 번호마다 줄이 생겨 지표 저장소가 넘친다.
+                    맞은 주소가 없는 요청(404)은 "unmatched" 하나로 묶는다. 프록시에서 밖으로는 막는다(Caddyfile)
+
+세 주소 모두 버전 접두(/v1, /v2)가 없고, 문서(OpenAPI)에 넣지 않으며, 요청 수 제한을 받지 않는다(main.py 의 rate_limit).
+"""
+
+import logging
+import os
+import time
+from typing import Callable
+
+from fastapi import APIRouter, Response
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from psycopg_pool import PoolTimeout
+from starlette.concurrency import run_in_threadpool
+
+import problems
+
+from .ports import StorageNotReady
+
+PROBE_PATHS = ("/health/live", "/health/ready", "/metrics")
+KNOWN_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+# 걸린 시간 구간(초). 이 서비스의 요청은 대부분 수 ms 에서 수백 ms 다. p99 를 구간 경계로 어림하므로 1초 근처를 촘촘히 둔다
+BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 10.0)
+READY_TIMEOUT = 2.0  # 준비 확인에서 DB 연결을 빌리려고 기다리는 최대 초. 프록시의 확인 간격보다 짧게 둔다
+
+log = logging.getLogger("library.health")
+
+
+def app_version() -> str:
+    """이미지에 구운 버전(git 커밋). Dockerfile 이 BOOKS_VERSION 으로 넣는다. 없으면 dev."""
+    return os.environ.get("BOOKS_VERSION", "dev")
+
+
+class HttpMetrics:
+    """앱마다 따로 만든다(시험이 앱을 여러 번 만들어도 숫자가 섞이지 않게 저장소를 앱마다 둔다)."""
+
+    def __init__(self, version: str):
+        self.registry = CollectorRegistry()
+        self.requests = Counter("http_requests", "처리한 요청 수", ["method", "route", "status"], registry=self.registry)
+        self.duration = Histogram("http_request_duration_seconds", "요청을 받아 응답할 때까지 걸린 시간(초)",
+                                  ["method", "route"], buckets=BUCKETS, registry=self.registry)
+        info = Gauge("app_info", "실행 중인 버전(값은 늘 1)", ["version"], registry=self.registry)
+        info.labels(version=version).set(1)
+        self.started = Gauge("app_start_time_seconds", "서버를 켠 시각(유닉스 초)", registry=self.registry)
+        self.started.set(time.time())
+
+    def observe(self, method: str, route: str | None, status: int, seconds: float) -> None:
+        method = method if method in KNOWN_METHODS else "OTHER"  # 모르는 메서드 이름이 줄을 늘리지 않게 한다
+        route = route or "unmatched"
+        self.requests.labels(method=method, route=route, status=str(status)).inc()
+        self.duration.labels(method=method, route=route).observe(seconds)
+
+    def render(self) -> Response:
+        return Response(generate_latest(self.registry), media_type=CONTENT_TYPE_LATEST)
+
+
+def _schema_mismatch(exc: StorageNotReady) -> dict:
+    """표 구조가 맞지 않음. 응답에는 기대한 번호만 싣고, 자세한 이유(인덱스 정의 등)는 로그에 남긴다."""
+    from .pg_repo import REQUIRED_REVISION
+    log.warning("준비 확인: 표 구조가 맞지 않는다: %s", exc)
+    return {"db": "ok", "migration": "맞지 않음", "expected": REQUIRED_REVISION}
+
+
+def check_ready(get_services: Callable) -> tuple[bool, dict]:
+    """(준비됨, 응답 본문에 넣을 확인 결과). 스레드에서 부른다(DB 를 기다리는 동안 이벤트 루프를 막지 않게)."""
+    try:
+        services = get_services()
+    except StorageNotReady as e:
+        return False, _schema_mismatch(e)
+    except Exception as e:  # DB 접속 실패 등. 자세한 이유(호스트, 계정)는 응답이 아니라 로그에만 남긴다
+        log.warning("준비 확인: 구성을 만들지 못했다(%s)", type(e).__name__, exc_info=True)
+        return False, {"db": "접속하지 못함"}
+    repo = services.library.repo
+    check = getattr(repo, "check_ready", None)
+    if check is None:  # 메모리 저장소(시험)는 DB 가 없으므로 늘 준비됨
+        return True, {"store": "memory"}
+    try:
+        revision = check(READY_TIMEOUT)
+    except StorageNotReady as e:
+        return False, _schema_mismatch(e)
+    except PoolTimeout:
+        return False, {"db": "연결이 모두 쓰이는 중"}
+    except Exception as e:
+        log.warning("준비 확인: DB 확인이 실패했다(%s)", type(e).__name__, exc_info=True)
+        return False, {"db": "접속하지 못함"}
+    return True, {"db": "ok", "migration": revision}
+
+
+def build_router(get_services: Callable, metrics: HttpMetrics) -> APIRouter:
+    router = APIRouter(include_in_schema=False)
+
+    @router.get("/health/live")
+    def live() -> dict:
+        return {"status": "alive", "version": app_version()}
+
+    @router.get("/health/ready")
+    async def ready():
+        ok, checks = await run_in_threadpool(check_ready, get_services)
+        if ok:
+            return {"status": "ready", "version": app_version(), "checks": checks}
+        # 재시도 간격(Retry-After)은 붙이지 않는다. 이 주소는 사람이 아니라 프록시와 배포 도구가 정한 간격으로 다시 본다
+        return problems.problem(503, "아직 요청을 받을 준비가 되지 않았습니다", type_slug="not-ready",
+                                title="준비되지 않았습니다", checks=checks)
+
+    @router.get("/metrics")
+    def metrics_page() -> Response:
+        return metrics.render()
+
+    return router

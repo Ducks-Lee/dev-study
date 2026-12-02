@@ -245,9 +245,9 @@
 </tr>
 <tr>
 <td>15</td>
-<td>배포, 자동화, 복구</td>
+<td><a href="15-deploy.html">배포, 자동화, 복구</a></td>
 <td>서비스를 인터넷에 공개한다. 고칠 때마다 자동으로 시험하고 배포하며, 문제가 생기면 이전 버전으로 되돌린다</td>
-<td>시작 전</td>
+<td>정리 완료</td>
 </tr>
 <tr>
 <td>16</td>
@@ -521,9 +521,20 @@
 <td>14단계 시험과 실험</td>
 <td>위와 같은 규칙(서버용 이름 뒤에 <code>_test</code>)</td>
 </tr>
+<tr>
+<td><code>library_s15</code></td>
+<td>15단계 서버를 컨테이너 없이 직접 띄울 때, <code>setup_db.py</code>. 표 구조는 14단계와 같다(마이그레이션 0010)</td>
+<td><code>BOOKS_DATABASE_URL</code>(또는 파일 경로 <code>BOOKS_DATABASE_URL_FILE</code>). 15단계 기본값은 <code>postgresql://api:api@127.0.0.1:5470/library_s15</code></td>
+</tr>
+<tr>
+<td><code>library_s15_test</code></td>
+<td>15단계 시험</td>
+<td>위와 같은 규칙(서버용 이름 뒤에 <code>_test</code>)</td>
+</tr>
 </tbody>
 </table>
 <p>시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.</p>
+<p>15단계의 운영 비슷한 묶음(<code>lab/s15_deploy/deploy/compose.yml</code>, 프로젝트 이름 <code>books-prod</code>)은 api-lab을 쓰지 않고 자기 PostgreSQL 컨테이너(DB <code>library</code>, 계정 <code>books</code>, 밖으로 열지 않음)를 따로 띄운다. 비밀번호는 <code>deploy/secrets/</code>의 파일이다(git에 넣지 않는다).</p>
 <table>
 <thead>
 <tr>
@@ -607,6 +618,22 @@
 <tr>
 <td>8279</td>
 <td>14단계 가짜 메일 서버(<code>fake_smtp_server.py</code>). 14단계 서버와 작업자의 기본 메일 서버 주소이고, 14단계 실험도 이 포트를 쓴다. 실제 메일은 보내지 않는다</td>
+</tr>
+<tr>
+<td>8080</td>
+<td>15단계 서버를 컨테이너 없이 직접 띄울 때</td>
+</tr>
+<tr>
+<td>8180, 8280</td>
+<td>15단계 가짜 결제 서비스, 가짜 메일 서버를 직접 띄울 때</td>
+</tr>
+<tr>
+<td>8443</td>
+<td>15단계 운영 비슷한 묶음의 프록시(Caddy, HTTPS). 주소는 <code>https://localhost:8443</code>이고, 인증서는 Caddy가 만든 내 컴퓨터용 CA로 서명했다(<code>deploy/state/caddy-root.crt</code>를 믿게 해야 확인을 통과한다)</td>
+</tr>
+<tr>
+<td>8481–8484</td>
+<td>15단계 묶음의 서버 네 대(blue1, blue2, green1, green2)를 프록시 없이 직접 부를 때. 배포 도구가 넘기기 전에 확인하고, 지표(<code>/metrics</code>)를 읽는다</td>
 </tr>
 <tr>
 <td>5770</td>
@@ -1393,6 +1420,61 @@
 <td>작업 큐 실험 (PostgreSQL과 RabbitMQ를 먼저 띄운다. 8079, 8279번 포트를 쓴다)</td>
 <td><code>python experiment.py --out results.txt</code></td>
 </tr>
+<tr>
+<td>15</td>
+<td>이 단계에서 더한 패키지 설치 (prometheus-client. 아래 행부터는 단계 폴더 <code>s15_deploy</code>에서)</td>
+<td><code>python -m pip install -r ../requirements.txt</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>시험 (빠른 묶음. PostgreSQL 시험까지 모두 하려면 api-lab을 띄우고 <code>all</code>)</td>
+<td><code>python run_tests.py fast</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>서버 이미지 만들기 (태그는 git 커밋. 실제로는 <code>pipeline.py</code>가 만든다)</td>
+<td><code>docker build -t books-api:dev --build-arg APP_VERSION=dev .</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>파이프라인 전체: 빠른 시험 → 비밀 값 찾기 → 빌드 → 마이그레이션 → 파랑-초록 배포 → 배포 뒤 확인 → 실패하면 되돌리기 (처음 한 번은 <code>--seed</code>로 예제 데이터를 넣는다. 비밀 값 파일이 없으면 <code>deploy/secrets/</code>에 만든다)</td>
+<td><code>python pipeline.py --seed</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>직전에 성공한 버전으로 되돌리기</td>
+<td><code>python pipeline.py --rollback</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>프록시를 거쳐 부르기 (Caddy의 CA를 믿게 하고, localhost를 IPv4로만 찾게 한다)</td>
+<td><code>python -c "import httpx; t=httpx.HTTPTransport(verify='deploy/state/caddy-root.crt', local_address='0.0.0.0'); print(httpx.Client(transport=t).get('https://localhost:8443/v1/books?page_size=2').text)"</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>서버 한 대의 상태 확인과 지표</td>
+<td><code>curl.exe -s http://127.0.0.1:8481/health/ready</code> / <code>curl.exe -s http://127.0.0.1:8481/metrics</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>백업과 다른 DB로 복원 (<code>deploy/state/backups/</code>에 남는다)</td>
+<td><code>python -m deploy.backup dump</code> / <code>python -m deploy.backup restore &lt;백업 파일&gt;</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>묶음 상태와 로그 (<code>deploy</code> 폴더에서)</td>
+<td><code>docker compose -p books-prod ps</code> / <code>docker compose -p books-prod logs blue1 --tail 20</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>묶음 내리기 (<code>deploy</code> 폴더에서. <code>-v</code>를 붙이면 DB 데이터도 지운다)</td>
+<td><code>docker compose -p books-prod --profile blue --profile green --profile worker down</code></td>
+</tr>
+<tr>
+<td>15</td>
+<td>배포 실험 (books-prod 묶음의 DB 볼륨과 <code>deploy/state</code>(백업 포함)를 지우고 새로 만든다. 약 6–8분. 8443, 8481–8484번 포트를 쓴다)</td>
+<td><code>python experiment.py --reset</code></td>
+</tr>
 </tbody>
 </table>
 <p>Windows 터미널에서 한글이 깨지면 먼저 <code>$env:PYTHONIOENCODING="utf-8"</code>을 실행한다.</p>
@@ -1419,6 +1501,7 @@
 <li>13단계는 12단계 서비스를 복사해 권한 표(<code>layered/access.py</code>), HTTP 보안 설정(<code>layered/http_security.py</code>), 대여 영수증 주소를 더했다. 표 구조는 12단계와 같고, 서버용은 <code>library_s13</code>, 시험용은 <code>library_s13_test</code>다. 새 주소를 만들면 <code>layered/access.py</code>의 권한 표에 한 줄을 더해야 한다. 빠뜨리면 앱을 만들 때 <code>AccessTableError</code>로 멈춘다.</li>
 <li>13단계부터 실습용 주소(<code>/_debug/reset</code>, <code>/_debug/stats</code>, <code>/_debug/reconcile</code>)는 <code>BOOKS_DEBUG_ROUTES=1</code>로 열어도 관리자 토큰(<code>Authorization: Bearer</code>)이 있어야 쓴다. 12단계까지의 실습 순서(로그인 없이 <code>/_debug/reset</code>으로 예제 데이터 넣기)는 13단계에서는 <code>python setup_db.py --seed</code>로 바꾼다.</li>
 <li>14단계는 13단계 서비스를 복사해 알림 작업(<code>layered/notifications.py</code>, <code>layered/notification_service.py</code>), 작업 표(마이그레이션 0010), 메일 보내기(<code>layered/smtp_mailer.py</code>), RabbitMQ 연결(<code>layered/rabbit_bus.py</code>), 작업자(<code>worker.py</code>), 스케줄러(<code>scheduler.py</code>), 가짜 메일 서버(<code>fake_smtp_server.py</code>)를 더했다. 서버용은 <code>library_s14</code>, 시험과 실험용은 <code>library_s14_test</code>다. 메일은 이 컴퓨터의 가짜 메일 서버로만 보낸다(<code>BOOKS_SMTP_HOST</code>가 이 컴퓨터가 아니면 서버와 작업자가 뜨지 않는다). 서버는 메일을 보내지 않고 작업 표에 넣기만 하므로(기본 <code>BOOKS_NOTIFY_MODE=queue</code>), 메일이 나가려면 <code>worker.py pg</code>를 함께 띄운다.</li>
+<li>15단계는 14단계 서비스를 복사해 상태 확인 주소와 지표(<code>layered/health.py</code>), 비밀 값 파일 읽기(<code>layered/env_secrets.py</code>), 컨테이너 이미지(<code>Dockerfile</code>, <code>.dockerignore</code>), 배포 도구(<code>deploy/</code>, <code>pipeline.py</code>)를 더했다. 컨테이너 없이 띄우는 서버용 DB는 <code>library_s15</code>, 시험용은 <code>library_s15_test</code>다. 운영 비슷한 묶음은 <code>deploy/compose.yml</code>로 자기 PostgreSQL을 따로 띄우고, <code>pipeline.py</code>가 띄우고 바꾼다. GitHub Actions 예시(<code>ci/github-actions.yml</code>)와 Fly.io 설정(<code>deploy/cloud/fly.toml</code>)은 만들기만 하고 실행하지 않았다.</li>
 <li>결과를 파일로 남길 때는 셸의 <code>&gt;</code> 대신 <code>--out</code>을 쓴다. Windows PowerShell 5.1에서 <code>&gt;</code>로 저장하면 파일이 UTF-16으로 저장될 수 있다.</li>
 </ul>
 </section>
@@ -1437,26 +1520,26 @@
 <tbody>
 <tr>
 <td>표현</td>
-<td><code>api.py</code>, <code>main.py</code>, 공통 <code>problems.py</code>, 12단계부터 <code>request_context.py</code>(요청 번호를 받는 규칙과 문맥), 13단계부터 <code>access.py</code>, <code>http_security.py</code>, 14단계부터 명령줄 <code>worker.py</code>, <code>scheduler.py</code></td>
-<td>주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 <code>versions.py</code>(버전 헤더 해석, Deprecation·Sunset 값), <code>schemas.py</code>(문서에 적는 응답 모양과 오류, 예시). 9단계부터 <code>http_cache.py</code>(ETag, 조건부 요청, Cache-Control 값), <code>limits_http.py</code>(429 응답, RateLimit 헤더, 클라이언트 IP), <code>http_policy.py</code>(캐시와 제한 설정). 10단계부터 결제 주소, <code>Idempotency-Key</code> 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(<code>main.py</code>), 명령줄 대조 작업(<code>reconcile.py</code>). 11단계는 <code>rest_api.py</code>(리소스 주소와 홈 화면 묶음 주소), <code>graphql_api.py</code>(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), <code>grpc_api.py</code>(<code>library.proto</code>의 서비스 구현, 상태 코드 대응), <code>auth_header.py</code>(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 <code>request_id</code>. 13단계부터 주소마다 누가 쓸 수 있는지 적은 권한 표와 앱을 만들 때의 대조, 본문 크기 제한, 보안 헤더, CORS 출처와 문서 공개 설정. 14단계부터 202와 작업 주소(<code>Location</code>), 작업 상태 주소, 응답 뒤 백그라운드 보내기, 작업자·중계·소비자·스케줄러 명령줄</td>
+<td><code>api.py</code>, <code>main.py</code>, 공통 <code>problems.py</code>, 12단계부터 <code>request_context.py</code>(요청 번호를 받는 규칙과 문맥), 13단계부터 <code>access.py</code>, <code>http_security.py</code>, 14단계부터 명령줄 <code>worker.py</code>, <code>scheduler.py</code>, 15단계부터 <code>health.py</code>, 배포 명령줄 <code>pipeline.py</code></td>
+<td>주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 <code>versions.py</code>(버전 헤더 해석, Deprecation·Sunset 값), <code>schemas.py</code>(문서에 적는 응답 모양과 오류, 예시). 9단계부터 <code>http_cache.py</code>(ETag, 조건부 요청, Cache-Control 값), <code>limits_http.py</code>(429 응답, RateLimit 헤더, 클라이언트 IP), <code>http_policy.py</code>(캐시와 제한 설정). 10단계부터 결제 주소, <code>Idempotency-Key</code> 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(<code>main.py</code>), 명령줄 대조 작업(<code>reconcile.py</code>). 11단계는 <code>rest_api.py</code>(리소스 주소와 홈 화면 묶음 주소), <code>graphql_api.py</code>(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), <code>grpc_api.py</code>(<code>library.proto</code>의 서비스 구현, 상태 코드 대응), <code>auth_header.py</code>(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 <code>request_id</code>. 13단계부터 주소마다 누가 쓸 수 있는지 적은 권한 표와 앱을 만들 때의 대조, 본문 크기 제한, 보안 헤더, CORS 출처와 문서 공개 설정. 14단계부터 202와 작업 주소(<code>Location</code>), 작업 상태 주소, 응답 뒤 백그라운드 보내기, 작업자·중계·소비자·스케줄러 명령줄. 15단계부터 상태 확인 주소(살아 있음, 준비됨)와 지표 주소(<code>/metrics</code>), 파이프라인 단계 순서</td>
 <td>주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP), 결제 상태마다 돌려줄 상태 코드, 시간 제한과 재시도 설정값, GraphQL 필드와 제한 값, protobuf 메시지</td>
 </tr>
 <tr>
 <td>응용</td>
-<td><code>services.py</code>, 5단계의 <code>retrying.py</code>, <code>reports.py</code>, 6단계부터 <code>auth_service.py</code>, 10단계부터 <code>payment_service.py</code>, 14단계부터 <code>notification_service.py</code></td>
-<td>작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업). 11단계는 세 표현 계층이 함께 부르는 조회(홈 화면 묶음, 회원별 조회의 권한 확인, 공개 조회). 14단계부터 대여와 같은 트랜잭션에서 알림 작업 넣기(아웃박스), 작업자 한 번(잡기, 보냄 기록 확인, 보내기, 끝내기), 브로커 소비자의 판단, 중계, 스케줄러</td>
+<td><code>services.py</code>, 5단계의 <code>retrying.py</code>, <code>reports.py</code>, 6단계부터 <code>auth_service.py</code>, 10단계부터 <code>payment_service.py</code>, 14단계부터 <code>notification_service.py</code>, 15단계부터 배포 흐름 <code>deploy/bluegreen.py</code></td>
+<td>작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업). 11단계는 세 표현 계층이 함께 부르는 조회(홈 화면 묶음, 회원별 조회의 권한 확인, 공개 조회). 14단계부터 대여와 같은 트랜잭션에서 알림 작업 넣기(아웃박스), 작업자 한 번(잡기, 보냄 기록 확인, 보내기, 끝내기), 브로커 소비자의 판단, 중계, 스케줄러. 15단계부터 파랑-초록 배포 순서(새 색 띄우기, 준비 확인, 스모크, 넘기기, 지켜보기, 되돌리기)</td>
 <td>작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT), 재시도를 어느 실패에 몇 번 할지, 외부 호출을 트랜잭션 밖에 둘지</td>
 </tr>
 <tr>
 <td>도메인</td>
 <td><code>domain.py</code>, <code>ports.py</code></td>
-<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 <code>payments.py</code>(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), <code>resilience.py</code>(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(<code>ports.PaymentGateway</code>와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(<code>ports.TokenVerifier</code>). 14단계부터 <code>notifications.py</code>(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태, 현지 달력으로 반납 알림 날짜 고르기)와 메일·브로커의 약속(<code>ports.Mailer</code>, <code>ports.MessageBus</code>)</td>
+<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 <code>payments.py</code>(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), <code>resilience.py</code>(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(<code>ports.PaymentGateway</code>와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(<code>ports.TokenVerifier</code>). 14단계부터 <code>notifications.py</code>(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태, 현지 달력으로 반납 알림 날짜 고르기)와 메일·브로커의 약속(<code>ports.Mailer</code>, <code>ports.MessageBus</code>). 15단계부터 배포를 이어 갈지 되돌릴지 정하는 규칙 <code>deploy/gate.py</code>(5xx 비율, p99)</td>
 <td>대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준, 결제 상태가 바뀔 수 있는 길, 재시도 간격 계산</td>
 </tr>
 <tr>
 <td>인프라</td>
-<td><code>sqlite_repo.py</code>, <code>memory_repo.py</code>, 5단계부터 <code>pg_repo.py</code>와 <code>migrations/</code>, 6단계부터 <code>passwords.py</code>, <code>jwt_codec.py</code>, 7단계부터 <code>cursor_codec.py</code>, 8단계는 마이그레이션 0005, 9단계부터 <code>counter_store.py</code>(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 <code>payment_gateway.py</code>(httpx로 결제 서비스 호출), <code>memory_gateway.py</code>(시험용 가짜 결제 서비스)와 마이그레이션 0007. 11단계는 <code>pg_repo.py</code>와 <code>schema.sql</code>, <code>memory_repo.py</code>, <code>tokens.py</code>(JWT), <code>clock.py</code>(고정 시계), 12단계부터 <code>logging_setup.py</code>(JSON 로그 형식, 요청 번호 붙이기, 가리는 필터)와 서버 실행 설정 <code>log_config.json</code>, 14단계부터 마이그레이션 0010, <code>smtp_mailer.py</code>, <code>memory_mailer.py</code>, <code>rabbit_bus.py</code></td>
-<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(<code>ON CONFLICT DO NOTHING</code>), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(<code>SKIP LOCKED</code>, 임대, 시도 수 상한), 잡은 시도일 때만 임대 늘리기와 끝내기, SMTP 실패 나누기, RabbitMQ 큐(환경마다)·ack·prefetch</td>
+<td><code>sqlite_repo.py</code>, <code>memory_repo.py</code>, 5단계부터 <code>pg_repo.py</code>와 <code>migrations/</code>, 6단계부터 <code>passwords.py</code>, <code>jwt_codec.py</code>, 7단계부터 <code>cursor_codec.py</code>, 8단계는 마이그레이션 0005, 9단계부터 <code>counter_store.py</code>(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 <code>payment_gateway.py</code>(httpx로 결제 서비스 호출), <code>memory_gateway.py</code>(시험용 가짜 결제 서비스)와 마이그레이션 0007. 11단계는 <code>pg_repo.py</code>와 <code>schema.sql</code>, <code>memory_repo.py</code>, <code>tokens.py</code>(JWT), <code>clock.py</code>(고정 시계), 12단계부터 <code>logging_setup.py</code>(JSON 로그 형식, 요청 번호 붙이기, 가리는 필터)와 서버 실행 설정 <code>log_config.json</code>, 14단계부터 마이그레이션 0010, <code>smtp_mailer.py</code>, <code>memory_mailer.py</code>, <code>rabbit_bus.py</code>, 15단계부터 <code>env_secrets.py</code>(비밀 값 파일), 배포 도구 <code>deploy/ops.py</code>(docker compose, Caddy, HTTP 확인), <code>deploy/backup.py</code>, <code>Dockerfile</code>, <code>deploy/compose.yml</code></td>
+<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(<code>ON CONFLICT DO NOTHING</code>), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(<code>SKIP LOCKED</code>, 임대, 시도 수 상한), 잡은 시도일 때만 임대 늘리기와 끝내기, SMTP 실패 나누기, RabbitMQ 큐(환경마다)·ack·prefetch. 15단계부터 준비 확인 SQL, 이미지와 컨테이너 설정, 백업과 복원</td>
 <td>표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스, 결제 서비스 주소와 요청 모양, 상태 코드를 실패 종류로 나누는 규칙</td>
 </tr>
 </tbody>

@@ -1,0 +1,17 @@
+# 15단계: 이미지에 넣을 파일만 적는다(허용 목록). 처음 줄의 * 로 모두 빼고 ! 로 필요한 것만 다시 넣는다.
+# 빼는 목록 방식이면 새로 생긴 파일(비밀 값 파일, 실험 결과, 로그)이 저절로 이미지에 들어간다
+*
+!deploy/requirements-runtime.txt
+!layered/
+!migrations/
+!problems.py
+!setup_db.py
+!worker.py
+!scheduler.py
+!reconcile.py
+!alembic.ini
+!log_config.json
+!fake_smtp_server.py
+!fake_payment_server.py
+**/__pycache__
+**/*.pyc
