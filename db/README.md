@@ -50,7 +50,7 @@ DBMS를 상황에 맞게 고르고, 그 이유를 설명할 수 있게 되는 �
 
 ## 실험 환경
 
-실험은 Docker로 띄운 PostgreSQL 17에서 한다. 명령은 모두 `db/lab` 폴더에서 실행한다.
+실험은 Docker로 띄운 PostgreSQL 17에서 한다. 비교 실험에는 다른 DB 서버를 단계별 묶음으로 따로 띄운다(아래). 명령은 모두 `db/lab` 폴더에서 실행한다.
 
 | 하려는 일 | 명령 |
 |---|---|
@@ -62,6 +62,10 @@ DBMS를 상황에 맞게 고르고, 그 이유를 설명할 수 있게 되는 �
 지금 환경으로 1–10단계의 실험을 모두 다시 돌릴 수 있다. 단계마다 추가한 서버는 아래와 같다.
 
 - 4단계: SQLite와 RocksDB는 서버 없이 Python 패키지(`rocksdict`)로 돌렸다.
+- 4단계 보강(실험 8): MySQL 8.4.13(`mysql-st`, 포트 3307)과 비교용 PostgreSQL 17(`pg-st`, 포트 5462)을 `storage` 묶음(profile)으로 추가했다. 평소에는 뜨지 않는다.
+    - 두 서버 모두 메모리 1 GB, 데이터 캐시 128 MB, CPU 코어 2개로 묶었다. MySQL은 binlog를 껐다.
+    - 서버 생성은 `python py/04_innodb_vs_pg.py setup`, 실험은 `python py/04_innodb_vs_pg.py range_scan`처럼 실험 이름을 붙인다. 끝나면 `python py/04_innodb_vs_pg.py teardown`으로 두 서버와 볼륨을 지운다.
+    - 스크립트에는 `python -m pip install --user "psycopg[binary]" pymysql`이 필요하다.
 - 5단계: WAL 보관용·백업용 볼륨과 복구용 서버(`pg-restore`, 포트 5433, 평소에는 뜨지 않음)를 추가했다. 보관 설정(`archive_mode`)은 실험 스크립트가 켰다가 끝나면 끈다.
 - 6단계: MongoDB, Redis, Neo4j 서버를 `models` 묶음(profile)으로 추가했다. 평소에는 뜨지 않는다. 시작은 `docker compose --profile models up -d mongo redis neo4j`, 종료는 `docker compose --profile models stop mongo redis neo4j`. 실험 스크립트에는 `python -m pip install --user pymongo redis neo4j`가 필요하다. 이 스크립트는 Redis의 모든 키와 Neo4j의 모든 노드를 지우므로 실습 전용 서버에서만 돌린다.
 - 7단계: 열 저장 DB(DuckDB)를 PostgreSQL과 같은 Docker 가상 머신에서 돌리려고 `olap` 컨테이너를 `olap` 묶음(profile)으로 추가했다. 두 DB는 `olapdata` 볼륨의 같은 CSV를 읽는다. PostgreSQL(`docker compose up -d`)이 먼저 떠 있어야 한다. 시작은 `docker compose --profile olap up -d --build olap`, 실행은 `docker compose exec olap python /lab/py/07_olap.py prepare load` 뒤에 다른 실험, 종료는 `docker compose --profile olap stop olap`. Git Bash에서 실행하면 컨테이너 경로가 바뀌므로 `MSYS_NO_PATHCONV=1`을 먼저 설정한다.

@@ -213,6 +213,40 @@ services:
     volumes:
       - opsold:/var/lib/postgresql/data
 
+  # 4단계 보강: MySQL InnoDB 와 PostgreSQL 저장 구조 비교. 평소에는 뜨지 않는다.
+  # 서버와 데이터는 실험 스크립트(04_innodb_vs_pg.py)가 만들고 지운다.
+  # 두 서버의 조건을 맞춘다: 메모리 상한 1 GB, 데이터 캐시 128 MB, CPU 코어 2개씩(서로 다른 코어),
+  # 커밋마다 디스크 동기화(기본값). MySQL 은 복제용 binlog 를 꺼서 PostgreSQL(복제 없음)과 맞춘다.
+  mysql-st:
+    image: mysql:8.4.13
+    profiles: ["storage"]
+    cpuset: "4,5"
+    mem_limit: 1g
+    environment:
+      MYSQL_ROOT_PASSWORD: study
+      MYSQL_DATABASE: study
+    command: ["mysqld", "--innodb-buffer-pool-size=128M", "--disable-log-bin",
+              "--innodb-monitor-enable=index_page_splits,index_page_merge_successful,trx_rseg_history_len"]
+    ports:
+      - "3307:3306"
+    volumes:
+      - stmysql:/var/lib/mysql
+
+  pg-st:
+    image: postgres:17.12
+    profiles: ["storage"]
+    cpuset: "6,7"
+    mem_limit: 1g
+    environment:
+      POSTGRES_USER: study
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: study
+    command: ["postgres", "-c", "shared_buffers=128MB"]
+    ports:
+      - "5462:5432"
+    volumes:
+      - stpg:/var/lib/postgresql/data
+
 volumes:
   pgdata:
   pgarchive:
@@ -229,3 +263,5 @@ volumes:
   shard3:
   opsdata:
   opsold:
+  stmysql:
+  stpg:

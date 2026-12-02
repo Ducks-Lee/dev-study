@@ -104,7 +104,7 @@
 </table>
 <p>"실제 사례 미조사"는 각 문서의 "실제 사례" 절에 검색어만 있고, 실제 장애나 운영 사례는 아직 찾지 않았다는 뜻이다. 사례 조사는 따로 진행한다.</p>
 <h2>실험 환경</h2>
-<p>실험은 Docker로 띄운 PostgreSQL 17에서 한다. 명령은 모두 <code>db/lab</code> 폴더에서 실행한다.</p>
+<p>실험은 Docker로 띄운 PostgreSQL 17에서 한다. 비교 실험에는 다른 DB 서버를 단계별 묶음으로 따로 띄운다(아래). 명령은 모두 <code>db/lab</code> 폴더에서 실행한다.</p>
 <table>
 <thead>
 <tr>
@@ -134,6 +134,12 @@
 <p>지금 환경으로 1–10단계의 실험을 모두 다시 돌릴 수 있다. 단계마다 추가한 서버는 아래와 같다.</p>
 <ul>
 <li>4단계: SQLite와 RocksDB는 서버 없이 Python 패키지(<code>rocksdict</code>)로 돌렸다.</li>
+<li>4단계 보강(실험 8): MySQL 8.4.13(<code>mysql-st</code>, 포트 3307)과 비교용 PostgreSQL 17(<code>pg-st</code>, 포트 5462)을 <code>storage</code> 묶음(profile)으로 추가했다. 평소에는 뜨지 않는다.<ul>
+<li>두 서버 모두 메모리 1 GB, 데이터 캐시 128 MB, CPU 코어 2개로 묶었다. MySQL은 binlog를 껐다.</li>
+<li>서버 생성은 <code>python py/04_innodb_vs_pg.py setup</code>, 실험은 <code>python py/04_innodb_vs_pg.py range_scan</code>처럼 실험 이름을 붙인다. 끝나면 <code>python py/04_innodb_vs_pg.py teardown</code>으로 두 서버와 볼륨을 지운다.</li>
+<li>스크립트에는 <code>python -m pip install --user "psycopg[binary]" pymysql</code>이 필요하다.</li>
+</ul>
+</li>
 <li>5단계: WAL 보관용·백업용 볼륨과 복구용 서버(<code>pg-restore</code>, 포트 5433, 평소에는 뜨지 않음)를 추가했다. 보관 설정(<code>archive_mode</code>)은 실험 스크립트가 켰다가 끝나면 끈다.</li>
 <li>6단계: MongoDB, Redis, Neo4j 서버를 <code>models</code> 묶음(profile)으로 추가했다. 평소에는 뜨지 않는다. 시작은 <code>docker compose --profile models up -d mongo redis neo4j</code>, 종료는 <code>docker compose --profile models stop mongo redis neo4j</code>. 실험 스크립트에는 <code>python -m pip install --user pymongo redis neo4j</code>가 필요하다. 이 스크립트는 Redis의 모든 키와 Neo4j의 모든 노드를 지우므로 실습 전용 서버에서만 돌린다.</li>
 <li>7단계: 열 저장 DB(DuckDB)를 PostgreSQL과 같은 Docker 가상 머신에서 돌리려고 <code>olap</code> 컨테이너를 <code>olap</code> 묶음(profile)으로 추가했다. 두 DB는 <code>olapdata</code> 볼륨의 같은 CSV를 읽는다. PostgreSQL(<code>docker compose up -d</code>)이 먼저 떠 있어야 한다. 시작은 <code>docker compose --profile olap up -d --build olap</code>, 실행은 <code>docker compose exec olap python /lab/py/07_olap.py prepare load</code> 뒤에 다른 실험, 종료는 <code>docker compose --profile olap stop olap</code>. Git Bash에서 실행하면 컨테이너 경로가 바뀌므로 <code>MSYS_NO_PATHCONV=1</code>을 먼저 설정한다.</li>
