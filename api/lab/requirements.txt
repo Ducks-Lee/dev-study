@@ -11,7 +11,7 @@ alembic==1.20.1
 sqlalchemy==2.1.8
 argon2-cffi==25.1.0
 argon2-cffi-bindings==25.1.0
-PyJWT==2.13.0
+PyJWT==2.15.1
 cffi==2.0.0
 pycparser==3.0
 jsonschema==4.26.0
@@ -32,3 +32,6 @@ protobuf==7.36.2
 packaging==26.0
 # 12단계(시험 정리와 로그)
 coverage==7.18.0
+# 13단계(보안 점검 도구. 의존 패키지는 pip 가 고른다)
+bandit==1.9.4
+pip-audit==2.10.1

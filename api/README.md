@@ -105,7 +105,7 @@ API를 설계하고 운영할 때 여러 방식 중 하나를 고르고, 그 이
 
 | 순서 | 주제 | 예제 서비스에 들어오는 요구사항 | 상태 |
 |---|---|---|---|
-| 13 | API 보안 전체 점검 | 다른 회원의 대여 기록이 보인다는 신고가 들어온다 | 시작 전 |
+| 13 | [API 보안 전체 점검](13-security.md) | 다른 회원의 대여 기록이 보인다는 신고가 들어온다 | 정리 완료 |
 | 14 | 작업 큐와 메시지 큐 | 반납 기한 알림 메일을 보낸다. 메일 발송 때문에 응답이 느려진다 | 시작 전 |
 | 15 | 배포, 자동화, 복구 | 서비스를 인터넷에 공개한다. 고칠 때마다 자동으로 시험하고 배포하며, 문제가 생기면 이전 버전으로 되돌린다 | 시작 전 |
 | 16 | 부하 시험과 장애 실험 | 신학기에 요청이 10배로 늘어난다. DB가 느려지는 상황에 대비한다 | 시작 전 |
@@ -174,6 +174,8 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | `library_s11_test` | 11단계 시험과 실험(표를 비우고 예제 데이터를 다시 넣는다) | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 | `library_s12` | 12단계 서버, `setup_db.py`. 표 구조는 10단계와 같다(마이그레이션 0009까지). 단계마다 DB를 따로 둔다는 규칙에 맞춰 따로 쓴다 | `BOOKS_DATABASE_URL`. 12단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s12` |
 | `library_s12_test` | 12단계 시험과 실험. 실험 2는 이 DB를 템플릿으로 `library_s12_exp_tpl`, `library_s12_exp_copy`를 만들었다가 지운다 | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
+| `library_s13` | 13단계 서버, `setup_db.py`. 표 구조는 12단계와 같다(마이그레이션 0009까지). 단계마다 DB를 따로 둔다는 규칙에 맞춰 따로 쓴다 | `BOOKS_DATABASE_URL`. 13단계 기본값은 `postgresql://api:api@127.0.0.1:5470/library_s13` |
+| `library_s13_test` | 13단계 시험. 13단계 실험은 DB를 쓰지 않는다 | 위와 같은 규칙(서버용 이름 뒤에 `_test`) |
 
 시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.
 
@@ -191,8 +193,10 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | 8076 | 11단계 REST와 GraphQL 서버를 직접 띄울 때. 11단계 실험은 빈 포트를 골라 서버를 띄우므로 이 포트를 쓰지 않는다 |
 | 50076 | 11단계 gRPC 서버를 직접 띄울 때(`BOOKS_GRPC_PORT`로 바꿀 수 있다). 실험과 시험은 빈 포트를 쓴다 |
 | 8077 | 12단계 서버를 직접 띄울 때. 12단계 실험은 빈 포트를 골라 서버를 띄우므로 이 포트를 쓰지 않는다 |
+| 8078 | 13단계 서버를 직접 띄울 때. 13단계 실험은 서버를 띄우지 않는다 |
 | 8175 | 10단계 가짜 결제 서비스(`fake_payment_server.py`)를 직접 띄울 때. 10단계 서버의 기본 결제 서비스 주소다. 10단계 실험과 시험은 빈 포트를 골라 가짜 결제 서비스를 띄우므로 이 두 포트를 쓰지 않는다 |
 | 8177 | 12단계 가짜 결제 서비스를 직접 띄울 때. 12단계 서버의 기본 결제 서비스 주소다. 12단계 실험은 빈 포트를 쓴다 |
+| 8178 | 13단계 가짜 결제 서비스를 직접 띄울 때. 13단계 서버의 기본 결제 서비스 주소다 |
 
 | 하려는 일 | 명령 (`api/lab` 폴더에서) |
 |---|---|
@@ -338,6 +342,19 @@ python -m pip install --user -r requirements.txt
 | 12 | coverage 보고서 (실행 안 된 줄 번호까지. `--source=.`로 폴더 전체를 재야 시험이 불러오지 않은 파일도 0%로 나온다. 보고서에서는 시험 파일을 빼고 본다) | `python -m coverage run --branch --source=. run_tests.py all; python -m coverage report -m --omit="test_*,experiment.py,run_tests.py"` |
 | 12 | 시험 정리와 로그 실험 (빈 포트에 서버와 가짜 결제 서비스를 띄움. 시험 전용 DB를 비움. 결과 파일은 UTF-8로 쓴다) | `python experiment.py --out results.txt` |
 | 12 | 대조 작업을 명령줄에서 (JSON 로그를 표준 오류에. 실행 한 번에 `reconcile-`로 시작하는 요청 번호 하나) | `python reconcile.py` |
+| 13 | PostgreSQL 띄우기 (`api/lab` 폴더에서. 5단계와 같은 컨테이너. 아래 행부터는 단계 폴더 `s13_security`에서) | `docker compose up -d` |
+| 13 | 이 단계에서 바꾸거나 더한 패키지 설치 (PyJWT 2.15.1, bandit, pip-audit) | `python -m pip install -r ../requirements.txt` |
+| 13 | 서버용 DB(`library_s13`)를 만들고 표 구조를 최신으로 올리기 | `python setup_db.py` |
+| 13 | 가짜 결제 서비스 띄우기 (터미널을 하나 더 열어 단계 폴더에서) | `python fake_payment_server.py --port 8178` |
+| 13 | 서버 실행 (12단계 행과 같은 환경 변수에 더해 `BOOKS_MAX_BODY_BYTES`(본문 상한, 기본 65536), `BOOKS_CORS_ORIGINS`(허용할 출처 목록, 기본 없음), `BOOKS_DOCS`(`public` 기본, `off`)를 읽는다. `BOOKS_PAYMENT_URL`은 내 컴퓨터가 아닌 주소면 https만 받는다) | `python -m uvicorn layered.main:app --port 8078 --http h11 --no-proxy-headers --no-access-log --log-config log_config.json` |
+| 13 | 남의 영수증 열어 보기 (`$a`, `$b`는 회원 A, B로 로그인해 받은 접근 토큰. 회원 A의 대여 번호로 회원 B가 부르면 없는 번호와 같은 404) | `curl.exe -i http://127.0.0.1:8078/v2/rentals/1/receipt -H "Authorization: Bearer $b"` |
+| 13 | 권한 행렬 점검 (메모리 저장소로 앱을 만들어 네 사람 × 모든 주소. 서버를 띄우지 않는다) | `python access_check.py` |
+| 13 | 권한 행렬과 HTTP 보안 설정 시험 | `python -W ignore -m unittest test_access_matrix test_security_http -v` |
+| 13 | 정적 분석 (결과는 13단계 정리의 판정과 함께 본다) | `python -m bandit -r layered problems.py reconcile.py` |
+| 13 | 의존 패키지의 알려진 취약점 (PyPI 취약점 정보를 조회한다. 보내는 것은 패키지 이름과 버전. 한글 주석 때문에 `PYTHONUTF8`이 필요하다) | `$env:PYTHONUTF8="1"; python -m pip_audit -r ../requirements.txt --no-deps --disable-pip` |
+| 13 | 저장소 안 비밀 값 찾기 (이 컴퓨터에서만 돈다. 찾은 값은 앞 4글자와 길이만 보여 준다) | `python secret_scan.py` |
+| 13 | 시험 모두 | `python -W ignore -m unittest` |
+| 13 | API 보안 점검 실험 (메모리 저장소, 서버를 띄우지 않음. 실험 4의 pip-audit는 인터넷이 필요하다) | `python experiment.py --out results.txt` |
 
 Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8"`을 실행한다.
 
@@ -360,6 +377,7 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 - 11단계는 10단계를 이어받지 않고, 같은 도메인과 응용 계층 위에 표현 계층 세 개(REST, GraphQL, gRPC)만 두고 비교하는 작은 예제다. 표 구조는 `schema.sql` 하나이고(마이그레이션 도구 없음), 서버용은 `library_s11`, 시험과 실험용은 `library_s11_test`다. 서버는 두 개다. REST와 GraphQL은 uvicorn 하나(8076번), gRPC는 따로(50076번) 뜬다. 날짜는 예제 시계로 2026-12-01에 고정했다(연체일이 실행 날짜에 따라 바뀌지 않게). 로그인 주소가 없어 토큰은 `make_token.py`로 만든다. 저장소를 메모리로 바꾸려면 `$env:BOOKS_STORE="memory"`(PostgreSQL 없이 서버 실습). 환경 변수 전체 목록은 `library/config.py` 머리말에 있다.
   - gRPC 연결은 TLS 없이(내 컴퓨터 안 실습용) 연다. `HTTP_PROXY` 환경 변수가 있으면 grpcio가 프록시로 보내려 할 수 있으니 `$env:NO_PROXY="127.0.0.1"`을 함께 둔다.
 - 12단계는 10단계 서비스를 복사해 시험 정리와 로그를 더했다. 표 구조는 10단계와 같고, 서버용은 `library_s12`, 시험과 실험용은 `library_s12_test`다. 시험 DB 보호 장치(`pg_support.py`)는 11단계 2회차 검토에서 고친 것을 가져왔다. 로그는 서버를 띄울 때 `--log-config log_config.json`으로 설정한다. 앱 코드는 로그 설정을 하지 않으므로, 이 옵션을 빼면 시험처럼 로그가 남지 않는다(처리하지 못한 예외만 파이썬 기본 동작으로 문장 한 줄이 표준 오류에 나온다). 시험 묶음과 종류는 `run_tests.py` 머리말에 있다.
+- 13단계는 12단계 서비스를 복사해 권한 표(`layered/access.py`), HTTP 보안 설정(`layered/http_security.py`), 대여 영수증 주소를 더했다. 표 구조는 12단계와 같고, 서버용은 `library_s13`, 시험용은 `library_s13_test`다. 새 주소를 만들면 `layered/access.py`의 권한 표에 한 줄을 더해야 한다. 빠뜨리면 앱을 만들 때 `AccessTableError`로 멈춘다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 
 ### 예제 코드의 계층 구조
@@ -368,7 +386,7 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 
 | 계층 | 파일 | 하는 일 | 이런 변경이면 여기를 고친다 |
 |---|---|---|---|
-| 표현 | `api.py`, `main.py`, 공통 `problems.py`, 12단계부터 `request_context.py`(요청 번호를 받는 규칙과 문맥) | 주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 `versions.py`(버전 헤더 해석, Deprecation·Sunset 값), `schemas.py`(문서에 적는 응답 모양과 오류, 예시). 9단계부터 `http_cache.py`(ETag, 조건부 요청, Cache-Control 값), `limits_http.py`(429 응답, RateLimit 헤더, 클라이언트 IP), `http_policy.py`(캐시와 제한 설정). 10단계부터 결제 주소, `Idempotency-Key` 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(`main.py`), 명령줄 대조 작업(`reconcile.py`). 11단계는 `rest_api.py`(리소스 주소와 홈 화면 묶음 주소), `graphql_api.py`(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), `grpc_api.py`(`library.proto`의 서비스 구현, 상태 코드 대응), `auth_header.py`(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 `request_id` | 주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP), 결제 상태마다 돌려줄 상태 코드, 시간 제한과 재시도 설정값, GraphQL 필드와 제한 값, protobuf 메시지 |
+| 표현 | `api.py`, `main.py`, 공통 `problems.py`, 12단계부터 `request_context.py`(요청 번호를 받는 규칙과 문맥), 13단계부터 `access.py`, `http_security.py` | 주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 `versions.py`(버전 헤더 해석, Deprecation·Sunset 값), `schemas.py`(문서에 적는 응답 모양과 오류, 예시). 9단계부터 `http_cache.py`(ETag, 조건부 요청, Cache-Control 값), `limits_http.py`(429 응답, RateLimit 헤더, 클라이언트 IP), `http_policy.py`(캐시와 제한 설정). 10단계부터 결제 주소, `Idempotency-Key` 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(`main.py`), 명령줄 대조 작업(`reconcile.py`). 11단계는 `rest_api.py`(리소스 주소와 홈 화면 묶음 주소), `graphql_api.py`(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), `grpc_api.py`(`library.proto`의 서비스 구현, 상태 코드 대응), `auth_header.py`(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 `request_id`. 13단계부터 주소마다 누가 쓸 수 있는지 적은 권한 표와 앱을 만들 때의 대조, 본문 크기 제한, 보안 헤더, CORS 출처와 문서 공개 설정 | 주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP), 결제 상태마다 돌려줄 상태 코드, 시간 제한과 재시도 설정값, GraphQL 필드와 제한 값, protobuf 메시지 |
 | 응용 | `services.py`, 5단계의 `retrying.py`, `reports.py`, 6단계부터 `auth_service.py`, 10단계부터 `payment_service.py` | 작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업). 11단계는 세 표현 계층이 함께 부르는 조회(홈 화면 묶음, 회원별 조회의 권한 확인, 공개 조회) | 작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT), 재시도를 어느 실패에 몇 번 할지, 외부 호출을 트랜잭션 밖에 둘지 |
 | 도메인 | `domain.py`, `ports.py` | 업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 `ratelimit.py`(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 `payments.py`(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), `resilience.py`(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(`ports.PaymentGateway`와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(`ports.TokenVerifier`) | 대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준, 결제 상태가 바뀔 수 있는 길, 재시도 간격 계산 |
 | 인프라 | `sqlite_repo.py`, `memory_repo.py`, 5단계부터 `pg_repo.py`와 `migrations/`, 6단계부터 `passwords.py`, `jwt_codec.py`, 7단계부터 `cursor_codec.py`, 8단계는 마이그레이션 0005, 9단계부터 `counter_store.py`(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 `payment_gateway.py`(httpx로 결제 서비스 호출), `memory_gateway.py`(시험용 가짜 결제 서비스)와 마이그레이션 0007. 11단계는 `pg_repo.py`와 `schema.sql`, `memory_repo.py`, `tokens.py`(JWT), `clock.py`(고정 시계), 12단계부터 `logging_setup.py`(JSON 로그 형식, 요청 번호 붙이기, 가리는 필터)와 서버 실행 설정 `log_config.json` | DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(`ON CONFLICT DO NOTHING`), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기 | 표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스, 결제 서비스 주소와 요청 모양, 상태 코드를 실패 종류로 나누는 규칙 |
