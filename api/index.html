@@ -287,10 +287,10 @@
 </tr>
 <tr>
 <td>19</td>
-<td>DB 확장과 API</td>
+<td><a href="19-scale.html">DB 확장과 API</a></td>
 <td>읽기 요청이 DB 한 대로 감당이 안 된다</td>
-<td>직접 실험 + 사례</td>
-<td>시작 전</td>
+<td>직접 실험 + 모의 계산 + 사례</td>
+<td>정리 완료</td>
 </tr>
 <tr>
 <td>20</td>
@@ -373,7 +373,7 @@
 <tr>
 <td>19. DB 확장과 API</td>
 <td>DB 8단계 복제, 9단계 분산</td>
-<td>DB 내부 구조는 DB 폴더에서, API에 미치는 영향은 이 폴더에서 다룬다. DB 폴더의 해당 단계가 아직 시작 전이라, 19단계에서 필요한 만큼은 이 폴더에서 직접 정리한다</td>
+<td>DB 내부 구조(복제 방식, 샤딩, 일관성 모델)는 DB 폴더의 <a href="../db/08-replication.html">8단계</a>와 <a href="../db/09-distributed-db.html">9단계</a>에서, API에 미치는 영향(어디서 읽을지, 자기 쓰기 읽기 보장, 여러 샤드에 걸친 목록)은 이 폴더에서 다룬다</td>
 </tr>
 </tbody>
 </table>
@@ -551,6 +551,21 @@
 <td>18단계 시험과 이 컴퓨터 실험(몰림 실험은 표를 읽지 않고 <code>pg_sleep</code>만 보낸다)</td>
 <td>위와 같은 규칙(서버용 이름 뒤에 <code>_test</code>)</td>
 </tr>
+<tr>
+<td><code>library_s19</code></td>
+<td>19단계 서버를 컨테이너 없이 직접 띄울 때, <code>setup_db.py</code>. 표 구조는 18단계와 같다(마이그레이션 0010)</td>
+<td><code>BOOKS_DATABASE_URL</code>. 19단계 기본값은 <code>postgresql://api:api@127.0.0.1:5470/library_s19</code></td>
+</tr>
+<tr>
+<td><code>library_s19_test</code></td>
+<td>19단계 시험. 복제본 나누기 시험은 이 DB 안에 스키마 <code>stale19</code>(멈춘 복제본 흉내)를 만들었다가 지운다</td>
+<td>위와 같은 규칙(서버용 이름 뒤에 <code>_test</code>)</td>
+</tr>
+<tr>
+<td><code>library_s19_shard0_test</code>, <code>library_s19_shard1_test</code></td>
+<td>19단계 샤딩 실험(<code>python experiment.py sharding</code>). 실험마다 표를 지우고 다시 만든다</td>
+<td>서버용 DB 이름 뒤에 <code>_shard0_test</code>, <code>_shard1_test</code></td>
+</tr>
 </tbody>
 </table>
 <p>시험용 주소가 서버용 주소와 같은 DB를 가리키면 시험은 시작하지 않고 멈춘다.</p>
@@ -625,6 +640,10 @@
 <td>18단계 서버를 직접 띄울 때. 18단계 실험은 이 포트를 쓰지 않는다(부하 묶음은 8454–8458)</td>
 </tr>
 <tr>
+<td>8082</td>
+<td>19단계 서버를 직접 띄울 때. 19단계 실험은 이 포트를 쓰지 않는다(부하 묶음은 5490–5496)</td>
+</tr>
+<tr>
 <td>8175</td>
 <td>10단계 가짜 결제 서비스(<code>fake_payment_server.py</code>)를 직접 띄울 때. 10단계 서버의 기본 결제 서비스 주소다. 10단계 실험과 시험은 빈 포트를 골라 가짜 결제 서비스를 띄우므로 이 두 포트를 쓰지 않는다</td>
 </tr>
@@ -685,6 +704,22 @@
 <td>18단계 Toxiproxy 관리 API(DB와 Redis에 장애 넣기). 5482–5489는 비워 둔다</td>
 </tr>
 <tr>
+<td>5490</td>
+<td>19단계 복제본 실험 묶음(<code>books-scale</code>)의 Toxiproxy 관리 API(주 DB, 복제본, Redis에 장애 넣기)</td>
+</tr>
+<tr>
+<td>5491, 5492, 5493</td>
+<td>19단계 묶음의 주 DB, 복제본 replica1, replica2. 사람이 psql로 볼 때만 쓴다(계정 <code>books</code>, 비밀번호는 <code>load/secrets/db_password</code>). 실험은 <code>docker compose exec</code>로 접속한다</td>
+</tr>
+<tr>
+<td>5494</td>
+<td>19단계 묶음의 프록시(Caddy, HTTPS). 자기 쓰기 읽기 실험이 이 주소로 보낸다</td>
+</tr>
+<tr>
+<td>5495–5496</td>
+<td>19단계 묶음의 서버 app1, app2를 프록시 없이 직접 부를 때(지표 읽기). 5497–5499는 비워 둔다</td>
+</tr>
+<tr>
 <td>6390</td>
 <td>18단계 api-lab Redis(<code>docker compose --profile cache up -d redis</code>로 필요할 때만 띄운다). 이 컴퓨터(127.0.0.1)에서만 접속한다. 계정 <code>api</code>(실습용 값), 기본 계정은 끈다. 키 이름은 환경마다 다르다(<code>books:&lt;환경&gt;:v1:</code>, 시험은 <code>library_s18_test</code>, 이 컴퓨터 실험은 <code>exp18</code>). db 폴더의 Redis(<code>lab-redis-1</code>)와 다른 컨테이너다</td>
 </tr>
@@ -721,7 +756,7 @@
 </tbody>
 </table>
 <p><code>api/lab</code> 밖에서 다룰 때는 프로젝트 이름(<code>-p</code>)과 설정 파일 경로(<code>-f</code>)를 함께 준다. 예: 저장소 맨 위 폴더에서 <code>docker compose -p api-lab -f api/lab/docker-compose.yml down</code>. <code>-p</code>는 프로젝트 이름만 정하고 설정 파일을 찾아 주지는 않는다. 이름 없이 다른 폴더에서 <code>docker compose down</code>을 하면 그 폴더의 다른 컨테이너가 내려갈 수 있다.</p>
-<p>19단계는 PostgreSQL 기본 서버와 읽기 전용 복제본을 Docker로 함께 띄운다. 관찰할 현상은 복제본에 값이 늦게 반영되는 시간과, 그 사이에 API가 돌려주는 값이다.</p>
+<p>19단계는 api-lab이 아니라 단계 폴더의 부하 묶음(<code>lab/s19_scale/load/</code>, 프로젝트 이름 <code>books-scale</code>)에서 PostgreSQL 주 DB와 읽기 전용 복제본 두 대를 함께 띄운다. 관찰할 현상은 복제본에 값이 늦게 반영되는 시간과, 그 사이에 API가 돌려주는 값이다. 샤딩 실험만 api-lab PostgreSQL 안의 시험용 DB 두 개를 쓴다.</p>
 <p>2부와 3부에서 필요한 도구(메시지 큐, 캐시 서버, 부하 시험 도구)는 해당 단계에서 추가한다.</p>
 <section class="card">
 <h3>예제 코드 실행 방법</h3>
@@ -1604,6 +1639,41 @@
 <td><code>python experiment.py --down</code></td>
 </tr>
 <tr>
+<td>19</td>
+<td>시험 (단계 폴더 <code>s19_scale</code>에서. 빠른 묶음. 복제본 나누기 시험은 api-lab PostgreSQL 안에서 멈춘 복제본을 흉내 내므로 <code>all</code>에서 돈다)</td>
+<td><code>python run_tests.py fast</code></td>
+</tr>
+<tr>
+<td>19</td>
+<td>서버 실행 (복제본 설정은 <code>layered/main.py</code> 머리말. 복제본 없이 띄우면 18단계와 같다)</td>
+<td><code>python -m uvicorn layered.main:app --port 8082 --http h11 --no-proxy-headers</code></td>
+</tr>
+<tr>
+<td>19</td>
+<td>부하 묶음 실험 (books-scale 묶음을 지우고 새로 만든다. 주 DB와 복제본 두 대, 노드마다 CPU 0.15코어. 실험만 약 66분, 그중 처리 한계 비교가 47분 36초. 5490–5496번 포트를 쓴다. 결과는 <code>results.txt</code>)</td>
+<td><code>python experiment.py --reset replication preflight capacity ryw lag_fallback replica_fault</code></td>
+</tr>
+<tr>
+<td>19</td>
+<td>실험 하나만 다시 (이름: replication, preflight, capacity, ryw, lag_fallback, replica_fault. 묶음이 떠 있어야 한다. <code>results.txt</code>의 그 절만 바뀐다)</td>
+<td><code>python experiment.py ryw</code></td>
+</tr>
+<tr>
+<td>19</td>
+<td>샤딩 흉내 (api-lab PostgreSQL에 시험용 DB 두 개 <code>library_s19_shard0_test</code>, <code>library_s19_shard1_test</code>가 없으면 만들고, 그 안의 실험 표를 지우고 다시 만든다. 약 5초. 결과 머리말을 쓰려고 <code>docker version</code>도 부르므로 Docker가 켜져 있어야 한다)</td>
+<td><code>python experiment.py sharding</code></td>
+</tr>
+<tr>
+<td>19</td>
+<td>복제본의 적용 위치와 지연 보기 (<code>load</code> 폴더에서)</td>
+<td><code>docker compose -p books-scale exec db psql -U books -d library -c "SELECT application_name, state, sync_state, replay_lsn FROM pg_stat_replication"</code></td>
+</tr>
+<tr>
+<td>19</td>
+<td>부하 묶음 내리기 (DB와 복제본 볼륨까지 지운다)</td>
+<td><code>python experiment.py --down</code></td>
+</tr>
+<tr>
 <td>15</td>
 <td>배포 실험 (books-prod 묶음의 DB 볼륨과 <code>deploy/state</code>(백업 포함)를 지우고 새로 만든다. 약 6–8분. 8443, 8481–8484번 포트를 쓴다)</td>
 <td><code>python experiment.py --reset</code></td>
@@ -1637,6 +1707,7 @@
 <li>15단계는 14단계 서비스를 복사해 상태 확인 주소와 지표(<code>layered/health.py</code>), 비밀 값 파일 읽기(<code>layered/env_secrets.py</code>), 컨테이너 이미지(<code>Dockerfile</code>, <code>.dockerignore</code>), 배포 도구(<code>deploy/</code>, <code>pipeline.py</code>)를 더했다. 컨테이너 없이 띄우는 서버용 DB는 <code>library_s15</code>, 시험용은 <code>library_s15_test</code>다. 운영 비슷한 묶음은 <code>deploy/compose.yml</code>로 자기 PostgreSQL을 따로 띄우고, <code>pipeline.py</code>가 띄우고 바꾼다. GitHub Actions 예시(<code>ci/github-actions.yml</code>)와 Fly.io 설정(<code>deploy/cloud/fly.toml</code>)은 만들기만 하고 실행하지 않았다.</li>
 <li>16단계는 15단계 서비스를 복사해 넘치는 요청 덜어 내기(<code>layered/load_shed.py</code>), 기능 끄기 스위치(<code>layered/flags.py</code>), DB 문장 시간 제한, DB 오류의 503(처리 여부와 요청 종류별 다시 보내는 법), 비밀번호 해시 동시 계산 묶기, 연결 묶음 지표를 더했다. 부하 시험 묶음의 서버 한 대는 uvicorn 작업 프로세스 하나가 기본이고 <code>APP_WORKERS</code>로 늘릴 수 있다. 표 구조는 15단계와 같고, 서버용 DB는 <code>library_s16</code>, 시험용은 <code>library_s16_test</code>다. 부하 시험 묶음(<code>load/</code>)은 Caddy, 서버 두 대(또는 네 대), Toxiproxy, 자기 PostgreSQL, 가짜 결제 서비스와 메일 서버를 띄우고, k6(Docker 이미지)로 부하를 보낸다. 서버, 작업자, 가짜 서비스가 Toxiproxy 컨테이너의 네트워크 공간을 함께 써서, 서버 쪽 주소 검사(결제·메일은 이 컴퓨터만)를 풀지 않고도 모든 연결이 Toxiproxy를 거친다. 부하는 모두 이 컴퓨터의 Docker 네트워크 안에서만 보낸다.</li>
 <li>18단계는 16단계 서비스를 복사해 책 한 권 읽기의 캐시를 더했다. 캐시 규칙(<code>layered/cache_policy.py</code>)은 도메인, 캐시 흐름(<code>layered/book_cache.py</code>, cache-aside)은 응용, 저장소 세 가지(메모리 <code>cache_memory.py</code>, Redis <code>cache_redis.py</code>, 2단 <code>cache_tiered.py</code>)는 인프라이고, 도메인과 응용은 Redis를 모른다(약속 <code>ports.CacheStore</code>). 캐시는 기본으로 꺼져 있다(<code>BOOKS_BOOK_CACHE=off</code>). 켜면 책을 고치거나 지울 때 커밋한 뒤에 캐시를 지우고, 판 번호로 옛 값이 다시 들어가는 것을 막는다. Redis가 느리거나 죽으면 시간 제한(50ms)과 회로 차단기 뒤에 DB로 읽는다. 표 구조는 16단계와 같고, 서버용 DB는 <code>library_s18</code>, 시험용은 <code>library_s18_test</code>다. api-lab의 Redis는 <code>cache</code> 묶음으로 필요할 때만 띄운다(127.0.0.1:6390). 부하 묶음(<code>load/</code>, 프로젝트 이름 <code>books-cache</code>)은 16단계 묶음에 Redis를 더했고, 서버의 Redis 연결도 Toxiproxy를 거친다.</li>
+<li>19단계는 18단계 서비스를 복사해 읽기 복제본을 더했다. 읽기 종류마다 주 DB와 복제본 중 어디서 읽을지 정하는 규칙(<code>layered/read_routing.py</code>)은 도메인, 복제본 연결 묶음과 상태 확인(<code>layered/replicas.py</code>)과 저장소의 <code>read()</code>(<code>layered/pg_repo.py</code>)는 인프라다. 응용(<code>services.py</code>)은 읽기마다 종류만 붙인다. 복제본은 기본으로 쓰지 않는다(<code>BOOKS_READ_REPLICAS=0</code>). 자기 쓰기 읽기 보장은 <code>BOOKS_READ_YOUR_WRITES</code>로 sticky(쿠키 <code>books_recent_write</code>) 또는 lsn(응답 헤더 <code>Books-Write-LSN</code>, 요청 헤더 <code>Books-Read-After</code>)을 고른다. 표 구조는 18단계와 같고, 서버용 DB는 <code>library_s19</code>, 시험용은 <code>library_s19_test</code>다. 부하 묶음(<code>load/</code>, 프로젝트 이름 <code>books-scale</code>)은 18단계 묶음에 복제본 두 대를 더했고, 복제 계정 비밀번호는 <code>load/secrets/</code>의 파일에서 읽는다. 샤딩 규칙(<code>layered/sharding.py</code>)은 서버에 붙이지 않고 <code>shard_demo.py</code>에서만 쓴다.</li>
 <li>결과를 파일로 남길 때는 셸의 <code>&gt;</code> 대신 <code>--out</code>을 쓴다. Windows PowerShell 5.1에서 <code>&gt;</code>로 저장하면 파일이 UTF-16으로 저장될 수 있다.</li>
 </ul>
 </section>
@@ -1661,20 +1732,20 @@
 </tr>
 <tr>
 <td>응용</td>
-<td><code>services.py</code>, 5단계의 <code>retrying.py</code>, <code>reports.py</code>, 6단계부터 <code>auth_service.py</code>, 10단계부터 <code>payment_service.py</code>, 14단계부터 <code>notification_service.py</code>, 15단계부터 배포 흐름 <code>deploy/bluegreen.py</code>, 16단계 실험 순서 <code>experiment.py</code>, 18단계부터 <code>book_cache.py</code></td>
-<td>작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업). 11단계는 세 표현 계층이 함께 부르는 조회(홈 화면 묶음, 회원별 조회의 권한 확인, 공개 조회). 14단계부터 대여와 같은 트랜잭션에서 알림 작업 넣기(아웃박스), 작업자 한 번(잡기, 보냄 기록 확인, 보내기, 끝내기), 브로커 소비자의 판단, 중계, 스케줄러. 15단계부터 파랑-초록 배포 순서(새 색 띄우기, 준비 확인, 스모크, 넘기기, 지켜보기, 되돌리기). 18단계부터 책 한 권 읽기의 캐시 흐름(cache-aside, 한꺼번에 몰림 막기 네 가지, 커밋 뒤 무효화와 실패한 무효화 다시 보내기)</td>
+<td><code>services.py</code>, 5단계의 <code>retrying.py</code>, <code>reports.py</code>, 6단계부터 <code>auth_service.py</code>, 10단계부터 <code>payment_service.py</code>, 14단계부터 <code>notification_service.py</code>, 15단계부터 배포 흐름 <code>deploy/bluegreen.py</code>, 16단계 실험 순서 <code>experiment.py</code>, 18단계부터 <code>book_cache.py</code>, 19단계 샤딩 실험 <code>shard_demo.py</code></td>
+<td>작업 하나의 흐름 조립, 트랜잭션 범위, 직렬화 실패 때 다시 하기, 조회 화면용 목록. 6단계부터 로그인, 토큰 발급과 확인, 로그아웃, 계정 정지. 7단계부터 목록 나누기 흐름(한 개 더 읽기, 커서 만들기). 8단계부터 계정에 고정된 API 버전 정하기. 9단계부터 "읽은 판일 때만 고치기"(조건 확인과 조건부 저장). 10단계부터 결제 흐름(멱등 키 확인, 결제 서비스 호출과 재시도, 전체 마감, 결과 기록, 대조 작업). 11단계는 세 표현 계층이 함께 부르는 조회(홈 화면 묶음, 회원별 조회의 권한 확인, 공개 조회). 14단계부터 대여와 같은 트랜잭션에서 알림 작업 넣기(아웃박스), 작업자 한 번(잡기, 보냄 기록 확인, 보내기, 끝내기), 브로커 소비자의 판단, 중계, 스케줄러. 15단계부터 파랑-초록 배포 순서(새 색 띄우기, 준비 확인, 스모크, 넘기기, 지켜보기, 되돌리기). 18단계부터 책 한 권 읽기의 캐시 흐름(cache-aside, 한꺼번에 몰림 막기 네 가지, 커밋 뒤 무효화와 실패한 무효화 다시 보내기). 19단계부터 읽기마다 종류를 붙여 저장소의 <code>read()</code>로 읽는다</td>
 <td>작업 순서, 한 요청에서 함께 처리할 일, 인증 방식(세션, JWT), 재시도를 어느 실패에 몇 번 할지, 외부 호출을 트랜잭션 밖에 둘지</td>
 </tr>
 <tr>
 <td>도메인</td>
 <td><code>domain.py</code>, <code>ports.py</code></td>
-<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 <code>payments.py</code>(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), <code>resilience.py</code>(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(<code>ports.PaymentGateway</code>와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(<code>ports.TokenVerifier</code>). 14단계부터 <code>notifications.py</code>(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태, 현지 달력으로 반납 알림 날짜 고르기)와 메일·브로커의 약속(<code>ports.Mailer</code>, <code>ports.MessageBus</code>). 15단계부터 배포를 이어 갈지 되돌릴지 정하는 규칙 <code>deploy/gate.py</code>(5xx 비율, p99). 16단계부터 부하 시험 기록의 구간 계산과 한계 판정 <code>load/analyze.py</code>. 18단계부터 <code>cache_policy.py</code>(캐시 수명과 지터, 신선함, 확률적 조기 갱신, 판 비교)와 캐시 저장소의 약속(<code>ports.CacheStore</code>)</td>
+<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 <code>payments.py</code>(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), <code>resilience.py</code>(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(<code>ports.PaymentGateway</code>와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(<code>ports.TokenVerifier</code>). 14단계부터 <code>notifications.py</code>(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태, 현지 달력으로 반납 알림 날짜 고르기)와 메일·브로커의 약속(<code>ports.Mailer</code>, <code>ports.MessageBus</code>). 15단계부터 배포를 이어 갈지 되돌릴지 정하는 규칙 <code>deploy/gate.py</code>(5xx 비율, p99). 16단계부터 부하 시험 기록의 구간 계산과 한계 판정 <code>load/analyze.py</code>. 18단계부터 <code>cache_policy.py</code>(캐시 수명과 지터, 신선함, 확률적 조기 갱신, 판 비교)와 캐시 저장소의 약속(<code>ports.CacheStore</code>). 19단계부터 <code>read_routing.py</code>(읽기 종류별로 주 DB와 복제본 중 어디서 읽을지, 복제본 고르기, 지연 계산, sticky 쿠키와 LSN 토큰)와 <code>sharding.py</code>(샤드 고르기, 샤드 번호를 넣은 번호, 여러 샤드 목록 합치기)</td>
 <td>대여 한도 같은 업무 규칙, 캐시 수명과 옛 값을 받지 않는 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준, 결제 상태가 바뀔 수 있는 길, 재시도 간격 계산</td>
 </tr>
 <tr>
 <td>인프라</td>
 <td><code>sqlite_repo.py</code>, <code>memory_repo.py</code>, 5단계부터 <code>pg_repo.py</code>와 <code>migrations/</code>, 6단계부터 <code>passwords.py</code>, <code>jwt_codec.py</code>, 7단계부터 <code>cursor_codec.py</code>, 8단계는 마이그레이션 0005, 9단계부터 <code>counter_store.py</code>(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 <code>payment_gateway.py</code>(httpx로 결제 서비스 호출), <code>memory_gateway.py</code>(시험용 가짜 결제 서비스)와 마이그레이션 0007. 11단계는 <code>pg_repo.py</code>와 <code>schema.sql</code>, <code>memory_repo.py</code>, <code>tokens.py</code>(JWT), <code>clock.py</code>(고정 시계), 12단계부터 <code>logging_setup.py</code>(JSON 로그 형식, 요청 번호 붙이기, 가리는 필터)와 서버 실행 설정 <code>log_config.json</code>, 14단계부터 마이그레이션 0010, <code>smtp_mailer.py</code>, <code>memory_mailer.py</code>, <code>rabbit_bus.py</code>, 15단계부터 <code>env_secrets.py</code>(비밀 값 파일), 배포 도구 <code>deploy/ops.py</code>(docker compose, Caddy, HTTP 확인), <code>deploy/backup.py</code>, <code>Dockerfile</code>, <code>deploy/compose.yml</code>, 16단계부터 <code>flags.py</code>(기능 스위치 파일), <code>passwords.py</code>의 해시 동시 계산 묶기(<code>LimitedHasher</code>), 부하 시험 묶음 <code>load/compose.yml</code>과 <code>load/stack.py</code>(Docker, Toxiproxy, k6)</td>
-<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(<code>ON CONFLICT DO NOTHING</code>), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(<code>SKIP LOCKED</code>, 임대, 시도 수 상한), 잡은 시도일 때만 임대 늘리기와 끝내기, SMTP 실패 나누기, RabbitMQ 큐(환경마다)·ack·prefetch. 15단계부터 준비 확인 SQL, 이미지와 컨테이너 설정, 백업과 복원. 18단계부터 캐시 저장소 <code>cache_memory.py</code>, <code>cache_redis.py</code>(Lua 판 비교, 잠금, 시간 제한, 회로 차단기, 무효화 알림 듣기), <code>cache_tiered.py</code>와 잠그지 않는 읽기 <code>peek_book</code></td>
+<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(<code>ON CONFLICT DO NOTHING</code>), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(<code>SKIP LOCKED</code>, 임대, 시도 수 상한), 잡은 시도일 때만 임대 늘리기와 끝내기, SMTP 실패 나누기, RabbitMQ 큐(환경마다)·ack·prefetch. 15단계부터 준비 확인 SQL, 이미지와 컨테이너 설정, 백업과 복원. 18단계부터 캐시 저장소 <code>cache_memory.py</code>, <code>cache_redis.py</code>(Lua 판 비교, 잠금, 시간 제한, 회로 차단기, 무효화 알림 듣기), <code>cache_tiered.py</code>와 잠그지 않는 읽기 <code>peek_book</code>. 19단계부터 <code>replicas.py</code>(복제본 연결 묶음, 상태 확인, 회로 차단기)와 <code>pg_repo.read()</code>(복제본에서 읽기, 실패하면 주 DB, 커밋한 WAL 위치 적기)</td>
 <td>표 구조(마이그레이션 추가), 캐시 서버와 키 이름, SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스, 결제 서비스 주소와 요청 모양, 상태 코드를 실패 종류로 나누는 규칙</td>
 </tr>
 </tbody>
