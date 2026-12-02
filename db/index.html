@@ -47,8 +47,8 @@
 <tbody>
 <tr>
 <td>1</td>
-<td>관계형 모델</td>
-<td>시작 전</td>
+<td><a href="01-relational-model.html">관계형 모델</a></td>
+<td>정리 완료 (실제 사례 미조사)</td>
 </tr>
 <tr>
 <td>2</td>
@@ -133,6 +133,7 @@
 </table>
 <p>지금 환경으로 1–10단계의 실험을 모두 다시 돌릴 수 있다. 단계마다 추가한 서버는 아래와 같다.</p>
 <ul>
+<li>1단계: 서버를 추가하지 않았다. 기존 <code>postgres</code> 서비스에 <code>s1_</code> 테이블을 만들어 실험하고, 끝나면 지운다. 실행은 <code>python py/01_relational.py</code>(전체, 2분 안팎)다.</li>
 <li>4단계: SQLite와 RocksDB는 서버 없이 Python 패키지(<code>rocksdict</code>)로 돌렸다.</li>
 <li>4단계 보강(실험 8): MySQL 8.4.13(<code>mysql-st</code>, 포트 3307)과 비교용 PostgreSQL 17(<code>pg-st</code>, 포트 5462)을 <code>storage</code> 묶음(profile)으로 추가했다. 평소에는 뜨지 않는다.<ul>
 <li>두 서버 모두 메모리 1 GB, 데이터 캐시 128 MB, CPU 코어 2개로 묶었다. MySQL은 binlog를 껐다.</li>
