@@ -55,6 +55,9 @@ class PaymentRequest:
     charge_id: str | None = None
 
 
+RETRYABLE = ("unknown", "not_sent")      # 같은 키로 다시 내면 다시 처리하는 비동기 요청 상태
+
+
 class RentalRepo(Protocol):
     def list_books(self, limit: int) -> list[Book]: ...
 
@@ -66,11 +69,14 @@ class RentalRepo(Protocol):
     def set_pay_key(self, rental_id: int, key: str) -> bool:
         """진행 중 표시(조건부: 비어 있을 때만). 다른 요청이 먼저 적었으면 False."""
 
-    def clear_pay_key(self, rental_id: int, key: str) -> None: ...
+    def clear_pay_key(self, rental_id: int, key: str) -> None:
+        """진행 중 표시를 지운다. 결제 서비스가 그 키를 거절로 확정했을 때만 부른다."""
 
-    def mark_paid(self, rental_id: int, key: str, charge_id: str | None) -> None: ...
+    def mark_paid(self, rental_id: int, key: str, charge_id: str | None) -> bool:
+        """진행 중 키가 key 일 때만 "냄"으로 적는다. 적었으면 True."""
 
-    def add_payment_request(self, rental_id: int, member_id: int, client_key: str) -> tuple[bool, PaymentRequest]: ...
+    def add_payment_request(self, rental_id: int, member_id: int, client_key: str) -> tuple[bool, PaymentRequest]:
+        """(새로 받았나, 요청). 같은 키의 요청이 RETRYABLE 상태로 끝나 있으면 pending 으로 되돌리고 True."""
 
     def get_payment_request(self, request_id: int) -> PaymentRequest | None: ...
 

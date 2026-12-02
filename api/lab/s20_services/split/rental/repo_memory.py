@@ -5,7 +5,7 @@ import threading
 from dataclasses import replace
 
 from .domain import Book, NotFound, Rental
-from .ports import PaymentRequest
+from .ports import RETRYABLE, PaymentRequest
 
 
 class MemoryRentalRepo:
@@ -48,16 +48,21 @@ class MemoryRentalRepo:
             if r.pay_key == key and not r.paid:
                 self.rentals[rental_id] = replace(r, pay_key=None)
 
-    def mark_paid(self, rental_id: int, key: str, charge_id: str | None) -> None:
+    def mark_paid(self, rental_id: int, key: str, charge_id: str | None) -> bool:
         with self._lock:
             r = self.rentals[rental_id]
-            if r.pay_key == key:
-                self.rentals[rental_id] = replace(r, paid=True, charge_id=charge_id)
+            if r.pay_key != key:
+                return False
+            self.rentals[rental_id] = replace(r, paid=True, charge_id=charge_id)
+            return True
 
     def add_payment_request(self, rental_id: int, member_id: int, client_key: str) -> tuple[bool, PaymentRequest]:
         with self._lock:
             for req in self.requests.values():
                 if req.rental_id == rental_id and req.client_key == client_key:
+                    if req.status in RETRYABLE:
+                        self.requests[req.id] = req = replace(req, status="pending", charge_id=None)
+                        return True, req
                     return False, req
             req = PaymentRequest(next(self._req_ids), rental_id, member_id, client_key, "pending")
             self.requests[req.id] = req

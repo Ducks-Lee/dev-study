@@ -100,6 +100,46 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rclient.post("/rentals", json={"book_id": 999}, headers=h).status_code, 404)
 
 
+class SecondReviewHttp(unittest.TestCase):
+    def test_created_rental_location_can_be_read_by_owner_only(self):
+        # 2회차 교차검토 13번: 201 의 Location(/rentals/{id})을 읽을 수 있게 했다
+        rclient, *_ = wire()
+        h = {"Authorization": f"Bearer {user_token()}"}
+        made = rclient.post("/rentals", json={"book_id": 1, "fee": 300}, headers=h)
+        got = rclient.get(made.headers["Location"], headers=h)
+        self.assertEqual((got.status_code, got.json()["fee"], got.json()["paid"]), (200, 300, False))
+        self.assertEqual(rclient.get(made.headers["Location"], headers={"Authorization": f"Bearer {user_token(8)}"}).status_code, 404)
+        self.assertEqual(rclient.get(made.headers["Location"]).status_code, 401)
+
+    def test_admin_routes_need_admin_token(self):
+        # 2회차 교차검토 7번: 관리 주소는 게이트웨이가 막지만, 직접 닿는 길이 있어 앱에서도 토큰을 확인한다
+        _, pclient, *_ = wire()
+        self.assertEqual(pclient.get("/internal/admin/stats").status_code, 401)
+        self.assertEqual(pclient.post("/internal/admin/reset").status_code, 401)
+        caller = {"Authorization": f"Bearer {issue(INTERNAL, 'rental', 'payment')}"}      # 결제 호출용 토큰으로는 안 된다
+        self.assertEqual(pclient.get("/internal/admin/stats", headers=caller).status_code, 401)
+        ok = {"Authorization": f"Bearer {issue(INTERNAL, 'experiment', 'payment-admin')}"}
+        self.assertEqual(pclient.get("/internal/admin/stats", headers=ok).status_code, 200)
+        self.assertEqual(pclient.post("/internal/admin/reset", headers=ok).status_code, 200)
+
+        repo = MemoryRentalRepo()
+        svc = RentalService(repo, HttpPayments("http://x", httpx.Client(), TokenCache(INTERNAL, "rental", "payment")))
+        no_key = TestClient(create_rental_app(svc, RentSettings(user_key=USER)))
+        with_key = TestClient(create_rental_app(svc, RentSettings(user_key=USER, admin_key=INTERNAL)))
+        rental_ok = {"Authorization": f"Bearer {issue(INTERNAL, 'experiment', 'rental-admin')}"}
+        self.assertEqual(no_key.get("/internal/admin/stats", headers=rental_ok).status_code, 401)
+        self.assertEqual(with_key.get("/internal/admin/stats").status_code, 401)
+        self.assertEqual(with_key.get("/internal/admin/stats", headers=ok).status_code, 401)            # 결제 관리 토큰
+        self.assertEqual(with_key.get("/internal/admin/stats", headers=rental_ok).status_code, 200)
+
+    def test_not_processed_answer_asks_for_same_key(self):
+        rclient, *_ , rid, repo = wire(pg_script=("refused",))
+        res = pay(rclient, rid)
+        self.assertEqual((res.status_code, res.json()["processed"]), (503, "not-processed"))
+        self.assertIn("같은 Idempotency-Key", res.json()["title"])
+        self.assertEqual(repo.get_rental(rid).pay_key, "key-aaaa1")
+
+
 class ServiceToServiceAuth(unittest.TestCase):
     BODY = {"rental_id": 1, "member_id": 7, "amount": 1000}
 

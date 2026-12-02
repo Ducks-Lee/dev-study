@@ -21,13 +21,14 @@ class MemoryChargeRepo:
             self._rows[request.key] = row
             return True, row
 
-    def resume(self, key: str) -> Charge | None:
+    def resume(self, key: str) -> tuple[Charge, str] | None:
         with self._lock:
             row = self._rows.get(key)
             if row is None or row.status not in RESUMABLE:
                 return None
+            prev = row.status
             self._rows[key] = row = replace(row, status=PROCESSING)
-            return row
+            return row, prev
 
     def finish(self, key: str, status: str, pg_charge_id: str | None, attempts: int) -> Charge:
         with self._lock:

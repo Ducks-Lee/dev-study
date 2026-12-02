@@ -52,12 +52,17 @@ class PgChargeRepo:
             cur.execute(f"SELECT {_COLS} FROM charges WHERE key = %s", (request.key,))
             return False, _row(cur.fetchone())
 
-    def resume(self, key: str) -> Charge | None:
-        with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(f"UPDATE charges SET status = %s WHERE key = %s AND status = ANY(%s) RETURNING {_COLS}",
-                        (PROCESSING, key, list(RESUMABLE)))
+    def resume(self, key: str) -> tuple[Charge, str] | None:
+        """unknown/not_sent 를 processing 으로 바꾸고 (바꾼 행, 바꾸기 직전 상태)를 돌려준다.
+        행을 잠그고 읽은 상태로 정한다(읽은 뒤 바꾸기 전에 다른 요청이 상태를 바꾸지 못하게)."""
+        with self.pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("SELECT status FROM charges WHERE key = %s FOR UPDATE", (key,))
             row = cur.fetchone()
-            return None if row is None else _row(row)
+            if row is None or row["status"] not in RESUMABLE:
+                return None
+            prev = row["status"]
+            cur.execute(f"UPDATE charges SET status = %s WHERE key = %s RETURNING {_COLS}", (PROCESSING, key))
+            return _row(cur.fetchone()), prev
 
     def finish(self, key: str, status: str, pg_charge_id: str | None, attempts: int) -> Charge:
         with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:

@@ -1,11 +1,12 @@
 """대여 서비스의 표현 계층: 사용자 API(게이트웨이 뒤). 사용자 토큰을 확인하고, 응용 계층을 부르고, 결과를 HTTP 로 바꾼다.
 
     GET  /books                          책 목록(로그인 없이). 결제와 상관없는 요청의 대표(실험 2에서 함께 무너지는지 본다)
-    POST /rentals                        대여 만들기 → 201. rental.created 이벤트가 알림 서비스로 간다(비동기)
+    POST /rentals                        대여 만들기 → 201 + Location. rental.created 이벤트가 알림 서비스로 간다(비동기)
+    GET  /rentals/{id}                   대여 하나(주인만. 남의 대여는 404)
     POST /rentals/{id}/payment           연체료 결제(동기). Idempotency-Key 필수. 201 성공, 402 거절, 409, 503(결과와 다시 보내는 법)
     POST /rentals/{id}/payment-requests  연체료 결제 요청(비동기) → 202 + Location
     GET  /payment-requests/{id}          결제 요청 상태
-    GET  /internal/admin/stats           실험용 숫자(게이트웨이가 막는다)
+    GET  /internal/admin/stats           실험용 숫자(게이트웨이가 막는다. 앱에서도 관리 토큰을 확인한다)
 
 엔드포인트는 모두 동기 함수(def)다. FastAPI 는 이것들을 한 스레드 묶음(anyio, 기본 40개)에서 돌린다. 결제 서비스를 기다리는 요청이
 스레드를 다 잡으면 책 목록도 스레드를 못 얻는다. 실험 2가 이것을 본다(RENTAL_THREADS 로 크기를 바꿀 수 있다).
@@ -25,10 +26,10 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from ..kernel import request_id
+from ..kernel import internal_token, request_id
 from . import domain
 from .ports import PaymentCallError, PaymentConflict
-from .service import RentalService
+from .service import PaymentNotRecorded, RentalService
 
 log = logging.getLogger("rental.http")
 PREFIX_RE = re.compile(r"/[a-z]{1,16}")   # 게이트웨이가 알려 주는 경로 접두사의 모양(예: /api)
@@ -39,6 +40,7 @@ USER_AUDIENCE = "books-api"
 class HttpSettings:
     user_key: bytes
     threads: int = 40
+    admin_key: bytes | None = None       # 관리 주소(/internal/admin/*) 토큰의 서명 키. None 이면 관리 주소는 늘 401
 
 
 class RentalIn(BaseModel):
@@ -122,6 +124,17 @@ def create_app(service: RentalService, settings: HttpSettings, workers: int = 0)
         return JSONResponse({"id": r.id, "book_id": r.book_id, "fee": r.fee}, status_code=201,
                             headers={"Location": f"{prefix(request)}/rentals/{r.id}"})
 
+    @app.get("/rentals/{rental_id}")
+    def get_rental(rental_id: int, authorization: str | None = Header(default=None)):
+        who = member(authorization)
+        if who is None:
+            return unauthorized()
+        try:
+            r = service.get_rental(who, rental_id)
+        except domain.NotFound as e:
+            return problem(404, "not-found", str(e))
+        return {"id": r.id, "book_id": r.book_id, "fee": r.fee, "paid": r.paid, "charge_id": r.charge_id}
+
     @app.post("/rentals/{rental_id}/payment")
     def pay(rental_id: int, request: Request, authorization: str | None = Header(default=None),
             idempotency_key: str | None = Header(default=None), x_request_id: str | None = Header(default=None)):
@@ -143,9 +156,13 @@ def create_app(service: RentalService, settings: HttpSettings, workers: int = 0)
         except PaymentCallError as e:
             status = 503
             hint = ("같은 Idempotency-Key 로 다시 보내세요(결제가 됐을 수 있습니다. 같은 키면 두 번 결제되지 않습니다)"
-                    if e.processed == "unknown" else "결제는 하지 않았습니다. 잠시 뒤 다시 보내세요")
+                    if e.processed == "unknown" else
+                    "결제는 하지 않았습니다. 잠시 뒤 같은 Idempotency-Key 로 다시 보내세요(이 결제가 끝날 때까지 다른 키는 받지 않습니다)")
             return problem(503, "payment-unavailable", f"결제 서비스가 답하지 못했습니다. {hint}",
                            {"Retry-After": str(max(1, round(e.retry_after)))}, processed=e.processed, reason=e.reason)
+        except PaymentNotRecorded:
+            status = 500
+            return problem(500, "payment-not-recorded", "결제는 됐지만 대여에 적지 못했습니다. 운영자가 확인합니다", processed="succeeded")
         except PaymentConflict as e:
             status = 409
             return problem(409, e.kind, "같은 결제 요청을 처리하고 있거나 키를 다른 내용에 썼습니다", processed="unknown")
@@ -200,8 +217,10 @@ def create_app(service: RentalService, settings: HttpSettings, workers: int = 0)
                             headers=headers)
 
     @app.get("/internal/admin/stats")
-    async def stats():
+    async def stats(authorization: str | None = Header(default=None)):
         # 이벤트 루프에서 바로 돈다(스레드를 빌리지 않는다). 스레드가 모두 막혀도 이 숫자는 읽힌다
+        if settings.admin_key is None or not internal_token.admin_ok(authorization, settings.admin_key, "rental"):
+            return problem(401, "unauthorized", "관리 토큰이 없거나 맞지 않습니다", {"WWW-Authenticate": "Bearer"})
         limiter = anyio.to_thread.current_default_thread_limiter()
         with lock:
             now = dict(inflight)
@@ -265,5 +284,7 @@ def build_from_env() -> FastAPI:
                             async_budget=float(env("RENTAL_ASYNC_BUDGET", "10")))
     if env("RENTAL_RELAY", "on") == "on":
         OutboxRelay(pool, _secret("RENTAL_AMQP_URL_FILE")).start()
-    return create_app(service, HttpSettings(_secret("RENTAL_USER_KEY_FILE").encode(), int(env("RENTAL_THREADS", "40"))),
+    settings = HttpSettings(_secret("RENTAL_USER_KEY_FILE").encode(), int(env("RENTAL_THREADS", "40")),
+                            admin_key=_secret("RENTAL_INTERNAL_KEY_FILE").encode())
+    return create_app(service, settings,
                       workers=int(env("RENTAL_ASYNC_WORKERS", "4")))

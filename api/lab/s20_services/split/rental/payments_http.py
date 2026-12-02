@@ -63,6 +63,7 @@ class HttpPayments:
             out = dict(self._stats)
         out.update(breaker_rejected=self.breaker.rejected if self.breaker else 0,
                    breaker_state=self.breaker.state if self.breaker else "off",
+                   breaker_stale=self.breaker.stale if self.breaker else 0,
                    bulkhead_rejected=self.bulkhead.rejected, bulkhead_in_use=self.bulkhead.in_use,
                    budget_denied=self.budget.denied)
         return out
@@ -97,28 +98,29 @@ class HttpPayments:
     def _attempt(self, cmd: ChargeCommand, deadline: Deadline) -> PaymentResult:
         if deadline.expired:
             raise PaymentCallError("deadline", "not-processed")
+        permit = None
         if self.breaker is not None:
             try:
-                self.breaker.before_call()
+                permit = self.breaker.before_call()
             except BreakerOpen:
                 raise PaymentCallError("breaker-open", "not-processed", self.breaker.retry_after()) from None
         try:
             with self.bulkhead.slot():
                 res = self._send(cmd, deadline)
-            return self._read(res)
+            return self._read(res, permit)
         except BulkheadFull:
-            if self.breaker is not None:
-                self.breaker.release_trial()   # 반열림의 시험 호출이 상한에 걸려 나가지 못했다. 다음 요청이 시험하게 둔다
+            if permit is not None:
+                self.breaker.release_trial(permit)   # 반열림의 시험 호출이 상한에 걸려 나가지 못했다. 다음 요청이 시험하게 둔다
             raise PaymentCallError("bulkhead-full", "not-processed") from None
         except _Retryable:
-            if self.breaker is not None:
-                self.breaker.on_failure()
+            if permit is not None:
+                self.breaker.on_failure(permit)
             raise
         except PaymentCallError:
             raise
         except Exception:
-            if self.breaker is not None:
-                self.breaker.on_failure()       # 분류하지 못한 예외도 실패로 센다(반열림 시험이 끝나지 않고 남지 않게)
+            if permit is not None:
+                self.breaker.on_failure(permit)   # 분류하지 못한 예외도 실패로 센다(반열림 시험이 끝나지 않고 남지 않게)
             raise
 
     def _send(self, cmd: ChargeCommand, deadline: Deadline) -> httpx.Response:
@@ -141,7 +143,7 @@ class HttpPayments:
         except httpx.HTTPError as e:
             raise _Retryable(type(e).__name__, sent=True) from None
 
-    def _read(self, res: httpx.Response) -> PaymentResult:
+    def _read(self, res: httpx.Response, permit=None) -> PaymentResult:
         code = res.status_code
         body = _json(res)
         if code in (200, 201, 402):
@@ -149,26 +151,26 @@ class HttpPayments:
             if status not in KNOWN_FINAL:
                 # 새 판의 결제 서비스가 모르는 상태(예: pending_review)를 주면 단정하지 않는다(결과 모름)
                 self._add("unknown_status")
-                self._ok()
+                self._ok(permit)
                 raise PaymentCallError(f"unknown-status:{status}", "unknown")
-            self._ok()
+            self._ok(permit)
             return PaymentResult(status, body.get("charge_id"), replayed=code == 200)
         if code == 409:
-            self._ok()
+            self._ok(permit)
             raise PaymentConflict(str(body.get("type", "")).rsplit("/", 1)[-1] or "conflict")
         if code == 504:
-            self._ok()   # 결제 서비스는 살아 있다. 남은 시간이 모자랐을 뿐이다
+            self._ok(permit)   # 결제 서비스는 살아 있다. 남은 시간이 모자랐을 뿐이다
             raise PaymentCallError("deadline-at-payment", "not-processed")
         if code == 503:
             raise _Retryable("payment-503", sent=body.get("processed") != "not-processed")
         if code >= 500:
             raise _Retryable(f"payment-{code}", sent=True)
-        self._ok()
+        self._ok(permit)
         raise PaymentCallError(f"contract-{code}", "not-processed")   # 401, 422 등: 우리 쪽 실수. 다시 보내도 같다
 
-    def _ok(self) -> None:
-        if self.breaker is not None:
-            self.breaker.on_success()
+    def _ok(self, permit) -> None:
+        if permit is not None:
+            self.breaker.on_success(permit)
 
 
 def _json(res: httpx.Response) -> dict:

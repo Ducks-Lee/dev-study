@@ -167,12 +167,15 @@ class RentalFlow(unittest.TestCase):
         self.assertEqual((cmd.key, cmd.amount, cmd.member_id, cmd.request_id), (f"rental-{rid}-key-aaaa1", 1000, 7, "req-1"))
         self.assertLessEqual(remaining, 2.0)
 
-    def test_not_processed_clears_mark_but_unknown_keeps_it(self):
+    def test_not_processed_and_unknown_both_keep_mark(self):
+        # 보내지 않음도 표시를 남긴다(2회차 교차검토 1번). 같은 키로 다시 내면 된다. 다른 키는 막는다
         svc, repo, _, rid = self.make([PaymentCallError("bulkhead-full", "not-processed"), OK])
         with self.assertRaises(PaymentCallError):
             svc.pay(7, rid, "key-aaaa1", "r")
-        self.assertIsNone(repo.get_rental(rid).pay_key)
-        self.assertEqual(svc.pay(7, rid, "key-bbbb2", "r").status, "succeeded")   # 새 키로 낼 수 있다
+        self.assertEqual(repo.get_rental(rid).pay_key, "key-aaaa1")
+        with self.assertRaises(rdomain.PaymentInProgress):
+            svc.pay(7, rid, "key-bbbb2", "r")
+        self.assertEqual(svc.pay(7, rid, "key-aaaa1", "r").status, "succeeded")   # 같은 키로 다시
 
         svc, repo, _, rid = self.make([PaymentCallError("timeout", "unknown")])
         with self.assertRaises(PaymentCallError):
@@ -218,6 +221,147 @@ class RentalFlow(unittest.TestCase):
         _, pr = svc.request_payment(7, rid, "key-aaaa1")
         svc.process_pending()
         self.assertEqual(svc.get_payment_request(7, pr.id).status, "unknown")
+
+
+class SecondReview(unittest.TestCase):
+    """2회차 교차검토에서 찾은 반례. 고치기 전 코드에서 먼저 실패하는 것을 확인하고 고쳤다."""
+
+    def test_not_processed_start_keeps_key_while_same_key_call_is_in_flight(self):
+        # 1번: A(처음 키를 적음)가 "보내지 않음"으로 끝나며 키를 지우는 사이, 같은 키로 이어서 하던 B 가 결제에 성공했다.
+        # 고치기 전에는 B 의 "냄" 기록이 0행이 되고, 새 키 C 로 같은 연체료를 또 결제할 수 있었다
+        import threading
+        repo = MemoryRentalRepo()
+        rid = repo.create_rental(7, 1, 1000).id
+        b_inside, a_done = threading.Event(), threading.Event()
+
+        class Race:
+            calls = []
+
+            def charge(self, cmd, deadline):
+                self.calls.append(cmd.request_id)
+                if cmd.request_id == "A":
+                    b_inside.wait(5)
+                    raise PaymentCallError("breaker-open", "not-processed")
+                if cmd.request_id == "B":
+                    b_inside.set()
+                    a_done.wait(5)
+                return OK
+
+            def stats(self):
+                return {}
+
+        pay = Race()
+        svc = RentalService(repo, pay)
+
+        def run_a():
+            try:
+                svc.pay(7, rid, "key-aaaa1", "A")
+            except PaymentCallError:
+                pass
+            finally:
+                a_done.set()
+
+        ta = threading.Thread(target=run_a)
+        ta.start()
+        for _ in range(500):
+            if repo.get_rental(rid).pay_key is not None:
+                break
+            threading.Event().wait(0.01)
+        tb = threading.Thread(target=lambda: svc.pay(7, rid, "key-aaaa1", "B"))
+        tb.start()
+        ta.join(5); tb.join(5)
+        self.assertTrue(repo.get_rental(rid).paid)
+        with self.assertRaises(rdomain.AlreadyPaid):
+            svc.pay(7, rid, "key-bbbb2", "C")
+        self.assertNotIn("C", pay.calls)
+
+    def test_continuing_call_that_sends_nothing_reports_unknown(self):
+        # 2번(대여 쪽): 앞 요청이 결과 모름으로 남긴 키를 이어 쓰다가 이번 호출이 회로에 막혔다. "결제는 하지 않았다"고 답하면 안 된다
+        svc, _, _, rid = RentalFlow.make(None, [PaymentCallError("timeout", "unknown"),
+                                                PaymentCallError("breaker-open", "not-processed")])
+        with self.assertRaises(PaymentCallError):
+            svc.pay(7, rid, "key-aaaa1", "r1")
+        with self.assertRaises(PaymentCallError) as e:
+            svc.pay(7, rid, "key-aaaa1", "r2")
+        self.assertEqual(e.exception.processed, "unknown")
+
+    def test_resume_uses_status_read_atomically_at_resume(self):
+        # 2번(결제 쪽): 읽은 뒤 이어서 하기 전에 다른 요청이 unknown 으로 바꿨다. 낡은 not_sent 를 믿고 not_sent 로 덮으면 안 된다
+        from dataclasses import replace
+
+        class Stale(MemoryChargeRepo):
+            stale = False
+
+            def claim(self, request):
+                created, cur = super().claim(request)
+                if not created and self.stale:
+                    return False, replace(cur, status=pdomain.NOT_SENT)
+                return created, cur
+
+        clock = Clock()
+        repo = Stale()
+        svc = PaymentService(repo, FakePg(["down", "refused"], clock), sleep=clock.sleep)
+        self.assertEqual(svc.charge(req(), Deadline.none()).charge.status, pdomain.UNKNOWN)
+        repo.stale = True
+        self.assertEqual(svc.charge(req(), Deadline.none()).charge.status, pdomain.UNKNOWN)
+        self.assertEqual(repo.get(req().key).status, pdomain.UNKNOWN)
+
+    def test_unreadable_success_body_is_recorded_unknown(self):
+        # 4번: 대행사의 201 본문이 JSON 이 아니면 예외가 결과 기록을 건너뛰어 processing 에 머물렀다
+        import httpx
+
+        from split.payment.pg_client import HttpPg
+        pg = HttpPg("http://pg", httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(201, text="ok"))))
+        with self.assertRaises(PgUnavailable) as e:
+            pg.charge("rental-1-abcdefgh", 1000, 1.0)
+        self.assertTrue(e.exception.sent)
+
+        class Broken:
+            def charge(self, key, amount, timeout):
+                raise ValueError("대행사 클라이언트의 예상하지 못한 오류")
+
+        repo = MemoryChargeRepo()
+        try:
+            PaymentService(repo, Broken()).charge(req(), Deadline.none())
+        except Exception:
+            pass
+        self.assertEqual(repo.get(req().key).status, pdomain.UNKNOWN)
+
+    def test_each_pg_call_needs_min_start_remaining(self):
+        # 6번: 남은 시간 확인(0.25초)을 행을 잡기 전 한 번만 했다. 재시도 직전에도 확인한다
+        clock = Clock()
+        pg = FakePg(["down"], clock)
+        svc = PaymentService(MemoryChargeRepo(), pg, retries=5, sleep=clock.sleep, backoff=Backoff(base=0.1, jitter="none"))
+        out = svc.charge(req(), Deadline.after(0.4, clock))
+        self.assertEqual(len(pg.calls), 2)              # 0.4초, 0.3초 남았을 때만. 0.1초 남았을 때는 부르지 않는다
+        self.assertEqual(out.charge.status, pdomain.UNKNOWN)
+
+    def test_time_used_before_first_call_is_checked_again(self):
+        # 행을 잡는 동안 시간이 지나 첫 호출 직전에 0.25초가 안 남으면, 부르지 않고 보내지 않음(DeadlineTooShort)
+        clock = Clock()
+
+        class SlowClaim(MemoryChargeRepo):
+            def claim(self, request):
+                clock.t += 0.2
+                return super().claim(request)
+
+        repo, pg = SlowClaim(), FakePg(["ok"], clock)
+        svc = PaymentService(repo, pg, sleep=clock.sleep)
+        with self.assertRaises(pdomain.DeadlineTooShort):
+            svc.charge(req(), Deadline.after(0.4, clock))
+        self.assertEqual((pg.calls, repo.get(req().key).status), ([], pdomain.NOT_SENT))
+
+    def test_async_request_left_unknown_or_not_sent_can_be_driven_again(self):
+        # 5번: 결과 모름이나 보내지 않음으로 끝난 비동기 요청을 같은 키로 다시 내면 다시 처리한다(같은 결제 키라 두 번 결제되지 않는다)
+        svc, repo, pay, rid = RentalFlow.make(None, [PaymentCallError("timeout", "unknown"), OK])
+        _, pr = svc.request_payment(7, rid, "key-aaaa1")
+        svc.process_pending()
+        self.assertEqual(svc.get_payment_request(7, pr.id).status, "unknown")
+        again, pr2 = svc.request_payment(7, rid, "key-aaaa1")
+        self.assertEqual((again, pr2.id, pr2.status), (True, pr.id, "pending"))
+        svc.process_pending()
+        self.assertEqual(svc.get_payment_request(7, pr.id).status, "succeeded")
+        self.assertEqual({c.key for c, _ in pay.calls}, {f"rental-{rid}-key-aaaa1"})
 
 
 if __name__ == "__main__":

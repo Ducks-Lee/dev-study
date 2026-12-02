@@ -199,12 +199,19 @@ def clear_toxics() -> None:
             httpx.delete(f"{TOXI}/proxies/{proxy}/toxics/{t['name']}", timeout=5)
 
 
+def admin(service: str) -> dict:
+    """관리 주소용 헤더. 내부 키로 aud="<서비스>-admin" 토큰을 만든다(split/kernel/internal_token.admin_ok)."""
+    from split.kernel.internal_token import ADMIN_ISSUER, issue
+    key = (SECRETS / "internal_key").read_text().strip().encode()
+    return {"Authorization": f"Bearer {issue(key, ADMIN_ISSUER, f'{service}-admin')}"}
+
+
 def rental_stats() -> dict:
-    return httpx.get(f"{RENTAL_DIRECT}/internal/admin/stats", timeout=5).json()
+    return httpx.get(f"{RENTAL_DIRECT}/internal/admin/stats", headers=admin("rental"), timeout=5).json()
 
 
 def payment_stats() -> dict:
-    return httpx.get(f"{PAYMENT_DIRECT}/internal/admin/stats", timeout=5).json()
+    return httpx.get(f"{PAYMENT_DIRECT}/internal/admin/stats", headers=admin("payment"), timeout=5).json()
 
 
 def pg_stats(arrivals: bool = False) -> dict:
@@ -212,12 +219,13 @@ def pg_stats(arrivals: bool = False) -> dict:
 
 
 def reset_counters() -> None:
-    httpx.post(f"{PAYMENT_DIRECT}/internal/admin/reset", timeout=5)
+    httpx.post(f"{PAYMENT_DIRECT}/internal/admin/reset", headers=admin("payment"), timeout=5).raise_for_status()
     httpx.post(f"{FAKEPG}/admin/reset", timeout=5)
 
 
 def k6(run: str, duration: str, books_rate: int, pay_rate: int, rental_start: int,
-       timeline: list[tuple[float, callable]] = (), marks: dict | None = None) -> list[analysis.Sample]:
+       timeline: list[tuple[float, callable]] = (), marks: dict | None = None,
+       drops: dict | None = None) -> list[analysis.Sample]:
     """k6 를 돌리고, 그동안 timeline 의 (초, 할 일)을 차례로 한다. 결과 표본을 돌려준다.
     timeline 의 초는 docker compose run 을 시작한 때부터라 k6 의 첫 요청과 어긋난다(컨테이너를 띄우는 시간).
     그래서 할 일을 한 실제 시각(이 컴퓨터의 시계)을 marks 에 적고, k6 첫 요청 기준의 초로 바꿔 돌려준다.
@@ -248,6 +256,8 @@ def k6(run: str, duration: str, books_rate: int, pay_rate: int, rental_start: in
     with out.open(encoding="utf-8") as f:
         lines = f.readlines()
     origin = analysis.first_start(lines)
+    if drops is not None:
+        drops.update(analysis.dropped(lines))
     if marks is not None and origin is not None:
         for at in list(marks):
             marks[at] = marks[at] - origin
@@ -278,7 +288,8 @@ def fmt(s: dict) -> str:
     def ms(v):
         return "-" if v is None else f"{v:.0f}"
     rate = "-" if s["ok_rate"] is None else f"{s['ok_rate'] * 100:.1f}%"
-    return f"n={s['n']} 성공 {s['ok']}({rate}) p50 {ms(s['p50'])}ms p99 {ms(s['p99'])}ms 상태 {s['status']}"
+    errs = f" 상태 0 의 k6 오류 번호 {s['errors']}" if s.get("errors") else ""
+    return f"n={s['n']} 성공 {s['ok']}({rate}) p50 {ms(s['p50'])}ms p99 {ms(s['p99'])}ms 상태 {s['status']}{errs}"
 
 
 # --- 0. 구성 확인 -------------------------------------------------------------------------------------------------------
@@ -306,6 +317,9 @@ def check() -> None:
                  f"{'있음' if m and f'request_id={m[-1]}' in plog else '없음'}")
     for path in ("/internal/admin/stats", "/api/internal/admin/stats", "/api/internal/v1/charges/x"):
         lines.append(f"0-3 게이트웨이 GET {path}: HTTP {httpx.get(GATEWAY + path).status_code}")
+    lines.append(f"0-3 직접 포트로 관리 주소(토큰 없음): 대여 HTTP {httpx.get(RENTAL_DIRECT + '/internal/admin/stats').status_code}, "
+                 f"결제 HTTP {httpx.get(PAYMENT_DIRECT + '/internal/admin/stats').status_code}. 관리 토큰을 붙이면 대여 HTTP "
+                 f"{httpx.get(RENTAL_DIRECT + '/internal/admin/stats', headers=admin('rental')).status_code}")
     r = httpx.post(f"{PAYMENT_DIRECT}/internal/v1/charges", json={"rental_id": 3, "member_id": 3, "amount": 1000},
                    headers={"Authorization": f"Bearer {tk[3]}", "Idempotency-Key": "rental-3-e0key0003"})
     lines.append(f"0-4 사용자 토큰으로 결제 서비스를 바로 부름: HTTP {r.status_code}")
@@ -351,7 +365,9 @@ def cascade(rounds: int = 2, books_rate: int = 25, pay_rate: int = 25) -> None:
     lines = header("cascade", {})
     lines.append(f"[2] 결제 서비스가 답하지 않음(Toxiproxy timeout, 대여 → 결제 연결). 책 목록 초당 {books_rate}개 + 결제 초당 "
                  f"{pay_rate}개, 60초. 장애는 15초부터 45초까지. 대여 서비스 스레드 40개, CPU 1코어. k6 시간 제한 10초")
-    lines.append("# 구간은 요청 시작 시각 기준: 전, 장애(장애를 실제로 넣은 때부터 뺀 때까지), 뒤. 상태 0 은 k6 시간 제한(10초)이나 연결 실패")
+    lines.append("# 구간은 요청 시작 시각 기준: 전, 장애(장애를 실제로 넣은 때부터 뺀 때까지), 뒤. 상태 0 은 k6 시간 제한(10초)이나 연결 실패"
+                 "(k6 오류 번호 1050 이 시간 제한)")
+    lines.append("# 장애를 넣고 뺀 시각은 이 컴퓨터의 시계로 관리 호출이 끝난 때다. k6 는 컨테이너 안의 시계로 적으므로 두 시계가 맞다고 가정한다")
     seed()
     tokens()
     start = 1
@@ -364,7 +380,7 @@ def cascade(rounds: int = 2, books_rate: int = 25, pay_rate: int = 25) -> None:
                 # 대여 서비스의 스레드와 처리 중인 요청 수를 장애 중에 본다(무엇이 차는가). stats 는 스레드를 빌리지 않는다
                 def _f():
                     try:
-                        seen[at] = httpx.get(f"{RENTAL_DIRECT}/internal/admin/stats", timeout=5).json()
+                        seen[at] = rental_stats()
                     except httpx.HTTPError as e:
                         seen[at] = {"error": type(e).__name__}
                 return _f
@@ -372,13 +388,16 @@ def cascade(rounds: int = 2, books_rate: int = 25, pay_rate: int = 25) -> None:
                         (25, look(25)), (40, look(40)),
                         (45, clear_toxics)]
             run = f"e2-{name[0]}-{rnd}"
-            marks = {}
-            samples = k6(run, "60s", books_rate, pay_rate, start, timeline, marks)
+            marks, drops = {}, {}
+            samples = k6(run, "60s", books_rate, pay_rate, start, timeline, marks, drops)
             on, off = marks.get(15, 15.0), marks.get(45, 45.0)
             start += pay_rate * 60 + 50
             st = rental_stats()
             lines.append(f"2-{rnd} {name} 설정 {json.dumps(settings)}")
             lines.append(f"    장애를 실제로 넣은 때 {on:.1f}초, 뺀 때 {off:.1f}초(k6 첫 요청 기준). 아래 구간은 이 두 시각으로 나눴다")
+            got = {k: sum(1 for s in samples if s.kind == k) for k in ("books", "pay")}
+            lines.append(f"    목표 요청 수 책 목록 {books_rate * 60}, 결제 {pay_rate * 60}. 기록된 요청 책 목록 {got['books']}, 결제 {got['pay']}. "
+                         f"k6 가 시작하지 못한 반복(dropped_iterations) {drops or '없음'}. 60초 안에 끝나지 못하고 끊긴 요청은 기록되지 않는다")
             for label, lo, hi in (("전", 0, on), ("장애", on, off), ("뒤", off, 60)):
                 lines.append(f"    {label:2s} 책 목록 {fmt(analysis.summarize(samples, 'books', lo, hi))}")
                 lines.append(f"    {label:2s} 결제    {fmt(analysis.summarize(samples, 'pay', lo, hi))}")
@@ -386,7 +405,8 @@ def cascade(rounds: int = 2, books_rate: int = 25, pay_rate: int = 25) -> None:
             for at, v in sorted(seen.items()):
                 lines.append(f"    {marks.get(at, at):.1f}초(k6 첫 요청 기준)에 본 대여 서비스: 스레드 {v.get('threads')}, 처리 중인 요청 {v.get('inflight')}")
             lines.append(f"    대여 서비스 숫자: 결제 호출 {p.get('calls')}, 시간 초과 {p.get('timeouts')}, 회로 차단기로 안 부름 "
-                         f"{p.get('breaker_rejected')}, 동시 호출 상한으로 안 부름 {p.get('bulkhead_rejected')}")
+                         f"{p.get('breaker_rejected')}, 동시 호출 상한으로 안 부름 {p.get('bulkhead_rejected')}, "
+                         f"회로 차단기가 다른 세대의 늦은 결과라 세지 않음 {p.get('breaker_stale')}")
     write_section("cascade", lines)
 
 

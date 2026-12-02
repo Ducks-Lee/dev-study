@@ -99,47 +99,82 @@ class BreakerRules(unittest.TestCase):
         c = Clock()
         b = CircuitBreaker(threshold=3, open_seconds=5, clock=c)
         for _ in range(3):
-            b.before_call()
-            b.on_failure()
+            b.on_failure(b.before_call())
         self.assertEqual(b.state, OPEN)
         with self.assertRaises(BreakerOpen):
             b.before_call()
         c.t += 5
-        b.before_call()                       # 시험 요청 하나
+        trial = b.before_call()               # 시험 요청 하나
         self.assertEqual(b.state, HALF_OPEN)
         with self.assertRaises(BreakerOpen):
             b.before_call()                   # 두 번째는 막힌다
-        b.on_success()
+        b.on_success(trial)
         self.assertEqual(b.state, CLOSED)
 
     def test_failed_trial_reopens(self):
         c = Clock()
         b = CircuitBreaker(threshold=1, open_seconds=1, clock=c)
-        b.before_call(); b.on_failure()
+        b.on_failure(b.before_call())
         c.t += 1
-        b.before_call(); b.on_failure()
+        b.on_failure(b.before_call())
         self.assertEqual(b.state, OPEN)
 
     def test_released_trial_lets_next_request_try(self):
         c = Clock()
         b = CircuitBreaker(threshold=1, open_seconds=1, clock=c)
-        b.before_call(); b.on_failure()
+        b.on_failure(b.before_call())
         c.t += 1
-        b.before_call()
-        b.release_trial()
+        b.release_trial(b.before_call())
         b.before_call()                       # 막히지 않는다
 
     def test_late_success_does_not_close_open_breaker(self):
         # 열리기 전에 보낸 느린 호출이 열린 뒤에 성공해도 회로를 닫지 않는다(교차검토 반영)
         b = CircuitBreaker(threshold=1, open_seconds=5, clock=Clock())
-        b.before_call(); b.on_failure()
-        b.on_success()
+        slow = b.before_call()
+        b.on_failure(b.before_call())
+        b.on_success(slow)
         self.assertEqual(b.state, OPEN)
 
     def test_success_resets_failure_count(self):
         b = CircuitBreaker(threshold=2, open_seconds=1, clock=Clock())
-        b.on_failure(); b.on_success(); b.on_failure()
+        b.on_failure(b.before_call()); b.on_success(b.before_call()); b.on_failure(b.before_call())
         self.assertEqual(b.state, CLOSED)
+
+
+def _p(f, permit):
+    """허가를 받는 판과 받지 않는 판(고치기 전) 모두에서 돌게 하는 도우미(고치기 전 코드로 재현할 때 썼다)."""
+    return f(permit) if permit is not None else f()
+
+
+class BreakerPermits(unittest.TestCase):
+    """2회차 교차검토 3번: 늦게 온 결과는 그 호출이 받은 허가(세대, 시험 여부)에만 적용한다."""
+
+    def setUp(self):
+        self.c = Clock()
+        self.b = CircuitBreaker(threshold=1, open_seconds=5, clock=self.c)
+        self.old = self.b.before_call()                  # 닫힘일 때 나간 느린 호출
+        failing = self.b.before_call()
+        _p(self.b.on_failure, failing)                   # 열림
+        self.c.t += 5
+        self.trial = self.b.before_call()                # 반열림의 시험 호출
+        self.assertEqual(self.b.state, HALF_OPEN)
+
+    def test_old_success_does_not_close_half_open(self):
+        _p(self.b.on_success, self.old)
+        self.assertEqual(self.b.state, HALF_OPEN)
+        with self.assertRaises(BreakerOpen):
+            self.b.before_call()                         # 시험은 아직 나가 있다
+        _p(self.b.on_success, self.trial)
+        self.assertEqual(self.b.state, CLOSED)
+
+    def test_old_failure_does_not_reopen_half_open(self):
+        _p(self.b.on_failure, self.old)
+        self.assertEqual(self.b.state, HALF_OPEN)
+
+    def test_old_release_does_not_free_current_trial(self):
+        _p(self.b.release_trial, self.old)
+        with self.assertRaises(BreakerOpen):
+            self.b.before_call()
 
 
 class BulkheadRules(unittest.TestCase):
@@ -256,6 +291,15 @@ class Analysis(unittest.TestCase):
         '{"type":"Point","metric":"rq","data":{"time":"2026-12-03T01:00:02.250Z","value":250,"tags":{"kind":"pay","status":"201"}}}',
     ]
 
+    def test_epoch_keeps_timezone_offset(self):
+        # 2회차 교차검토 11번: 시간대 숫자를 소수부로 읽어 +02:00 이 사라졌다(서울 시간대 컴퓨터에서 7시간 어긋남)
+        from datetime import datetime, timezone
+        want = datetime(2026, 12, 3, 8, 0, 1, 500000, tzinfo=timezone.utc).timestamp()
+        for ts in ("2026-12-03T10:00:01.500+02:00", "2026-12-03T10:00:01.500000000+02:00", "2026-12-03T08:00:01.5Z",
+                   "2026-12-03T17:00:01.5+09:00"):
+            self.assertAlmostEqual(analysis._epoch(ts), want, places=6, msg=ts)
+        self.assertEqual(analysis._epoch("2026-12-03T08:00:01Z"), want - 0.5)
+
     def test_start_time_is_end_minus_duration(self):
         samples = analysis.parse_k6(self.LINES)
         self.assertEqual(sorted((s.kind, round(s.start, 3)) for s in samples), [("books", 0.0), ("books", 1.0), ("pay", 1.0)])
@@ -265,6 +309,16 @@ class Analysis(unittest.TestCase):
         samples = analysis.parse_k6(self.LINES, origin=t0 - 2.0)      # 2초 앞의 시각을 0으로
         self.assertEqual(sorted(round(s.start, 3) for s in samples), [2.0, 3.0, 3.0])
         self.assertIsNone(analysis.first_start([]))
+
+    def test_dropped_iterations_and_error_codes(self):
+        lines = self.LINES + [
+            '{"type":"Point","metric":"dropped_iterations","data":{"time":"2026-12-03T10:00:04+09:00","value":1,"tags":{"scenario":"pay"}}}',
+            '{"type":"Point","metric":"dropped_iterations","data":{"time":"2026-12-03T10:00:05+09:00","value":2,"tags":{"scenario":"pay"}}}',
+            '{"type":"Point","metric":"rq","data":{"time":"2026-12-03T10:00:09+09:00","value":10000,"tags":{"kind":"books","status":"0","err":"1050"}}}',
+        ]
+        self.assertEqual(analysis.dropped(lines), {"pay": 3})
+        s = analysis.summarize(analysis.parse_k6(lines), "books", 0, 100)
+        self.assertEqual(s["errors"], {"": 1, "1050": 1})      # 옛 기록(err 태그 없음)은 빈 문자열
 
     def test_summary_by_window(self):
         samples = analysis.parse_k6(self.LINES)

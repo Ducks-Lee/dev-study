@@ -2,8 +2,10 @@
 
 import json
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 
 
 @dataclass(frozen=True)
@@ -12,9 +14,10 @@ class Sample:
     kind: str
     status: int
     ms: float
+    err: str = ""     # k6 오류 번호(상태 0 일 때. 1050 = 요청 시간 제한)
 
 
-def _raw(lines) -> list[tuple[float, str, int, float]]:
+def _raw(lines) -> list[tuple[float, str, int, float, str]]:
     raw = []
     for line in lines:
         if '"metric":"rq"' not in line or '"type":"Point"' not in line:
@@ -22,8 +25,21 @@ def _raw(lines) -> list[tuple[float, str, int, float]]:
         p = json.loads(line)
         d = p["data"]
         end = _epoch(d["time"])
-        raw.append((end - d["value"] / 1000, d["tags"]["kind"], int(d["tags"]["status"]), d["value"]))
+        tags = d["tags"]
+        raw.append((end - d["value"] / 1000, tags["kind"], int(tags["status"]), d["value"], tags.get("err", "")))
     return raw
+
+
+def dropped(lines) -> dict[str, int]:
+    """k6 가 시작하지 못한 반복(dropped_iterations: VU 가 모자라 정해진 시각에 보내지 못한 요청) 수를 시나리오별로."""
+    out: dict[str, int] = {}
+    for line in lines:
+        if '"metric":"dropped_iterations"' not in line or '"type":"Point"' not in line:
+            continue
+        d = json.loads(line)["data"]
+        name = d.get("tags", {}).get("scenario", "?")
+        out[name] = out.get(name, 0) + int(d["value"])
+    return dict(sorted(out.items()))
 
 
 def first_start(lines) -> float | None:
@@ -39,18 +55,21 @@ def parse_k6(lines, origin: float | None = None) -> list[Sample]:
     if not raw:
         return []
     t0 = min(r[0] for r in raw) if origin is None else origin
-    return sorted((Sample(r[0] - t0, r[1], r[2], r[3]) for r in raw), key=lambda s: s.start)
+    return sorted((Sample(r[0] - t0, r[1], r[2], r[3], r[4]) for r in raw), key=lambda s: s.start)
+
+
+_TS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$")
 
 
 def _epoch(ts: str) -> float:
-    """k6 의 시각 문자열(예: 2026-12-03T10:00:01.123456789+09:00)을 초로. 나노초는 마이크로초로 자른다."""
-    from datetime import datetime
-    head, frac_tz = ts.split(".", 1) if "." in ts else (ts[:19], "0" + ts[19:])
-    digits = "".join(ch for ch in frac_tz if ch.isdigit())
-    tz = frac_tz[len(digits):]
-    frac = digits[:6].ljust(6, "0")
-    tz = "+00:00" if tz in ("Z", "") else tz
-    return datetime.fromisoformat(f"{head}.{frac}{tz}").timestamp()
+    """k6 의 시각 문자열(예: 2026-12-03T10:00:01.123456789+09:00)을 epoch 초로. 시간대는 꼭 있어야 한다(Z 나 ±hh:mm).
+    소수부는 시간대와 따로 읽는다(고치기 전에는 시간대 숫자까지 소수부로 읽어 시간대가 사라졌다. 2회차 교차검토 11번)."""
+    m = _TS_RE.match(ts)
+    if m is None:
+        raise ValueError(f"시각 형식을 모른다: {ts!r}")
+    head, frac, tz = m.groups()
+    base = datetime.fromisoformat(head + ("+00:00" if tz == "Z" else tz)).timestamp()
+    return base + (int(frac) / 10 ** len(frac) if frac else 0.0)
 
 
 def percentile(values: list[float], q: float) -> float | None:
@@ -67,7 +86,8 @@ def summarize(samples: list[Sample], kind: str, lo: float, hi: float) -> dict:
     ok = [s for s in sel if 200 <= s.status < 300]
     return {"n": len(sel), "ok": len(ok), "ok_rate": (len(ok) / len(sel)) if sel else None,
             "p50": percentile([s.ms for s in sel], 50), "p99": percentile([s.ms for s in sel], 99),
-            "status": dict(sorted(Counter(s.status for s in sel).items()))}
+            "status": dict(sorted(Counter(s.status for s in sel).items())),
+            "errors": dict(sorted(Counter(s.err for s in sel if s.status == 0).items()))}
 
 
 def peak_per_window(times: list[float], window: float, after: float = 0.0) -> int:

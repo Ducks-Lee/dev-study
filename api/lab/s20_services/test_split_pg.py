@@ -64,7 +64,8 @@ class PaymentRepo(unittest.TestCase):
         self.repo.claim(req)
         self.assertIsNone(self.repo.resume(req.key))                 # processing 은 이어 가지 않는다
         self.repo.finish(req.key, pdomain.UNKNOWN, None, 1)
-        self.assertEqual(self.repo.resume(req.key).status, pdomain.PROCESSING)
+        row, prev = self.repo.resume(req.key)
+        self.assertEqual((row.status, prev), (pdomain.PROCESSING, pdomain.UNKNOWN))   # 바꾸기 직전 상태를 같이 돌려준다
         self.assertIsNone(self.repo.resume(req.key))                 # 두 번째는 실패
         done = self.repo.finish(req.key, pdomain.SUCCEEDED, "ch_1", 1)
         self.assertEqual((done.status, done.attempts, done.pg_charge_id), (pdomain.SUCCEEDED, 2, "ch_1"))
@@ -106,7 +107,8 @@ class RentalRepo(unittest.TestCase):
         self.assertFalse(self.repo.set_pay_key(r.id, "key-bbbb2"))
         self.repo.clear_pay_key(r.id, "key-bbbb2")                    # 남의 키로는 지우지 못한다
         self.assertEqual(self.repo.get_rental(r.id).pay_key, "key-aaaa1")
-        self.repo.mark_paid(r.id, "key-aaaa1", "ch_1")
+        self.assertFalse(self.repo.mark_paid(r.id, "key-bbbb2", "ch_x"))   # 진행 중 키가 다르면 0행(False)
+        self.assertTrue(self.repo.mark_paid(r.id, "key-aaaa1", "ch_1"))
         self.repo.clear_pay_key(r.id, "key-aaaa1")                    # 낸 뒤에는 지우지 않는다
         got = self.repo.get_rental(r.id)
         self.assertEqual((got.paid, got.pay_key, got.charge_id), (True, "key-aaaa1", "ch_1"))
@@ -131,6 +133,19 @@ class RentalRepo(unittest.TestCase):
         again, second = self.repo.add_payment_request(r.id, 7, "key-aaaa1")
         self.assertEqual((created, again, first.id), (True, False, second.id))
 
+    def test_unknown_or_not_sent_request_goes_back_to_pending(self):
+        r = self.repo.create_rental(7, 1, 500)
+        _, first = self.repo.add_payment_request(r.id, 7, "key-aaaa1")
+        self.repo.take_pending_requests(1)
+        self.assertFalse(self.repo.add_payment_request(r.id, 7, "key-aaaa1")[0])      # 처리 중(working)은 그대로
+        for status in ("unknown", "not_sent"):
+            self.repo.finish_payment_request(first.id, status, None)
+            again, req = self.repo.add_payment_request(r.id, 7, "key-aaaa1")
+            self.assertEqual((again, req.id, req.status), (True, first.id, "pending"))
+            self.repo.take_pending_requests(1)
+        self.repo.finish_payment_request(first.id, "succeeded", "ch_1")
+        self.assertEqual(self.repo.add_payment_request(r.id, 7, "key-aaaa1")[1].status, "succeeded")
+
 
 @needs_pg
 class NotifyConsumer(unittest.TestCase):
@@ -145,6 +160,25 @@ class NotifyConsumer(unittest.TestCase):
             self.assertTrue(notify_worker.handle(db, body))
             self.assertFalse(notify_worker.handle(db, body))      # 브로커가 같은 메시지를 다시 줘도 한 번만
             self.assertEqual(db.execute("SELECT count(*) FROM notifications").fetchone()[0], 1)
+
+    def test_connect_db_retries_until_db_is_back(self):
+        # 2회차 교차검토 8번: 처음 켤 때 DB 가 없거나 오래 멈춰도 프로세스가 죽지 않고 붙을 때까지 기다린다
+        url = _url("notify")
+        ensure_database(url)
+        tries, waits = [], []
+
+        def connect():
+            tries.append(1)
+            if len(tries) < 4:
+                raise psycopg.OperationalError("시험: DB 가 아직 없다")
+            return psycopg.connect(url)
+
+        db = notify_worker.connect_db(connect, sleep=waits.append, first_wait=1, max_wait=3)
+        try:
+            self.assertEqual((len(tries), waits), (4, [1, 2, 3]))
+            self.assertEqual(db.execute("SELECT to_regclass('notifications') IS NOT NULL").fetchone()[0], True)
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":

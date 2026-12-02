@@ -169,12 +169,20 @@ def create_app(service: PaymentService, settings: HttpSettings) -> FastAPI:
             return problem(404, "not-found", "그런 결제가 없습니다")
         return _out(c, settings.api_level)
 
+    def admin_denied(authorization: str | None) -> JSONResponse | None:
+        if internal_token.admin_ok(authorization, settings.internal_key, "payment"):
+            return None
+        return problem(401, "unauthorized", "관리 토큰이 없거나 맞지 않습니다", {"WWW-Authenticate": "Bearer"})
+
     @app.get("/internal/admin/stats")
-    def stats():
-        return service.stats.as_dict()
+    def stats(authorization: str | None = Header(default=None)):
+        return admin_denied(authorization) or service.stats.as_dict()
 
     @app.post("/internal/admin/reset")
-    def reset():
+    def reset(authorization: str | None = Header(default=None)):
+        denied = admin_denied(authorization)
+        if denied is not None:
+            return denied
         service.stats.__init__()
         return {"ok": True}
 

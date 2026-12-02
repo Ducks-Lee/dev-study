@@ -4,13 +4,18 @@
 1. 요청 키 확인 → 대여의 주인, 연체료, 지난 결제 판단(domain.judge_payment)
 2. 새 결제면 대여 행에 "진행 중인 키"를 적는다(조건부). 대여 하나에 결제가 둘 생기지 않게
 3. 마감(pay_budget, 기본 2초)을 정하고 결제 서비스를 부른다. 이 동안 DB 연결을 잡지 않는다
-4. 성공이면 대여를 "냄"으로, 거절이나 보내지 않음이면 진행 중 표시를 지운다(새 키로 다시 낼 수 있게).
-   결과 모름이면 표시를 남긴다(같은 키로 다시 보내야 한다. 결제 서비스가 같은 결과를 돌려준다)
+4. 성공이면 대여를 "냄"으로 적는다(적은 행이 0이면 오류로 알린다). 거절이면 진행 중 표시를 지운다(새 키로 다시 낼 수 있게).
+   거절은 결제 서비스가 그 키에 대해 확정한 마지막 상태라, 같은 키의 다른 요청이 뒤늦게 결제할 수 없다.
+   그 밖(보내지 않음, 결과 모름)은 표시를 남긴다. 같은 키로 다시 보내야 한다(결제 서비스가 같은 키에는 같은 결과를 돌려준다).
+   보내지 않음이어도 지우지 않는 까닭: 같은 키로 이어서 하던 다른 요청이 아직 결제 서비스로 가는 중일 수 있다.
+   지운 뒤 그 요청이 성공하면 대여에는 "냄"이 적히지 않고, 새 키로 같은 연체료를 또 결제할 수 있다(2회차 교차검토 1번)
 
 결제 요청(비동기, POST /rentals/{id}/payment-requests → 202)
 - 요청을 표에 적고 바로 202 와 상태 주소를 준다. 뒤에서 작업자(process_pending)가 위 흐름을 더 긴 마감(async_budget)으로 돈다
+- 결과 모름(unknown)이나 보내지 않음(not_sent)으로 끝난 요청은 같은 키로 다시 내면 pending 으로 되돌려 다시 처리한다(같은 결제 키라 두 번 결제되지 않는다)
 """
 
+import logging
 import time
 from typing import Callable
 
@@ -18,6 +23,12 @@ from ..kernel.deadline import Deadline
 from . import domain
 from .domain import Book, PaymentInProgress, Rental
 from .ports import ChargeCommand, PaymentCallError, PaymentConflict, PaymentPort, PaymentRequest, PaymentResult, RentalRepo
+
+log = logging.getLogger("rental.service")
+
+
+class PaymentNotRecorded(Exception):
+    """결제 서비스는 성공했는데 대여 행에 적지 못했다(진행 중 키가 바뀌었다). 있어서는 안 되는 상태라 크게 알린다."""
 
 
 class RentalService:
@@ -33,6 +44,12 @@ class RentalService:
 
     def create_rental(self, member_id: int, book_id: int, fee: int = 0) -> Rental:
         return self.repo.create_rental(member_id, book_id, fee)
+
+    def get_rental(self, member_id: int, rental_id: int) -> Rental:
+        r = self.repo.get_rental(rental_id)
+        if r is None or r.member_id != member_id:
+            raise domain.NotFound("그런 대여가 없다")
+        return r
 
     # --- 연체료 결제(동기) ---
     def pay(self, member_id: int, rental_id: int, client_key: str | None, request_id: str,
@@ -53,13 +70,14 @@ class RentalService:
         try:
             result = self.payments.charge(cmd, deadline)
         except PaymentCallError as e:
-            # 이 요청이 처음 적은 키이고, 이번에 아무것도 보내지 않았음이 확실할 때만 지운다.
-            # 이어서 하던 키(continue)는 앞선 요청이 결과 모름으로 남겼을 수 있으므로 지우지 않는다(다른 키로 또 결제하지 못하게)
-            if e.processed == "not-processed" and action == "start":
-                self.repo.clear_pay_key(rental_id, key)
+            if e.processed == "not-processed" and action == "continue":
+                # 이번 호출은 보내지 않았지만, 같은 키의 앞선 시도는 결과 모름일 수 있다. 키 전체의 결과는 모른다고 답한다
+                raise PaymentCallError(f"{e.reason}-earlier-attempt", "unknown", e.retry_after) from None
             raise
         if result.status == "succeeded":
-            self.repo.mark_paid(rental_id, key, result.charge_id)
+            if not self.repo.mark_paid(rental_id, key, result.charge_id):
+                log.error("결제는 됐는데 대여에 적지 못했다 rental=%s key=%s charge=%s", rental_id, key, result.charge_id)
+                raise PaymentNotRecorded(f"대여 {rental_id}: 결제 {result.charge_id} 를 적지 못했다")
         else:
             self.repo.clear_pay_key(rental_id, key)
         return result
@@ -87,7 +105,7 @@ class RentalService:
                 status, charge_id = result.status, result.charge_id
             except PaymentCallError as e:
                 status = "not_sent" if e.processed == "not-processed" else "unknown"
-            except (PaymentConflict, PaymentInProgress):
+            except (PaymentConflict, PaymentInProgress, PaymentNotRecorded):
                 status = "unknown"
             except domain.RentalError:
                 status = "declined"

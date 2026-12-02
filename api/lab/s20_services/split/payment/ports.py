@@ -21,8 +21,9 @@ class ChargeRepo(Protocol):
     def claim(self, request: ChargeRequest) -> tuple[bool, Charge]:
         """키 자리를 잡는다. (새로 만들었나, 지금 행). 이미 있으면 바꾸지 않는다."""
 
-    def resume(self, key: str) -> Charge | None:
-        """unknown, not_sent 인 행을 processing 으로 바꾼다(조건부). 다른 요청이 먼저 바꿨으면 None."""
+    def resume(self, key: str) -> tuple[Charge, str] | None:
+        """unknown, not_sent 인 행을 processing 으로 바꾸고 (바꾼 행, 바꾸기 직전 상태)를 돌려준다(한 번에, 원자적으로).
+        다른 요청이 먼저 바꿨으면 None."""
 
     def finish(self, key: str, status: str, pg_charge_id: str | None, attempts: int) -> Charge: ...
 

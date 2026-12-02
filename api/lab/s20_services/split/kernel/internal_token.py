@@ -39,6 +39,21 @@ def verify(token: str, key: bytes, audience: str, allowed_issuers: frozenset[str
     return claims["iss"]
 
 
+ADMIN_ISSUER = "experiment"
+
+
+def admin_ok(authorization: str | None, key: bytes, service: str) -> bool:
+    """실험용 관리 주소(/internal/admin/*)의 검사. 같은 내부 키로 서명하고 aud="<서비스>-admin", iss="experiment" 인 토큰만 받는다.
+    게이트웨이가 /internal 을 막지만, 서비스에 직접 닿는 길(실험용 직접 포트, 같은 네트워크의 다른 컨테이너)도 있어 앱에서도 확인한다."""
+    if not authorization or not authorization.startswith("Bearer "):
+        return False
+    try:
+        verify(authorization[7:], key, f"{service}-admin", frozenset({ADMIN_ISSUER}))
+        return True
+    except InternalAuthError:
+        return False
+
+
 class TokenCache:
     """부르는 쪽: 토큰을 요청마다 만들지 않고 만료 10초 전까지 다시 쓴다."""
 

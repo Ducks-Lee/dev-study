@@ -10,7 +10,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from .domain import Book, NotFound, Rental
-from .ports import PaymentRequest
+from .ports import RETRYABLE, PaymentRequest
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS books (id integer PRIMARY KEY, title text NOT NULL);
@@ -101,16 +101,24 @@ class PgRentalRepo:
         with self.pool.connection() as conn:
             conn.execute("UPDATE rentals SET pay_key = NULL WHERE id = %s AND pay_key = %s AND NOT paid", (rental_id, key))
 
-    def mark_paid(self, rental_id: int, key: str, charge_id: str | None) -> None:
+    def mark_paid(self, rental_id: int, key: str, charge_id: str | None) -> bool:
         with self.pool.connection() as conn:
-            conn.execute("UPDATE rentals SET paid = true, charge_id = %s WHERE id = %s AND pay_key = %s",
-                         (charge_id, rental_id, key))
+            cur = conn.execute("UPDATE rentals SET paid = true, charge_id = %s WHERE id = %s AND pay_key = %s",
+                               (charge_id, rental_id, key))
+            return cur.rowcount == 1
 
     def add_payment_request(self, rental_id: int, member_id: int, client_key: str) -> tuple[bool, PaymentRequest]:
         with self.pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(f"""INSERT INTO payment_requests (rental_id, member_id, client_key, status)
                             VALUES (%s, %s, %s, 'pending') ON CONFLICT (rental_id, client_key) DO NOTHING RETURNING {_Q}""",
                         (rental_id, member_id, client_key))
+            row = cur.fetchone()
+            if row is not None:
+                return True, PaymentRequest(**row)
+            # 결과 모름이나 보내지 않음으로 끝난 요청은 같은 키로 다시 내면 다시 처리한다
+            cur.execute(f"""UPDATE payment_requests SET status = 'pending', charge_id = NULL, updated_at = now()
+                            WHERE rental_id = %s AND client_key = %s AND status = ANY(%s) RETURNING {_Q}""",
+                        (rental_id, client_key, list(RETRYABLE)))
             row = cur.fetchone()
             if row is not None:
                 return True, PaymentRequest(**row)

@@ -22,7 +22,10 @@ class HttpPg:
         except httpx.HTTPError as e:
             raise PgUnavailable(type(e).__name__, sent=True) from None
         if res.status_code in (200, 201):
-            body = res.json()
+            try:
+                body = res.json()
+            except ValueError:
+                raise PgUnavailable("성공 본문을 읽지 못함", sent=True) from None     # 결제됐을 수 있다(결과 모름)
             if not isinstance(body, dict) or not isinstance(body.get("id"), str):
                 raise PgUnavailable("이상한 성공 본문", sent=True)
             return body["id"]
