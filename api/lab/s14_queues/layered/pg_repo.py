@@ -65,7 +65,7 @@ PAYMENT_SELECT = ("id, member_id, rental_id, amount, status, gateway_key, charge
                   "created_at, updated_at, run, lookup_errors, checked_at, retry_at")
 LOCK_MODES = ("none", "for_update")
 JOB_COLUMNS = ("id", "kind", "dedupe_key", "member_id", "rental_id", "payload", "status", "attempts", "max_attempts", "run_at",
-               "locked_by", "locked_until", "last_error", "created_at", "finished_at")
+               "locked_by", "locked_until", "last_error", "created_at", "finished_at", "updated_at")
 JOB_SELECT = ", ".join(JOB_COLUMNS)
 JOB_SELECT_J = ", ".join("j." + c for c in JOB_COLUMNS)
 
@@ -520,7 +520,7 @@ class PgRepository:
 
     def rentals_due_between(self, start: datetime, end: datetime) -> list[tuple[int, int, datetime]]:
         rows = self._q("""SELECT id, member_id, due_at FROM rentals
-                          WHERE NOT returned AND due_at >= %s AND due_at < %s ORDER BY id""", (start, end))
+                          WHERE NOT returned AND due_at > %s AND due_at < %s ORDER BY id""", (start, end))
         return [(r["id"], r["member_id"], r["due_at"]) for r in rows]
 
     def enqueue_job(self, kind, dedupe_key, member_id, rental_id, payload, max_attempts, run_at=None):
@@ -540,29 +540,46 @@ class PgRepository:
 
     def claim_jobs(self, worker: str, lease_seconds: float, limit: int):
         # SKIP LOCKED: 다른 작업자가 잠근 행은 기다리지 않고 건너뛴다. 작업자 여럿이 같은 행을 두고 줄 서지 않는다.
-        # 시각은 DB 시계(clock_timestamp)로 잰다. 작업자 컴퓨터마다 시계가 달라도 임대 만료 판단이 같다
-        # 임대가 끝났는데 시도 수를 다 쓴 작업은 다시 잡지 않고 실패 보관함으로 보낸다. 잡을 때마다 작업자를 죽이는 작업(독이 든 메시지)이
-        # 최대 시도 수를 넘겨 끝없이 다시 잡히지 않게 한다(교차검토에서 재현: max_attempts 2 인 작업이 4번째까지 잡힘)
-        self._q("""UPDATE notification_jobs SET status = 'dead', last_error = 'LeaseExpired', locked_by = NULL, locked_until = NULL,
-                       finished_at = clock_timestamp(), updated_at = clock_timestamp()
-                   WHERE status = 'running' AND locked_until < clock_timestamp() AND attempts >= max_attempts""")
+        # 시각은 DB 시계로 잰다. 작업자 컴퓨터마다 시계가 달라도 임대 만료 판단이 같다
+        self._sweep_expired_leases()
+        # 잡는 조건에도 attempts < max_attempts 를 넣는다. 정리 SQL 과 이 SQL 사이에 임대가 끝난 작업이
+        # 시도 수를 넘겨 한 번 더 잡히지 않게 한다(2회차 교차검토에서 재현: max_attempts 2 인 작업이 3번째로 잡힘)
         rows = self._q(f"""UPDATE notification_jobs j
                            SET status = 'running', attempts = j.attempts + 1, locked_by = %s,
                                locked_until = clock_timestamp() + make_interval(secs => %s), updated_at = clock_timestamp()
                            WHERE j.id IN (
                                SELECT id FROM notification_jobs
-                               WHERE (status = 'queued' AND run_at <= clock_timestamp())
-                                  OR (status = 'running' AND locked_until < clock_timestamp())
+                               WHERE ((status = 'queued' AND run_at <= now())
+                                      OR (status = 'running' AND locked_until < now()))
+                                 AND attempts < max_attempts
                                ORDER BY run_at, id
                                LIMIT %s FOR UPDATE SKIP LOCKED)
                            RETURNING {JOB_SELECT_J}""", (worker, lease_seconds, limit))
         return sorted((_job(r) for r in rows), key=lambda j: (j.run_at, j.id))
 
-    def finish_job(self, job_id, worker, attempt, sent_key, message_id) -> bool:
-        done = self._q("""UPDATE notification_jobs SET status = 'done', locked_by = NULL, locked_until = NULL,
-                              finished_at = clock_timestamp(), updated_at = clock_timestamp(), last_error = NULL
+    def _sweep_expired_leases(self, limit: int = 100) -> None:
+        # 임대가 끝났는데 시도 수를 다 쓴 작업은 다시 잡지 않고 실패 보관함으로 보낸다. 잡을 때마다 작업자를 죽이는 작업(독이 든 메시지)이
+        # 끝없이 다시 잡히지 않게 한다. 여기에도 SKIP LOCKED 를 쓴다: 다른 세션이 잠근 행 때문에 작업자가 정리 단계에서 기다리지 않게
+        # (2회차 교차검토에서 재현: 잠긴 행 하나 때문에 lock_timeout 1초를 다 기다림)
+        self._q("""UPDATE notification_jobs SET status = 'dead', last_error = 'LeaseExpired', locked_by = NULL, locked_until = NULL,
+                       finished_at = clock_timestamp(), updated_at = clock_timestamp()
+                   WHERE id IN (SELECT id FROM notification_jobs
+                                WHERE status = 'running' AND locked_until < now() AND attempts >= max_attempts
+                                LIMIT %s FOR UPDATE SKIP LOCKED)""", (limit,))
+
+    def extend_lease(self, job_id: int, worker: str, attempt: int, lease_seconds: float) -> bool:
+        # 보내기 직전에 임대를 새로 늘린다. 아직 내 시도(작업자·시도 번호가 같음)일 때만 늘어난다.
+        # 임대가 이미 끝났어도 아무도 다시 잡지 않았으면 늘려서 보낸다(묶음으로 잡아 차례를 기다린 작업이 시도만 잃지 않게)
+        return self._q("""UPDATE notification_jobs SET locked_until = clock_timestamp() + make_interval(secs => %s),
+                              updated_at = clock_timestamp()
                           WHERE id = %s AND status = 'running' AND locked_by = %s AND attempts = %s""",
-                       (job_id, worker, attempt)).rowcount == 1
+                       (lease_seconds, job_id, worker, attempt)).rowcount == 1
+
+    def finish_job(self, job_id, worker, attempt, sent_key, message_id, note=None) -> bool:
+        done = self._q("""UPDATE notification_jobs SET status = 'done', locked_by = NULL, locked_until = NULL,
+                              finished_at = clock_timestamp(), updated_at = clock_timestamp(), last_error = %s
+                          WHERE id = %s AND status = 'running' AND locked_by = %s AND attempts = %s""",
+                       (note, job_id, worker, attempt)).rowcount == 1
         if done and sent_key is not None:
             self._q("INSERT INTO sent_notifications (dedupe_key, message_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
                     (sent_key, message_id))
@@ -578,14 +595,35 @@ class PgRepository:
     def was_sent(self, dedupe_key: str) -> bool:
         return self._q("SELECT 1 FROM sent_notifications WHERE dedupe_key = %s", (dedupe_key,)).fetchone() is not None
 
-    def jobs_to_publish(self, limit: int):
-        rows = self._q(f"""SELECT {JOB_SELECT} FROM notification_jobs WHERE status = 'queued' AND run_at <= clock_timestamp()
-                           ORDER BY run_at, id LIMIT %s FOR UPDATE SKIP LOCKED""", (limit,))
+    def jobs_to_publish(self, limit: int, republish_after: float):
+        # queued 작업과, published 로 적은 뒤 republish_after 초 넘게 아무 변화가 없는 작업(브로커에서 메시지를 잃었을 수 있다)
+        rows = self._q(f"""SELECT {JOB_SELECT} FROM notification_jobs
+                           WHERE (status = 'queued' AND run_at <= now())
+                              OR (status = 'published' AND updated_at < now() - make_interval(secs => %s))
+                           ORDER BY run_at, id LIMIT %s FOR UPDATE SKIP LOCKED""", (republish_after, limit))
         return [_job(r) for r in rows]
 
     def mark_published(self, job_id: int) -> None:
-        self._q("""UPDATE notification_jobs SET status = 'published', attempts = attempts + 1, updated_at = clock_timestamp()
-                   WHERE id = %s AND status = 'queued'""", (job_id,))
+        # 시도 수는 여기서 올리지 않는다. 소비자가 메일을 보내기 전에 begin_delivery 로 올린다
+        self._q("""UPDATE notification_jobs SET status = 'published', updated_at = clock_timestamp()
+                   WHERE id = %s AND status IN ('queued', 'published')""", (job_id,))
+
+    def begin_delivery(self, job_id: int, dedupe_key: str):
+        # 브로커에서 받은 작업의 시도 수를 보내기 전에 올리고 바로 커밋한다(부르는 쪽 트랜잭션). 처리 중에 소비자가 죽어도 센다.
+        # 상한을 넘으면 아무것도 바꾸지 않고 None. 조건부 UPDATE 하나라 소비자 둘이 같은 작업의 사본을 받아도 상한을 넘지 않는다.
+        # 먼저 행을 잠근다: 중계가 이 행을 잠근 채 published 를 아직 커밋하지 않았으면 여기서 기다린다. 잠그지 않고 바로 UPDATE 하면
+        # 커밋된 값(queued)이 조건에 맞지 않아 기다리지 않고 지나간다(READ COMMITTED 의 UPDATE 는 조건에 맞는 행만 기다린다)
+        self._q("SELECT 1 FROM notification_jobs WHERE id = %s FOR UPDATE", (job_id,))
+        row = self._q(f"""UPDATE notification_jobs SET attempts = attempts + 1, updated_at = clock_timestamp()
+                          WHERE id = %s AND dedupe_key = %s AND status = 'published' AND attempts < max_attempts
+                          RETURNING {JOB_SELECT}""", (job_id, dedupe_key)).fetchone()
+        return None if row is None else _job(row)
+
+    def skip_job(self, job_id: int, reason: str) -> None:
+        # 보내지 않고 끝낸다(반납했거나 기한이 지났거나 바뀐 반납 알림). 보냄 기록은 남기지 않는다
+        self._q("""UPDATE notification_jobs SET status = 'done', last_error = %s, locked_by = NULL, locked_until = NULL,
+                       finished_at = clock_timestamp(), updated_at = clock_timestamp()
+                   WHERE id = %s AND status NOT IN ('done', 'dead')""", (reason, job_id))
 
     def mark_done_by_key(self, dedupe_key: str, message_id: str) -> bool:
         fresh = self._q("INSERT INTO sent_notifications (dedupe_key, message_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",

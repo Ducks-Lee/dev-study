@@ -66,6 +66,7 @@ API = f"http://127.0.0.1:{API_PORT}"
 EMAIL = "minjun@example.com"  # 예제 회원(공개된 예시 주소)
 TMP = Path(tempfile.mkdtemp(prefix="s14_"))
 BROKER = rabbit_bus.params(port=BROKER_PORT)
+ENV = "library_s14_test"   # 브로커 큐 이름(notify.<환경>.*)과 Message-ID 를 나누는 환경 이름. 시험 전용 DB 이름과 같게
 
 
 def say(line: str = "") -> None:
@@ -90,7 +91,7 @@ def child_env(**extra) -> dict:
     """자식 프로세스 환경. 셸의 BOOKS_* 설정은 물려주지 않는다. DB 는 시험 전용 DB 를 서버용 주소로 준다."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOOKS_")}
     env.update(BOOKS_DATABASE_URL=pg_support.TEST_URL, BOOKS_SMTP_PORT=str(SMTP_PORT), BOOKS_BROKER_PORT=str(BROKER_PORT),
-               PYTHONIOENCODING="utf-8", **extra)
+               BOOKS_NOTIFY_ENV=ENV, PYTHONIOENCODING="utf-8", **extra)
     return env
 
 
@@ -110,12 +111,16 @@ def p95(values) -> float:
 
 
 # --- 프로세스 ---
+PROCS: list = []  # 이 실험이 띄운 모든 자식 프로세스. 실험이 도중에 실패해도 끝에서 모두 끈다(남으면 다음 실행의 큐와 DB 를 가로챈다)
+
+
 class Proc:
     def __init__(self, args: list[str], name: str, env: dict | None = None):
         self.out = open(TMP / f"{name}.out", "w", encoding="utf-8")
         self.err = open(TMP / f"{name}.err", "w", encoding="utf-8")
         self.p = subprocess.Popen([sys.executable, *args], cwd=HERE, env=env or child_env(), stdout=self.out, stderr=self.err)
         self.name = name
+        PROCS.append(self)
 
     def alive(self) -> bool:
         return self.p.poll() is None
@@ -208,7 +213,7 @@ def reset() -> None:
         repo.reset(HASHES)
     finally:
         repo.close()
-    rabbit_bus.purge_all(BROKER)
+    rabbit_bus.purge_all(BROKER, ENV)
 
 
 def make_rentals(count: int, due_in: str = "14 days", returned: bool = False) -> list[int]:
@@ -245,9 +250,9 @@ def wait_until(check, timeout: float = 120, step: float = 0.05) -> bool:
 def relay_now() -> int:
     """중계를 이 프로세스에서 한 번 돌린다."""
     repo = PgRepository(pool_size=1)
-    bus = rabbit_bus.RabbitBus(BROKER)
+    bus = rabbit_bus.RabbitBus(BROKER, ENV)
     try:
-        return NotificationService(repo, MemoryMailer()).relay_once(bus, limit=10_000)
+        return NotificationService(repo, MemoryMailer(), env=ENV).relay_once(bus, limit=10_000)
     finally:
         bus.close()
         repo.close()
@@ -270,7 +275,7 @@ def experiment_latency() -> None:
         "응답 시간은 클라이언트가 잰 값, 도착 시간은 응답을 받은 시각부터 가짜 메일 서버가 받은 시각까지다")
     say("③은 작업자 1개(0.05초마다 확인), ④는 중계 1개와 소비자 1개가 함께 돈다. ③과 ④의 API 쪽 일은 같다(대여 행과 작업 행을 한 트랜잭션에 넣기)")
     say("")
-    say("| 방식 | 응답 중앙값 | 응답 p95 | 도착까지 중앙값 | 도착까지 최대 | 받은 메일 |")
+    say("| 방식 | 응답 중앙값 | 응답 p95 | 도착까지 중앙값 | 도착까지 최대 | 받은 메일(전체 통 / 서로 다른 작업) |")
     say("|---|---|---|---|---|---|")
     for label, mode in MODES:
         reset()
@@ -292,12 +297,13 @@ def experiment_latency() -> None:
                     answered[res.json()["id"]] = time.time()
                     c.patch(f"/v2/rentals/{res.json()['id']}", json={"returned": True}, headers=auth)
             wait_until(lambda: len(mails()) >= 20, timeout=40)
-            got = {m["job"]: m["at"] for m in mails()}
+            received = mails()
+            got = {m["job"]: m["at"] for m in received}
             for h in helpers:
                 h.kill()
         arrive = [got[n.confirmation_key(rid)] - at for rid, at in answered.items() if n.confirmation_key(rid) in got]
         say(f"| {label} | {median(took) * 1000:.0f}ms | {p95(took) * 1000:.0f}ms | {median(arrive) * 1000:.0f}ms | "
-            f"{max(arrive) * 1000:.0f}ms | {len(got)}/20 |")
+            f"{max(arrive) * 1000:.0f}ms | {len(received)}통 / {len(got)}개 (대여 20건) |")
     say("")
 
 
@@ -454,13 +460,13 @@ class DownBus:
 def experiment_outbox() -> None:
     say("## 실험 5. 두 곳에 따로 쓰기와 트랜잭션 아웃박스")
     say("대여 20건. 그중 10건은 브로커가 죽은 동안 들어오고(연결할 수 없는 포트), 따로 5건은 메시지를 보낸 뒤 같은 트랜잭션의 뒤 단계가 실패한다. "
-        "메시지는 RabbitMQ 의 notify.jobs 큐에 쌓인 수로 센다(소비자는 돌리지 않는다)")
+        "메시지는 RabbitMQ 의 jobs 큐(notify.<환경>.jobs)에 쌓인 수로 센다(소비자는 돌리지 않는다)")
     say("")
     say("- 따로 쓰기 A: 대여를 커밋한 뒤 브로커에 보낸다")
     say("- 따로 쓰기 B: 트랜잭션 안에서 브로커에 보내고(확인 받음) 커밋한다")
     say("- 아웃박스: 트랜잭션 안에서 대여 행과 작업 행을 함께 넣는다. 중계가 커밋된 작업만 브로커로 넘긴다. 브로커가 죽은 동안은 중계가 실패하고, 살아난 뒤 다시 돌린다")
     say("")
-    say("| 방식 | 커밋된 대여 | 큐의 메시지 | 대여는 있는데 메시지 없음 | 메시지는 있는데 대여 없음 | 메시지 보내기 시간(중앙값) |")
+    say("| 방식 | 커밋된 대여 | 큐의 메시지 | 대여는 있는데 메시지 없음 | 메시지는 있는데 대여 없음 | 메시지 보내기 시간(따로 쓰기: 중앙값, 아웃박스: 건당 평균) |")
     say("|---|---|---|---|---|---|")
     for label in ("따로 쓰기 A", "따로 쓰기 B", "아웃박스"):
         reset()
@@ -469,7 +475,7 @@ def experiment_outbox() -> None:
                                          SELECT 'o' || g, 'regular', 'o' || g || '@example.com', 'member'
                                          FROM generate_series(1, 20) g RETURNING id""")]
         repo = PgRepository(pool_size=2)
-        bus = rabbit_bus.RabbitBus(BROKER)
+        bus = rabbit_bus.RabbitBus(BROKER, ENV)
         library = LibraryService(repo, outbox=label == "아웃박스")
         published, publish_times = [], []
 
@@ -502,7 +508,7 @@ def experiment_outbox() -> None:
             except Exception:
                 pass
         if label == "아웃박스":
-            svc = NotificationService(repo, MemoryMailer())
+            svc = NotificationService(repo, MemoryMailer(), env=ENV)
             try:
                 svc.relay_once(DownBus())  # 브로커가 죽은 동안: 실패하고 작업은 queued 로 남는다
             except Exception:
@@ -510,16 +516,14 @@ def experiment_outbox() -> None:
             t0 = time.perf_counter()
             count = svc.relay_once(bus)
             publish_times.append((time.perf_counter() - t0) / max(count, 1))
-        bus.close()
-        repo.close()
         rentals = {r[0] for r in sql("SELECT id FROM rentals")}
-        in_queue = rabbit_bus.depth(BROKER)[rabbit_bus.JOBS]
+        in_queue = rabbit_bus.depth(BROKER, ENV)["jobs"]
         # 큐의 메시지가 가리키는 대여 번호를 꺼내 본다(꺼낸 뒤 버린다)
         conn = __import__("pika").BlockingConnection(BROKER)
         ch = conn.channel()
         msg_rentals = []
         while True:
-            method, _, body = ch.basic_get(rabbit_bus.JOBS, auto_ack=True)
+            method, _, body = ch.basic_get(rabbit_bus.Queues(ENV).jobs, auto_ack=True)
             if method is None:
                 break
             msg_rentals.append(int(json.loads(body)["key"].split(":")[1]))
@@ -528,9 +532,22 @@ def experiment_outbox() -> None:
         ghost = len(set(msg_rentals) - rentals)
         timing = f"{median(publish_times) * 1000:.1f}ms" if publish_times else "-"
         say(f"| {label} | {len(rentals)} | {in_queue} | {no_msg} | {ghost} | {timing} |")
+        if label == "아웃박스":
+            # 위에서 큐의 메시지를 모두 꺼내 버렸다 = 브로커가 받은 뒤 메시지를 잃은 것과 같다. 작업은 published 그대로다.
+            # 회수: published 로 적은 뒤 오래 변화가 없는 작업을 중계가 다시 넘긴다(이 실험은 기준을 0.5초로 줄인다. 기본 300초)
+            recover = NotificationService(repo, MemoryMailer(), env=ENV, backoff_cap=0.1, republish_after=0.5)
+            stuck = counts().get("published", 0)
+            time.sleep(0.6)
+            again = recover.relay_once(bus)
+            lost_recovered = (stuck, again, rabbit_bus.depth(BROKER, ENV)["jobs"])
+        bus.close()
+        repo.close()
     say("")
     say("메시지 보내기 시간: 따로 쓰기는 성공한 보내기 하나가 브로커 확인(publisher confirm)까지 기다린 시간의 중앙값, "
-        "아웃박스는 중계가 한 번에 넘긴 전체 시간을 건수로 나눈 평균이다. 아웃박스의 요청은 브로커를 부르지 않는다")
+        "아웃박스는 중계가 한 번에 넘긴 전체 시간을 건수로 나눈 평균이다(두 값은 재는 방법이 달라 바로 견주지 않는다). "
+        "아웃박스의 요청은 브로커를 부르지 않는다")
+    say(f"아웃박스 회수: 위 표를 센 뒤 큐의 메시지를 모두 꺼내 버렸다(브로커가 받은 뒤 잃은 것과 같은 상태). published 로 남은 작업 "
+        f"{lost_recovered[0]}건 → 회수 기준(이 실험은 0.5초)이 지난 뒤 중계가 다시 넘긴 작업 {lost_recovered[1]}건, 큐의 메시지 {lost_recovered[2]}건")
     say("")
 
 
@@ -560,7 +577,7 @@ def experiment_poison() -> None:
         c = counts()
         reasons = ", ".join(sorted(r[0] for r in sql("SELECT last_error FROM notification_jobs WHERE status = 'dead'")))
         left = sum(v for k, v in c.items() if k not in ("done", "dead"))
-        dead_q = rabbit_bus.depth(BROKER)[rabbit_bus.DEAD] if label == "④ 브로커" else "-"
+        dead_q = rabbit_bus.depth(BROKER, ENV)["dead"] if label == "④ 브로커" else "-"
         say(f"| {label} | {c.get('done', 0)} | {c.get('dead', 0)} (브로커 실패 보관함 큐 {dead_q}) | {left} | "
             f"{took:.2f}초(프로세스 시작 포함) | {reasons} |")
     say("")
@@ -661,9 +678,13 @@ def main_() -> None:
     table = (("1", experiment_latency), ("2", experiment_server_crash), ("3", experiment_throughput),
              ("4", experiment_worker_crash), ("5", experiment_outbox), ("6", experiment_poison),
              ("7", experiment_scheduler), ("8", experiment_broker))
-    for key, fn in table:
-        if key in only:
-            fn()
+    try:
+        for key, fn in table:
+            if key in only:
+                fn()
+    finally:
+        for proc in PROCS:
+            proc.kill()
     reset()
     say(f"걸린 시간: {time.perf_counter() - started:.0f}초")
     if args.out:

@@ -156,7 +156,7 @@ class Repository(Protocol):
         ...
 
     def rentals_due_between(self, start: datetime, end: datetime) -> list[tuple[int, int, datetime]]:
-        """반납하지 않았고 반납 기한이 [start, end) 인 대여의 (대여 번호, 회원 번호, 반납 기한)."""
+        """반납하지 않았고 반납 기한이 (start, end) 인 대여의 (대여 번호, 회원 번호, 반납 기한). start 와 같은 기한은 이미 지난 것으로 본다."""
         ...
 
     def enqueue_job(self, kind: str, dedupe_key: str, member_id: int, rental_id: int | None, payload: dict,
@@ -168,14 +168,21 @@ class Repository(Protocol):
     def get_job(self, job_id: int) -> Job | None: ...
 
     def claim_jobs(self, worker: str, lease_seconds: float, limit: int) -> list[Job]:
-        """잡을 수 있는 작업(queued 이고 run_at 이 지남, 또는 running 인데 임대가 끝남)을 limit 개까지 잡는다.
+        """잡을 수 있는 작업(queued 이고 run_at 이 지남, 또는 running 인데 임대가 끝남. 둘 다 attempts < max_attempts)을 limit 개까지 잡는다.
+        임대가 끝났는데 시도 수를 다 쓴 작업은 먼저 dead(LeaseExpired)로 보낸다.
         잡은 작업은 running, attempts + 1, locked_by = worker, locked_until = 지금 + lease_seconds.
         작업자 여러 개가 동시에 불러도 같은 작업을 둘이 잡지 않는다(PostgreSQL 은 FOR UPDATE SKIP LOCKED)."""
         ...
 
-    def finish_job(self, job_id: int, worker: str, attempt: int, sent_key: str | None, message_id: str | None) -> bool:
+    def extend_lease(self, job_id: int, worker: str, attempt: int, lease_seconds: float) -> bool:
+        """보내기 직전에 임대를 지금 + lease_seconds 로 늘린다. 내가 잡은 그 시도일 때만 늘리고 True.
+        다른 작업자가 이미 다시 잡았으면 False(보내지 않는다)."""
+        ...
+
+    def finish_job(self, job_id: int, worker: str, attempt: int, sent_key: str | None, message_id: str | None,
+                   note: str | None = None) -> bool:
         """작업을 done 으로 바꾼다. 내가 잡은 그 시도(locked_by, attempts 가 같음)일 때만 바꾸고 True.
-        sent_key 를 주면 같은 트랜잭션에서 "보냄" 기록(sent_notifications)도 남긴다."""
+        sent_key 를 주면 같은 트랜잭션에서 "보냄" 기록(sent_notifications)도 남긴다. note 는 last_error 칸에 남길 메모(보내지 않은 까닭)."""
         ...
 
     def fail_job(self, job_id: int, worker: str | None, attempt: int, status: str, run_at: datetime | None, error: str) -> bool:
@@ -186,11 +193,23 @@ class Repository(Protocol):
         """이 열쇠의 메일을 이미 보냈다고 기록했는가(받는 쪽 중복 막기)."""
         ...
 
-    def jobs_to_publish(self, limit: int) -> list[Job]:
-        """브로커 방식: 아직 브로커로 넘기지 않은 queued 작업을 잠그고 돌려준다(트랜잭션 안에서 부른다)."""
+    def jobs_to_publish(self, limit: int, republish_after: float) -> list[Job]:
+        """브로커 방식: 아직 브로커로 넘기지 않은 queued 작업과, published 로 적은 뒤 republish_after 초 넘게 바뀌지 않은 작업을
+        잠그고 돌려준다(트랜잭션 안에서 부른다)."""
         ...
 
-    def mark_published(self, job_id: int) -> None: ...
+    def mark_published(self, job_id: int) -> None:
+        """published 로 적고 updated_at 을 지금으로. 시도 수는 올리지 않는다."""
+        ...
+
+    def begin_delivery(self, job_id: int, dedupe_key: str) -> Job | None:
+        """브로커 방식: 소비자가 메일을 보내기 전에 시도 수를 1 올린다. 작업 번호와 열쇠가 맞고, published 이고,
+        attempts < max_attempts 일 때만 올리고 바뀐 작업을 돌려준다. 아니면 아무것도 바꾸지 않고 None."""
+        ...
+
+    def skip_job(self, job_id: int, reason: str) -> None:
+        """보내지 않고 done 으로 끝낸다(보냄 기록 없음). reason 은 last_error 칸에 남긴다."""
+        ...
 
     def mark_done_by_key(self, dedupe_key: str, message_id: str) -> bool:
         """브로커 방식: 소비자가 처리를 끝낸 작업을 done 으로 바꾸고 "보냄" 기록을 남긴다. 이미 보냄 기록이 있으면 False."""

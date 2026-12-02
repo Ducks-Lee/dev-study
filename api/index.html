@@ -610,7 +610,7 @@
 </tr>
 <tr>
 <td>5770</td>
-<td>14단계 RabbitMQ(<code>docker compose --profile broker up -d rabbitmq</code>로 필요할 때만 띄운다). 이 컴퓨터(127.0.0.1)에서만 접속한다</td>
+<td>14단계 RabbitMQ(<code>docker compose --profile broker up -d rabbitmq</code>로 필요할 때만 띄운다). 이 컴퓨터(127.0.0.1)에서만 접속한다. 큐 이름은 환경마다 다르다(<code>notify.&lt;환경&gt;.jobs</code>, 환경 이름은 <code>BOOKS_NOTIFY_ENV</code>, 기본은 DB 이름. 시험과 실험은 <code>library_s14_test</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -1335,7 +1335,7 @@
 </tr>
 <tr>
 <td>14</td>
-<td>이 단계에서 더한 패키지 설치 (aiosmtpd, pika)</td>
+<td>이 단계에서 더한 패키지 설치 (aiosmtpd, pika, tzdata)</td>
 <td><code>python -m pip install -r ../requirements.txt</code></td>
 </tr>
 <tr>
@@ -1355,7 +1355,7 @@
 </tr>
 <tr>
 <td>14</td>
-<td>서버 실행 (13단계 행의 환경 변수에 더해 <code>BOOKS_NOTIFY_MODE</code>(<code>queue</code> 기본, <code>inline</code>, <code>background</code>), <code>BOOKS_SMTP_HOST</code>·<code>BOOKS_SMTP_PORT</code>(기본 127.0.0.1:8279, 이 컴퓨터만), <code>BOOKS_JOB_MAX_ATTEMPTS</code>(기본 5), <code>BOOKS_JOB_LEASE</code>(기본 30초)를 읽는다)</td>
+<td>서버 실행 (13단계 행의 환경 변수에 더해 <code>BOOKS_NOTIFY_MODE</code>(<code>queue</code> 기본, <code>inline</code>, <code>background</code>), <code>BOOKS_SMTP_HOST</code>·<code>BOOKS_SMTP_PORT</code>(기본 127.0.0.1:8279, 이 컴퓨터만), <code>BOOKS_JOB_MAX_ATTEMPTS</code>(기본 5), <code>BOOKS_JOB_LEASE</code>(기본 30초), <code>BOOKS_NOTIFY_TZ</code>(기본 <code>Asia/Seoul</code>), <code>BOOKS_NOTIFY_ENV</code>(기본 DB 이름), <code>BOOKS_JOB_REPUBLISH_AFTER</code>(기본 300초)를 읽는다)</td>
 <td><code>python -m uvicorn layered.main:app --port 8079 --http h11 --no-proxy-headers --no-access-log --log-config log_config.json</code></td>
 </tr>
 <tr>
@@ -1380,7 +1380,7 @@
 </tr>
 <tr>
 <td>14</td>
-<td>알림 시험 (PostgreSQL이나 RabbitMQ가 없으면 해당 시험을 건너뛰고 결과 끝에 <code>skipped</code>로 센다. 브로커 시험과 실험은 RabbitMQ의 알림 큐 세 개를 비우므로, 직접 띄운 작업자를 쓰는 중이면 먼저 멈춘다)</td>
+<td>알림 시험 (PostgreSQL이나 RabbitMQ가 없으면 해당 시험을 건너뛰고 결과 끝에 <code>skipped</code>로 센다. 브로커 시험과 실험은 시험 환경의 알림 큐 세 개(<code>notify.library_s14_test.*</code>)를 비운다. 서버용 DB로 띄운 작업자의 큐(<code>notify.library_s14.*</code>)는 건드리지 않는다)</td>
 <td><code>python -W ignore -m unittest test_notifications test_notification_service test_notification_api test_smtp_mailer test_pg_queue test_broker -v</code></td>
 </tr>
 <tr>
@@ -1450,13 +1450,13 @@
 <tr>
 <td>도메인</td>
 <td><code>domain.py</code>, <code>ports.py</code></td>
-<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 <code>payments.py</code>(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), <code>resilience.py</code>(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(<code>ports.PaymentGateway</code>와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(<code>ports.TokenVerifier</code>). 14단계부터 <code>notifications.py</code>(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태)와 메일·브로커의 약속(<code>ports.Mailer</code>, <code>ports.MessageBus</code>)</td>
+<td>업무 값과 규칙, 저장소와 도구의 약속. 6단계부터 권한 규칙(관리자만, 본인 또는 관리자만). 7단계부터 필터, 허용하는 정렬, 커서 내용 검사. 9단계부터 <code>ratelimit.py</code>(고정 구간, 미끄러지는 기록, 미끄러지는 칸 근사, 토큰 버킷 계산)와 412·428 오류. 10단계부터 <code>payments.py</code>(결제 상태 기계, 금액 범위, 멱등 키 형식, 요청 지문), <code>resilience.py</code>(재시도 간격, 재시도해도 되는 실패, 회로 차단기), 결제 서비스의 약속(<code>ports.PaymentGateway</code>와 실패 종류). 11단계는 연체일, 연체료, 추천, 본인 또는 관리자 규칙, 토큰 확인의 약속(<code>ports.TokenVerifier</code>). 14단계부터 <code>notifications.py</code>(작업 상태, 중복 막기 열쇠, Message-ID, 메일 내용, 실패 뒤 다음 상태, 현지 달력으로 반납 알림 날짜 고르기)와 메일·브로커의 약속(<code>ports.Mailer</code>, <code>ports.MessageBus</code>)</td>
 <td>대여 한도 같은 업무 규칙, 누가 무엇을 할 수 있는지, 허용하는 정렬 기준, 결제 상태가 바뀔 수 있는 길, 재시도 간격 계산</td>
 </tr>
 <tr>
 <td>인프라</td>
 <td><code>sqlite_repo.py</code>, <code>memory_repo.py</code>, 5단계부터 <code>pg_repo.py</code>와 <code>migrations/</code>, 6단계부터 <code>passwords.py</code>, <code>jwt_codec.py</code>, 7단계부터 <code>cursor_codec.py</code>, 8단계는 마이그레이션 0005, 9단계부터 <code>counter_store.py</code>(메모리, PostgreSQL 카운터)와 마이그레이션 0006, 10단계부터 <code>payment_gateway.py</code>(httpx로 결제 서비스 호출), <code>memory_gateway.py</code>(시험용 가짜 결제 서비스)와 마이그레이션 0007. 11단계는 <code>pg_repo.py</code>와 <code>schema.sql</code>, <code>memory_repo.py</code>, <code>tokens.py</code>(JWT), <code>clock.py</code>(고정 시계), 12단계부터 <code>logging_setup.py</code>(JSON 로그 형식, 요청 번호 붙이기, 가리는 필터)와 서버 실행 설정 <code>log_config.json</code>, 14단계부터 마이그레이션 0010, <code>smtp_mailer.py</code>, <code>memory_mailer.py</code>, <code>rabbit_bus.py</code></td>
-<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(<code>ON CONFLICT DO NOTHING</code>), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(<code>SKIP LOCKED</code>, 임대), 잡은 시도일 때만 끝내기, SMTP 실패 나누기, RabbitMQ 큐·ack·prefetch</td>
+<td>DB 읽기와 쓰기, 잠금과 격리 수준, 표 구조 변경. 6단계부터 비밀번호 해시 계산, JWT 서명과 확인. 7단계부터 목록 SQL(OFFSET, 키셋), 커서 서명과 확인. 10단계부터 멱등 키 행 자리 잡기(<code>ON CONFLICT DO NOTHING</code>), 결제 상태 조건부 변경, httpx 시간 제한 네 가지, 실패를 "보내지 못함·거절·바쁨·결과 모름"으로 나누기. 12단계부터 로그 한 줄의 모양과 비밀 값 가리기, 결제 서비스 호출에 요청 번호 헤더 싣기. 14단계부터 작업 표 잡기(<code>SKIP LOCKED</code>, 임대, 시도 수 상한), 잡은 시도일 때만 임대 늘리기와 끝내기, SMTP 실패 나누기, RabbitMQ 큐(환경마다)·ack·prefetch</td>
 <td>표 구조(마이그레이션 추가), SQL, 잠금 방식, 해시 알고리즘과 설정, 정렬용 인덱스, 결제 서비스 주소와 요청 모양, 상태 코드를 실패 종류로 나누는 규칙</td>
 </tr>
 </tbody>

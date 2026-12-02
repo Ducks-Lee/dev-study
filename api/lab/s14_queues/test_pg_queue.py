@@ -4,6 +4,8 @@
 - SKIP LOCKED: 한 작업자가 잡고 있는 행을 다른 작업자는 기다리지 않고 건너뛴다
 - 작업자 4개가 동시에 돌아도 작업마다 메일 한 통
 - 임대가 끝나면 다시 잡히고, 늦은 작업자는 끝냄을 적지 못한다
+- 시도 수를 다 쓴 작업은 정리 SQL 과 잡기 SQL 사이에 임대가 끝나도 다시 잡히지 않는다
+- 정리 SQL 도 잠긴 행을 기다리지 않는다(SKIP LOCKED)
 - 아웃박스: 작업 넣기가 실패하면 대여도 함께 되돌린다(같은 트랜잭션)
 - 스케줄러 두 대가 동시에 돌아도 대여마다 작업 하나
 - 새 대여의 반납 기한 = 빌린 시각 + 14일(DB 기본값)
@@ -155,6 +157,58 @@ class Queue(unittest.TestCase):
             self.assertEqual(self.repo.claim_jobs("w3", 30, 1), [])
         self.assertEqual(sql("SELECT status, attempts, last_error FROM notification_jobs"), [("dead", 2, "LeaseExpired")])
 
+    def test_lease_expiring_between_sweep_and_claim_is_not_claimed(self):
+        # 2회차 교차검토 1번: 정리 SQL 이 지나간 바로 뒤, 잡기 SQL 전에 임대가 끝나는 순간을 만든다
+        self.enqueue(self.rentals(1))
+        sql("UPDATE notification_jobs SET max_attempts = 2")
+        with self.repo.transaction():
+            self.repo.claim_jobs("w1", 30, 1)
+        sql("UPDATE notification_jobs SET attempts = 2, locked_until = clock_timestamp() + interval '1 hour'")
+        sweep = self.repo._sweep_expired_leases
+
+        def sweep_then_expire():
+            sweep()
+            self.repo._q("UPDATE notification_jobs SET locked_until = clock_timestamp() - interval '1 second'")
+        self.repo._sweep_expired_leases = sweep_then_expire
+        try:
+            with self.repo.transaction():
+                self.assertEqual(self.repo.claim_jobs("w2", 30, 1), [])   # 고치기 전에는 attempts 3 으로 잡혔다
+        finally:
+            del self.repo._sweep_expired_leases
+        self.assertEqual(sql("SELECT status, attempts FROM notification_jobs"), [("running", 2)])
+        with self.repo.transaction():
+            self.assertEqual(self.repo.claim_jobs("w3", 30, 1), [])       # 다음 정리에서 실패 보관함으로 간다
+        self.assertEqual(sql("SELECT status, last_error FROM notification_jobs"), [("dead", "LeaseExpired")])
+
+    def test_sweep_skips_locked_rows(self):
+        # 2회차 교차검토 7번: 시도를 다 쓴 만료 행을 다른 세션이 잠그고 있어도, 정리 SQL 이 기다리지 않고 다른 작업을 잡는다
+        stuck, other = self.rentals(2)
+        self.enqueue([stuck])
+        sql("UPDATE notification_jobs SET status = 'running', attempts = 5, max_attempts = 5, locked_by = 'w0', "
+            "locked_until = clock_timestamp() - interval '1 second'")
+        self.enqueue([other])
+        with psycopg.connect(database_url()) as holder:
+            holder.execute("SELECT 1 FROM notification_jobs WHERE rental_id = %s FOR UPDATE", (stuck,))
+            started = time.monotonic()
+            with self.repo.transaction():
+                self.repo._q("SET LOCAL lock_timeout = '2s'")
+                got = self.repo.claim_jobs("w1", 30, 1)
+            waited = time.monotonic() - started
+            holder.rollback()
+        self.assertEqual([j.rental_id for j in got], [other])
+        self.assertLess(waited, 1.0)
+
+    def test_extend_lease_only_for_my_attempt(self):
+        self.enqueue(self.rentals(1))
+        with self.repo.transaction():
+            [job] = self.repo.claim_jobs("w1", 0.05, 1)
+        time.sleep(0.1)                                                   # 임대가 끝났지만 아무도 다시 잡지 않았다
+        with self.repo.transaction():
+            self.assertTrue(self.repo.extend_lease(job.id, "w1", job.attempts, 30))
+            self.assertEqual(self.repo.claim_jobs("w2", 30, 1), [])       # 늘린 임대라 다른 작업자가 잡지 못한다
+            self.assertFalse(self.repo.extend_lease(job.id, "w2", job.attempts, 30))
+            self.assertFalse(self.repo.extend_lease(job.id, "w1", job.attempts + 1, 30))
+
     def test_outbox_rolls_back_rental_with_job(self):
         library = LibraryService(self.repo, outbox=True, job_max_attempts=99)  # 표의 제약(1–20)을 어겨 작업 넣기가 실패한다
         with self.assertRaises(psycopg.errors.CheckViolation):
@@ -165,7 +219,9 @@ class Queue(unittest.TestCase):
 
     def test_concurrent_schedulers_one_job_per_rental(self):
         ids = self.rentals(20)
-        sql("UPDATE rentals SET due_at = now() + interval '12 hours' WHERE id = ANY(%s)", (ids,))
+        # 현지(한국) 날짜로 "내일" 정오. 언제 돌려도 스케줄러가 고르는 기한이다
+        sql("""UPDATE rentals SET due_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') + interval '1 day 12 hours')
+                                            AT TIME ZONE 'Asia/Seoul' WHERE id = ANY(%s)""", (ids,))
         barrier = threading.Barrier(4)
         created = []
 

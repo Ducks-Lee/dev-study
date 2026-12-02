@@ -319,7 +319,7 @@ class MemoryRepository:
     def rentals_due_between(self, start, end):
         self._count()
         return [(r.id, r.member_id, self.due[r.id]) for r in sorted(self.rentals.values(), key=lambda r: r.id)
-                if not r.returned and start <= self.due[r.id] < end]
+                if not r.returned and start < self.due[r.id] < end]
 
     def enqueue_job(self, kind, dedupe_key, member_id, rental_id, payload, max_attempts, run_at=None):
         self._count()
@@ -329,7 +329,7 @@ class MemoryRepository:
                 return found, False
             now = self.now()
             job = Job(self._new_id("job"), kind, dedupe_key, member_id, rental_id, dict(payload), QUEUED, 0, max_attempts,
-                      run_at or now, created_at=now)
+                      run_at or now, created_at=now, updated_at=now)
             self.jobs[job.id] = job
             return job, True
 
@@ -341,21 +341,32 @@ class MemoryRepository:
         self._count()
         with self.lock:
             now = self.now()
-            for j in list(self.jobs.values()):  # PgRepository.claim_jobs 와 같다: 임대가 끝났는데 시도 수를 다 쓴 작업은 실패 보관함
+            for j in list(self.jobs.values()):  # PgRepository._sweep_expired_leases 와 같다: 임대가 끝났는데 시도 수를 다 쓴 작업은 실패 보관함
                 if j.status == RUNNING and j.locked_until is not None and j.locked_until < now and j.attempts >= j.max_attempts:
                     self.jobs[j.id] = replace(j, status=DEAD, last_error="LeaseExpired", locked_by=None, locked_until=None,
-                                              finished_at=now)
+                                              finished_at=now, updated_at=now)
             ready = sorted((j for j in self.jobs.values()
-                            if (j.status == QUEUED and j.run_at <= now)
-                            or (j.status == RUNNING and j.locked_until is not None and j.locked_until < now)),
+                            if ((j.status == QUEUED and j.run_at <= now)
+                                or (j.status == RUNNING and j.locked_until is not None and j.locked_until < now))
+                            and j.attempts < j.max_attempts),
                            key=lambda j: (j.run_at, j.id))[:limit]
             taken = []
             for j in ready:
                 new = replace(j, status=RUNNING, attempts=j.attempts + 1, locked_by=worker,
-                              locked_until=now + timedelta(seconds=lease_seconds))
+                              locked_until=now + timedelta(seconds=lease_seconds), updated_at=now)
                 self.jobs[j.id] = new
                 taken.append(new)
             return taken
+
+    def extend_lease(self, job_id, worker, attempt, lease_seconds) -> bool:
+        self._count()
+        with self.lock:
+            j = self._mine(job_id, worker, attempt)
+            if j is None:
+                return False
+            now = self.now()
+            self.jobs[job_id] = replace(j, locked_until=now + timedelta(seconds=lease_seconds), updated_at=now)
+            return True
 
     def _mine(self, job_id, worker, attempt) -> Job | None:
         j = self.jobs.get(job_id)
@@ -363,13 +374,14 @@ class MemoryRepository:
             return None
         return j
 
-    def finish_job(self, job_id, worker, attempt, sent_key, message_id) -> bool:
+    def finish_job(self, job_id, worker, attempt, sent_key, message_id, note=None) -> bool:
         self._count()
         with self.lock:
             j = self._mine(job_id, worker, attempt)
             if j is None:
                 return False
-            self.jobs[job_id] = replace(j, status=DONE, locked_by=None, locked_until=None, finished_at=self.now(), last_error=None)
+            self.jobs[job_id] = replace(j, status=DONE, locked_by=None, locked_until=None, finished_at=self.now(), last_error=note,
+                                        updated_at=self.now())
             if sent_key is not None:
                 self.sent.setdefault(sent_key, message_id)
             return True
@@ -388,16 +400,38 @@ class MemoryRepository:
         self._count()
         return dedupe_key in self.sent
 
-    def jobs_to_publish(self, limit: int):
+    def jobs_to_publish(self, limit: int, republish_after: float):
         self._count()
         now = self.now()
-        return sorted((j for j in self.jobs.values() if j.status == QUEUED and j.run_at <= now), key=lambda j: (j.run_at, j.id))[:limit]
+        stale = now - timedelta(seconds=republish_after)
+        return sorted((j for j in self.jobs.values()
+                       if (j.status == QUEUED and j.run_at <= now)
+                       or (j.status == PUBLISHED and j.updated_at is not None and j.updated_at < stale)),
+                      key=lambda j: (j.run_at, j.id))[:limit]
 
     def mark_published(self, job_id: int) -> None:
         self._count()
         j = self.jobs.get(job_id)
-        if j is not None and j.status == QUEUED:
-            self.jobs[job_id] = replace(j, status=PUBLISHED, attempts=j.attempts + 1)
+        if j is not None and j.status in (QUEUED, PUBLISHED):
+            self.jobs[job_id] = replace(j, status=PUBLISHED, updated_at=self.now())
+
+    def begin_delivery(self, job_id: int, dedupe_key: str):
+        self._count()
+        with self.lock:
+            j = self.jobs.get(job_id)
+            if j is None or j.dedupe_key != dedupe_key or j.status != PUBLISHED or j.attempts >= j.max_attempts:
+                return None
+            new = replace(j, attempts=j.attempts + 1, updated_at=self.now())
+            self.jobs[job_id] = new
+            return new
+
+    def skip_job(self, job_id: int, reason: str) -> None:
+        self._count()
+        j = self.jobs.get(job_id)
+        if j is not None and j.status not in (DONE, DEAD):
+            now = self.now()
+            self.jobs[job_id] = replace(j, status=DONE, last_error=reason, locked_by=None, locked_until=None,
+                                        finished_at=now, updated_at=now)
 
     def mark_done_by_key(self, dedupe_key: str, message_id: str) -> bool:
         self._count()

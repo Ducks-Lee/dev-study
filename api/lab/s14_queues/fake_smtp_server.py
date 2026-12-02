@@ -5,7 +5,8 @@
 - --fail-first N:  처음 N 통은 451(잠시 받지 않음)로 답한다
 - --reject 주소:   이 받는 사람은 550(받는 사람 없음)
 - 늦게 답하는 동안 보내는 쪽이 연결을 끊으면(프로세스가 죽으면) 그 메일은 받지 않은 것으로 친다
-- --dedupe:        같은 Message-ID 를 두 번째로 받으면 250 으로 답하되 기록하지 않는다(받는 쪽이 Message-ID 로 중복을 거르는 경우).
+- --dedupe:        같은 (받는 사람, Message-ID) 를 두 번째로 받으면 250 으로 답하되 기록하지 않는다(받는 쪽이 Message-ID 로 중복을 거르는 경우).
+                   Message-ID 는 (환경 이름, 작업 열쇠)로 만들므로 DB 가 다르면 열쇠가 같아도 거르지 않는다.
                    실제 메일 서버가 이렇게 하는지는 서버마다 다르다(이 예제가 확인한 것은 없다)
 
 실행: python fake_smtp_server.py --port 8279 [--delay 0.5] [--log mail.jsonl]
@@ -84,7 +85,8 @@ class Handler:
                 self.box.aborted += 1
                 self._log("aborted", mid, envelope, msg, job, False)
                 return "421 연결이 끊겼습니다"
-            dup = any(m.message_id == mid for m in self.box.messages)
+            # 중복은 (받는 사람, Message-ID) 가 같을 때다. Message-ID 에는 환경(DB) 이름이 섞여 있어 환경이 다르면 다른 메일로 본다
+            dup = any(m.message_id == mid and m.to == list(envelope.rcpt_tos) for m in self.box.messages)
             if dup and self.box.dedupe:
                 self.box.dropped += 1
                 self._log("dropped", mid, envelope, msg, job, True)

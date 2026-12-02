@@ -253,44 +253,128 @@ class Inline(Base):
         self.assertEqual(self.svc.deliver_now(rental2.id), "failed")  # 다시 보내 줄 작업이 없다
 
 
+class Bus:
+    def __init__(self):
+        self.published = []
+
+    def publish(self, job):
+        self.published.append(job.id)
+
+
 class Broker(Base):
     """④ 소비자의 판단(브로커 없이). 실제 RabbitMQ 는 test_broker 가 본다."""
 
-    def test_on_delivery_actions(self):
+    def published_job(self):
         rental = self.rent()
-        job = self.job_of(n.confirmation_key(rental.id))
-        self.mailer.temporary_failures = 1
-        self.assertEqual(self.svc.on_delivery(job.id, 1), ("retry", 1.0))
-        self.assertEqual(self.svc.on_delivery(job.id, 2), ("ack", 0.0))
-        self.assertEqual(self.svc.on_delivery(job.id, 3), ("ack", 0.0))  # 다시 받아도 보냄 기록이 있어 보내지 않는다
-        self.assertEqual(self.mailer.calls, 2)
-        self.assertEqual(self.job_of(job.dedupe_key).status, n.DONE)
+        self.svc.relay_once(Bus())
+        return self.job_of(n.confirmation_key(rental.id))
 
-    def test_copy_of_dead_job_is_not_sent(self):
-        rental = self.rent()
-        job = self.job_of(n.confirmation_key(rental.id))
+    def test_on_delivery_actions(self):
+        job = self.published_job()
+        self.assertEqual(job.attempts, 0)                  # 중계는 시도 수를 올리지 않는다
+        self.mailer.temporary_failures = 1
+        self.assertEqual(self.svc.on_delivery(job.id, job.dedupe_key), ("retry", 1.0))
+        self.assertEqual(self.svc.on_delivery(job.id, job.dedupe_key), ("ack", 0.0))
+        self.assertEqual(self.svc.on_delivery(job.id, job.dedupe_key), ("ack", 0.0))  # 다시 받아도 보냄 기록이 있어 보내지 않는다
+        self.assertEqual(self.mailer.calls, 2)
+        self.assertEqual((self.job_of(job.dedupe_key).status, self.job_of(job.dedupe_key).attempts), (n.DONE, 2))
+
+    def test_copy_of_dead_job_goes_to_dead_queue(self):
+        # 2회차 교차검토 3번: DB 에 dead 를 적은 뒤 nack 전에 소비자가 죽으면, 다시 받은 사본이 실패 보관함 큐에 남을 유일한 메시지다
+        job = self.published_job()
         self.repo.jobs[job.id] = replace(job, status=n.DEAD)
-        self.assertEqual(self.svc.on_delivery(job.id, 1), ("ack", 0.0))
+        self.assertEqual(self.svc.on_delivery(job.id, job.dedupe_key), ("dead", 0.0))
         self.assertEqual(self.mailer.calls, 0)
 
-    def test_on_delivery_dead(self):
-        rental = self.rent()
-        job = self.job_of(n.confirmation_key(rental.id))
+    def test_temporary_failures_until_dead(self):
+        job = self.published_job()
         self.mailer.temporary_failures = 99
-        self.assertEqual(self.svc.on_delivery(job.id, job.max_attempts)[0], "dead")
-        self.assertEqual(self.job_of(job.dedupe_key).status, n.DEAD)
+        actions = [self.svc.on_delivery(job.id, job.dedupe_key)[0] for _ in range(job.max_attempts)]
+        self.assertEqual(actions, ["retry"] * (job.max_attempts - 1) + ["dead"])   # 첫 시도 포함 5회
+        self.assertEqual((self.mailer.calls, self.job_of(job.dedupe_key).status), (job.max_attempts, n.DEAD))
+
+    def test_crash_while_processing_still_counts(self):
+        # 2회차 교차검토 2번: 보낸 뒤 기록 전에 소비자가 죽으면 브로커는 같은 메시지를 다시 준다. 시도 수는 DB 에서 세므로 상한에서 멈춘다
+        job = self.published_job()
+
+        def crash(_):
+            raise Crash()
+        self.svc.hooks["after_send"] = crash
+        for _ in range(job.max_attempts):
+            with self.assertRaises(Crash):
+                self.svc.on_delivery(job.id, job.dedupe_key)
+        self.assertEqual(self.svc.on_delivery(job.id, job.dedupe_key), ("dead", 0.0))
+        after = self.job_of(job.dedupe_key)
+        self.assertEqual((self.mailer.calls, after.status, after.attempts, after.last_error),
+                         (job.max_attempts, n.DEAD, job.max_attempts, "AttemptsExhausted"))
+
+    def test_message_for_other_db_is_rejected(self):
+        # 2회차 교차검토 4번: 번호는 같아도 열쇠가 다르면 다른 DB 의 작업이다. 이 DB 의 작업을 건드리지 않는다
+        job = self.published_job()
+        self.assertEqual(self.svc.on_delivery(job.id, "rental-confirmation:다른DB"), ("reject", 0.0))
+        self.assertEqual(self.svc.on_delivery(999, job.dedupe_key), ("reject", 0.0))
+        self.assertEqual((self.mailer.calls, self.job_of(job.dedupe_key)), (0, job))
+
+    def test_copy_before_published_is_dropped(self):
+        rental = self.rent()
+        job = self.job_of(n.confirmation_key(rental.id))   # 중계가 published 를 커밋하지 못했다(queued 그대로)
+        self.assertEqual(self.svc.on_delivery(job.id, job.dedupe_key), ("ack", 0.0))
+        self.assertEqual((self.mailer.calls, self.job_of(job.dedupe_key).status), (0, n.QUEUED))
 
     def test_relay_marks_published(self):
-        published = []
-
-        class Bus:
-            def publish(self, job):
-                published.append(job.id)
+        bus = Bus()
         self.rent()
         self.rent(book=2)
-        self.assertEqual(self.svc.relay_once(Bus()), 2)
-        self.assertEqual(self.svc.relay_once(Bus()), 0)
+        self.assertEqual(self.svc.relay_once(bus), 2)
+        self.assertEqual(self.svc.relay_once(bus), 0)
         self.assertEqual(sorted(self.repo.job_counts().items()), [("published", 2)])
+
+    def test_relay_republishes_stale_published(self):
+        # 2회차 교차검토 6번: published 로 적은 뒤 오래 변화가 없으면(브로커에서 메시지를 잃었을 수 있다) 다시 넘긴다
+        bus = Bus()
+        job = self.published_job()
+        self.clock.advance(self.svc.republish_after - 1)
+        self.assertEqual(self.svc.relay_once(bus), 0)
+        self.clock.advance(2)
+        self.assertEqual((self.svc.relay_once(bus), bus.published), (1, [job.id]))
+        self.assertEqual(self.svc.relay_once(bus), 0)       # 다시 넘긴 시각부터 다시 센다
+        self.assertEqual(self.job_of(job.dedupe_key).attempts, 0)
+
+    def test_republish_after_must_exceed_backoff_cap(self):
+        with self.assertRaises(ValueError):
+            NotificationService(self.repo, self.mailer, backoff_cap=60, republish_after=60)
+
+
+class SendTime(Base):
+    """보내기 직전 확인: 임대(2회차 교차검토 5번)와 반납 알림이 아직 맞는지(8번)."""
+
+    def test_batch_tail_extends_lease_or_yields(self):
+        r1, r2 = self.rent(), self.rent(book=2)
+        with self.repo.transaction():
+            first, second = self.repo.claim_jobs("w1", 30, 2)        # 묶음으로 둘을 잡았다
+        self.clock.advance(31)                                       # 차례를 기다리는 동안 임대가 끝났다
+        self.assertEqual(self.svc.run_once("w2", 1), [(first.id, "sent")])   # 다른 작업자가 첫째를 다시 잡아 보냄
+        self.assertEqual(self.svc._process(first, "w1"), "lost_lease")      # 늦은 작업자는 보내지 않는다
+        self.assertEqual(self.svc._process(second, "w1"), "sent")           # 아무도 다시 잡지 않은 둘째는 임대를 늘려 보낸다
+        self.assertEqual(self.mailer.calls, 2)
+
+    def test_returned_or_moved_reminder_is_skipped(self):
+        rental = self.rent()
+        job, _ = self.svc.request_reminder(A, rental.id)
+        self.library.return_rental(A, rental.id)
+        results = dict(self.svc.run_once("w1", 10))
+        self.assertEqual(results[job.id], "skipped")
+        self.assertEqual(self.mailer.count(n.message_id(job.dedupe_key)), 0)
+        self.assertEqual(self.job_of(job.dedupe_key).last_error, "Skipped:returned")
+
+    def test_reminder_past_due_is_skipped_in_broker_path(self):
+        rental = self.rent()
+        job, _ = self.svc.request_reminder(A, rental.id)
+        self.svc.relay_once(Bus())
+        self.clock.advance(timedelta(days=15).total_seconds())       # 작업이 밀리는 사이 기한이 지났다
+        self.assertEqual(self.svc.on_delivery(job.id, job.dedupe_key), ("ack", 0.0))
+        self.assertEqual(self.mailer.count(n.message_id(job.dedupe_key)), 0)
+        self.assertEqual(self.job_of(job.dedupe_key).last_error, "Skipped:not-due")
 
 
 if __name__ == "__main__":

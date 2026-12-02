@@ -13,6 +13,9 @@
 - BOOKS_JOB_MAX_ATTEMPTS: 작업 하나의 최대 시도 수(기본 5, 1–20). 넘으면 실패 보관함(dead)
 - BOOKS_JOB_LEASE:        작업자가 잡은 작업의 임대 시간(초, 기본 30). 이 안에 끝내지 못하면 다른 작업자가 다시 잡는다
 - BOOKS_JOB_BACKOFF_BASE, BOOKS_JOB_BACKOFF_CAP: 다시 넣는 간격(초, 기본 1과 60. 1, 2, 4… 에 전체 지터)
+- BOOKS_NOTIFY_TZ:        날짜를 세는 현지 달력(기본 Asia/Seoul). 반납 알림은 이 달력으로 "기한 전날"에 보내고, 메일의 날짜도 이 달력이다
+- BOOKS_NOTIFY_ENV:       환경 이름(기본: DB 이름). 브로커 큐 이름(notify.<환경>.jobs)과 Message-ID 를 환경마다 나눈다
+- BOOKS_JOB_REPUBLISH_AFTER: 브로커 방식에서 published 로 적은 뒤 이 초 동안 변화가 없으면 중계가 다시 넘긴다(기본 300, BACKOFF_CAP 보다 커야 함)
 
 13단계: API 보안 전체 점검(OWASP API Security Top 10 2023 기준)
 - 권한 표(access.py): 앱을 만들 때 모든 주소가 표에 있는지 확인하고(없으면 멈춤), OpenAPI 에 x-access 로 적는다
@@ -141,6 +144,7 @@ from .http_policy import LIST_ETAG_MODES, HttpPolicy
 from .jwt_codec import JwtCodec
 from .passwords import Argon2Hasher
 from .payment_service import PaymentService
+from . import notifications as notifications_domain
 from .notification_service import MODES as NOTIFY_MODES, NotificationService
 from .ports import PasswordHasher, StorageNotReady
 from .resilience import STRATEGIES, CircuitBreaker, RetryPolicy
@@ -423,6 +427,16 @@ class NotifySettings:
     lease: float
     backoff_base: float
     backoff_cap: float
+    tz_name: str
+    env: str
+    republish_after: float
+
+
+def _default_env() -> str:
+    # DB 주소에서 DB 이름만 꺼낸다(주소에는 비밀번호가 들어 있으므로 주소 자체는 쓰지 않는다)
+    from urllib.parse import urlsplit
+    from .pg_repo import database_url
+    return urlsplit(database_url()).path.lstrip("/").lower() or notifications_domain.DEFAULT_ENV
 
 
 def notify_settings_from_env() -> NotifySettings:
@@ -436,16 +450,32 @@ def notify_settings_from_env() -> NotifySettings:
     attempts = int(_positive_number("BOOKS_JOB_MAX_ATTEMPTS", "5", integer=True))
     if attempts > 20:
         raise RuntimeError("BOOKS_JOB_MAX_ATTEMPTS 는 1–20 이어야 한다")
+    tz_name = os.environ.get("BOOKS_NOTIFY_TZ", notifications_domain.DEFAULT_TZ)
+    try:
+        notifications_domain.zone(tz_name)
+    except (ValueError, KeyError, OSError) as e:
+        raise RuntimeError(f"BOOKS_NOTIFY_TZ 는 시간대 이름(예: Asia/Seoul)이어야 한다(지금 {tz_name!r})") from e
+    env = os.environ.get("BOOKS_NOTIFY_ENV") or _default_env()
+    try:
+        notifications_domain.check_env(env)
+    except ValueError as e:
+        raise RuntimeError(f"BOOKS_NOTIFY_ENV 는 소문자·숫자·_·- 로 1–40자여야 한다(지금 {env!r})") from e
+    cap = _positive_number("BOOKS_JOB_BACKOFF_CAP", "60")
+    republish = _positive_number("BOOKS_JOB_REPUBLISH_AFTER", "300")
+    if republish <= cap:
+        raise RuntimeError("BOOKS_JOB_REPUBLISH_AFTER 는 BOOKS_JOB_BACKOFF_CAP 보다 커야 한다(다시 시도를 기다리는 작업을 잃은 것으로 보지 않게)")
     return NotifySettings(mode, host, port, _positive_number("BOOKS_SMTP_TIMEOUT", "5"), attempts,
                           _positive_number("BOOKS_JOB_LEASE", "30"), _positive_number("BOOKS_JOB_BACKOFF_BASE", "1"),
-                          _positive_number("BOOKS_JOB_BACKOFF_CAP", "60"))
+                          cap, tz_name, env, republish)
 
 
 def build_notification_service(settings: NotifySettings, repo, hide_foreign: bool) -> NotificationService:
     from .smtp_mailer import SmtpMailer
     return NotificationService(repo, SmtpMailer(settings.smtp_host, settings.smtp_port, settings.smtp_timeout),
                                hide_foreign=hide_foreign, max_attempts=settings.max_attempts, lease_seconds=settings.lease,
-                               backoff_base=settings.backoff_base, backoff_cap=settings.backoff_cap, mode=settings.mode)
+                               backoff_base=settings.backoff_base, backoff_cap=settings.backoff_cap, mode=settings.mode,
+                               env=settings.env, tz=notifications_domain.zone(settings.tz_name),
+                               republish_after=settings.republish_after)
 
 
 def build_services_from_env() -> Services:

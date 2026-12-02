@@ -4,21 +4,26 @@
 - 작업(Job)의 모양과 상태: queued(기다림) → running(작업자가 잡음) → done(끝) / dead(실패 보관함)
   브로커 방식(④)은 queued → published(브로커로 넘김) → done / dead 다
 - 중복 막기 열쇠(dedupe_key): 같은 일을 두 번 넣어도 작업이 하나만 생기게 하는 이름. 대여 확인은 대여 번호마다 하나,
-  반납 알림은 (대여 번호, 반납 기한 날짜)마다 하나다
-- 메일 한 통의 Message-ID: 열쇠에서 만든다. 같은 작업을 다시 보내면 같은 Message-ID 가 붙어, 받는 쪽이 중복을 알아볼 수 있다
+  반납 알림은 (대여 번호, 현지 달력의 반납 기한 날짜)마다 하나다
+- 메일 한 통의 Message-ID: (환경 이름, 열쇠)에서 만든다. 같은 작업을 다시 보내면 같은 Message-ID 가 붙어, 받는 쪽이 중복을 알아볼 수 있다.
+  환경(DB)이 다르면 열쇠가 같아도 Message-ID 가 다르다
+- 날짜는 현지 달력(기본 Asia/Seoul)으로 본다. 반납 알림은 "기한 전날"(현지 날짜)에 보내고, 열쇠와 메일에 적는 날짜도 현지 날짜다
 - 실패 뒤 다음 상태: 다시 해 볼 만한 실패(일시적)는 늘어나는 간격(전체 지터)을 두고 다시 넣고, 최대 시도 수를 넘거나
   다시 해도 같은 결과일 실패(영구적)는 실패 보관함(dead)으로 보낸다
-- 반납 하루 전 알림을 보낼 대여를 고르는 시간 창
+- 반납 하루 전 알림을 보낼 대여를 고르는 시간 창, 보내기 직전에 그 알림이 아직 맞는지(반납했거나 기한이 지났거나 바뀌었으면 보내지 않음)
 """
 
 import hashlib
 import math
 import random
+import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, tzinfo
+from zoneinfo import ZoneInfo
 
 LOAN_DAYS = 14                     # 대여 기간. 반납 기한 = 빌린 시각 + 14일
-REMIND_BEFORE = timedelta(days=1)  # 반납 하루 전에 알린다
+DEFAULT_TZ = "Asia/Seoul"         # 날짜를 셀 현지 달력. 설정 BOOKS_NOTIFY_TZ 로 바꾼다
+DEFAULT_ENV = "local"              # Message-ID 를 나누는 환경 이름의 기본값(서버는 DB 이름을 쓴다)
 
 KINDS = ("rental_confirmation", "due_reminder")
 QUEUED, RUNNING, PUBLISHED, DONE, DEAD = "queued", "running", "published", "done", "dead"
@@ -43,6 +48,7 @@ class Job:
     last_error: str | None = None
     created_at: datetime | None = None
     finished_at: datetime | None = None
+    updated_at: datetime | None = None     # 마지막으로 바뀐 시각. 브로커로 넘긴 뒤 오래 그대로인 작업을 다시 넘길 때 본다
 
 
 @dataclass(frozen=True)
@@ -62,41 +68,71 @@ def confirmation_key(rental_id: int) -> str:
     return f"rental-confirmation:{rental_id}"
 
 
-def _day(at: datetime) -> str:
-    """날짜는 UTC 기준으로 적는다. DB 드라이버가 돌려주는 시간대가 달라도 같은 열쇠가 나오게 한다."""
-    return at.astimezone(timezone.utc).date().isoformat()
+ENV_PATTERN = re.compile(r"[a-z0-9_-]{1,40}")
 
 
-def reminder_key(rental_id: int, due_at: datetime) -> str:
-    """스케줄러가 넣는 반납 하루 전 알림. (대여, 반납 기한 날짜)마다 하나. 기한이 바뀌면(연장) 새 알림이 생긴다."""
-    return f"due-reminder:{rental_id}:{_day(due_at)}"
+def check_env(env: str) -> str:
+    """환경 이름(브로커 큐 이름과 Message-ID 에 들어간다)은 소문자·숫자·_·- 로 1–40자."""
+    if not isinstance(env, str) or not ENV_PATTERN.fullmatch(env):
+        raise ValueError("환경 이름은 소문자·숫자·_·- 로 1–40자")
+    return env
 
 
-def notice_key(rental_id: int, due_at: datetime) -> str:
+def zone(name: str = DEFAULT_TZ) -> tzinfo:
+    return ZoneInfo(name)
+
+
+def local_day(at: datetime, tz: tzinfo) -> date:
+    """현지 달력의 날짜. DB 드라이버가 돌려주는 시간대가 달라도 같은 날짜가 나온다."""
+    return at.astimezone(tz).date()
+
+
+def reminder_key(rental_id: int, due_at: datetime, tz: tzinfo) -> str:
+    """스케줄러가 넣는 반납 하루 전 알림. (대여, 현지 기한 날짜)마다 하나. 기한 날짜가 바뀌면(연장) 열쇠도 바뀌어 새 알림이 생긴다.
+    같은 날짜 안에서 시각만 바뀌면 열쇠는 그대로다(메일에 적는 것이 날짜뿐이라 다시 보낼 이유가 없다)."""
+    return f"due-reminder:{rental_id}:{local_day(due_at, tz).isoformat()}"
+
+
+def notice_key(rental_id: int, due_at: datetime, tz: tzinfo) -> str:
     """회원이 직접 누른 반납 기한 안내(POST /rentals/{id}/reminders). 스케줄러 알림과 열쇠를 나눈다.
     같이 쓰면 대여 첫날 누른 안내("기한은 ○일입니다") 때문에 정작 하루 전 알림이 나가지 않는다.
-    (대여, 반납 기한 날짜)마다 하나라 여러 번 눌러도 한 통이다."""
-    return f"due-notice:{rental_id}:{_day(due_at)}"
+    (대여, 현지 기한 날짜)마다 하나라 여러 번 눌러도 한 통이다."""
+    return f"due-notice:{rental_id}:{local_day(due_at, tz).isoformat()}"
 
 
-def message_id(dedupe_key: str) -> str:
-    """메일 머리의 Message-ID. 같은 열쇠면 늘 같은 값이다(RFC 5322 3.6.4절 모양: <왼쪽@오른쪽>).
+def message_id(dedupe_key: str, env: str = DEFAULT_ENV) -> str:
+    """메일 머리의 Message-ID. 같은 (환경, 열쇠)면 늘 같은 값이다(RFC 5322 3.6.4절 모양: <왼쪽@오른쪽>).
+    환경을 넣는 까닭: DB 가 다르면 대여 번호가 같아도 다른 메일이다. 받는 쪽이 이것을 같은 메일로 거르면 안 된다.
     오른쪽은 실제로 쓰지 않는 이름(.invalid, RFC 2606)이다."""
-    return f"<{hashlib.sha256(dedupe_key.encode()).hexdigest()[:32]}@library.invalid>"
+    return f"<{hashlib.sha256(f'{env}/{dedupe_key}'.encode()).hexdigest()[:32]}@library.invalid>"
 
 
 def due_at(rented_at: datetime) -> datetime:
     return rented_at + timedelta(days=LOAN_DAYS)
 
 
-def reminder_window(now: datetime) -> tuple[datetime, datetime]:
-    """지금 알림을 넣어야 하는 반납 기한의 범위 [now, now + 하루). 기한이 이미 지난 대여는 고르지 않는다(연체 알림은 다른 일이다).
+def reminder_window(now: datetime, tz: tzinfo) -> tuple[datetime, datetime]:
+    """지금 반납 알림을 넣을 반납 기한의 범위 (now, 모레 0시) — 현지 달력으로 기한이 "내일"인 대여가 대상이다.
+    기한이 "오늘"인데 아직 지나지 않은 대여도 들어간다: 어제 스케줄러가 돌지 못했으면 오늘 따라잡는다.
+    이미 지난 기한은 고르지 않는다(연체 알림은 다른 일이다).
     스케줄러가 몇 번을 돌아도 같은 대여는 열쇠가 같아 작업이 하나만 생긴다."""
-    return now, now + REMIND_BEFORE
+    today = local_day(now, tz)
+    return now, datetime.combine(today + timedelta(days=2), time(0), tz)
 
 
-def render(kind: str, payload: dict, member_name: str, email: str, title: str, due: datetime, dedupe_key: str) -> Email:
-    """작업 하나를 메일 한 통으로 바꾼다. 모르는 종류나 서식이면 InvalidPayload(영구 실패)."""
+def reminder_still_due(due: datetime | None, returned: bool, payload: dict, now: datetime, tz: tzinfo) -> bool:
+    """반납 알림을 지금 보내도 되는가. 작업을 넣은 뒤 보내기 전까지 사정이 바뀔 수 있다(작업이 밀리거나 다시 시도하는 동안).
+    반납했거나, 기한이 이미 지났거나, 기한 날짜가 작업을 넣을 때와 달라졌으면 보내지 않는다(새 날짜의 알림은 스케줄러가 새로 넣는다)."""
+    if returned or due is None or due <= now:
+        return False
+    expected = payload.get("due_date")
+    return expected is None or expected == local_day(due, tz).isoformat()
+
+
+def render(kind: str, payload: dict, member_name: str, email: str, title: str, due: datetime, dedupe_key: str,
+           now: datetime, tz: tzinfo, env: str = DEFAULT_ENV) -> Email:
+    """작업 하나를 메일 한 통으로 바꾼다. 날짜는 현지 달력으로 적는다. 모르는 종류나 서식이면 InvalidPayload(영구 실패).
+    하루 전 알림의 제목은 보내는 날 기준으로 "내일"/"오늘"을 고른다(어제 못 보내 오늘 따라잡은 알림에 "내일"이라 쓰지 않게)."""
     if kind not in KINDS:
         raise InvalidPayload(f"모르는 작업 종류: {kind!r}")
     template = payload.get("template", kind)
@@ -104,7 +140,8 @@ def render(kind: str, payload: dict, member_name: str, email: str, title: str, d
         raise InvalidPayload(f"작업 종류({kind})와 서식({template!r})이 맞지 않는다")
     if not email or "@" not in email or any(c in email for c in "\r\n"):
         raise InvalidPayload("받는 사람 주소가 메일 주소 모양이 아니다")
-    day = _day(due)
+    due_day = local_day(due, tz)
+    day = due_day.isoformat()
     if kind == "rental_confirmation":
         subject = f"[도서관] '{title}' 대여 확인"
         body = f"{member_name}님, '{title}'을(를) 빌렸습니다. 반납 기한은 {day}입니다."
@@ -112,9 +149,11 @@ def render(kind: str, payload: dict, member_name: str, email: str, title: str, d
         subject = f"[도서관] '{title}' 반납 기한 안내"
         body = f"{member_name}님, '{title}'의 반납 기한은 {day}입니다."
     else:
-        subject = f"[도서관] '{title}' 반납 기한이 내일입니다"
+        days_left = (due_day - local_day(now, tz)).days
+        when = {0: "오늘", 1: "내일"}.get(days_left, day)
+        subject = f"[도서관] '{title}' 반납 기한이 {when}입니다"
         body = f"{member_name}님, '{title}'의 반납 기한은 {day}입니다. 기한을 넘기면 연체료가 붙습니다."
-    return Email(email, subject, body, message_id(dedupe_key), {"X-Library-Job": dedupe_key})
+    return Email(email, subject, body, message_id(dedupe_key, env), {"X-Library-Job": dedupe_key})
 
 
 def backoff(attempt: int, base: float, cap: float, rng=random.random) -> float:

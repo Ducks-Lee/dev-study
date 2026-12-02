@@ -34,7 +34,8 @@ class MemoryMailer:
         if self.delay:
             time.sleep(self.delay)
         with self.lock:
-            if self.dedupe and any(e.message_id == email.message_id for e in self.sent):
+            # 받는 쪽 중복 거르기: (받는 사람, Message-ID) 가 같으면 한 통으로 본다(fake_smtp_server 와 같은 범위)
+            if self.dedupe and any(e.message_id == email.message_id and e.to == email.to for e in self.sent):
                 return
             self.sent.append(email)
 

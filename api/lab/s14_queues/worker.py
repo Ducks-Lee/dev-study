@@ -10,6 +10,7 @@
 --crash-after-record N: (broker 만) N 번째 메일의 보냄 기록을 남긴 직후, ack 전에 끝낸다
 
 DB 는 BOOKS_DATABASE_URL, 메일 서버는 BOOKS_SMTP_HOST·BOOKS_SMTP_PORT(이 컴퓨터만), 브로커는 127.0.0.1:BOOKS_BROKER_PORT(5770).
+브로커 큐 이름은 환경마다 다르다(notify.<BOOKS_NOTIFY_ENV, 기본 DB 이름>.jobs).
 끝나면 마지막 줄에 결과 수를 JSON 한 줄로 찍는다.
 """
 
@@ -29,11 +30,11 @@ from layered.smtp_mailer import SmtpMailer
 
 def build_service(args) -> NotificationService:
     settings = app_main.notify_settings_from_env()
-    repo = PgRepository(pool_size=2)
+    # 메일 내용을 만들려고 회원·책·대여를 읽기만 한다. 잠그지 않는다(lock_mode none). FOR UPDATE 로 읽으면 대여 요청 트랜잭션과
+    # 회원·책을 서로 다른 순서로 잠가 교착 상태가 난다(2회차 실험에서 대여 요청이 deadlock detected 로 실패함)
+    repo = PgRepository(lock_mode="none", pool_size=2)
     repo.require_payment_schema()
-    svc = NotificationService(repo, SmtpMailer(settings.smtp_host, settings.smtp_port, settings.smtp_timeout),
-                              max_attempts=settings.max_attempts, lease_seconds=settings.lease,
-                              backoff_base=settings.backoff_base, backoff_cap=settings.backoff_cap)
+    svc = app_main.build_notification_service(settings, repo, hide_foreign=True)
     counts = Counter()
 
     def crash_at(name: str, limit: int):
@@ -98,7 +99,7 @@ def main() -> None:
                     time.sleep(args.poll)
         elif args.mode == "relay":
             from layered.rabbit_bus import RabbitBus
-            bus = RabbitBus(broker_params())
+            bus = RabbitBus(broker_params(), svc.env)
             try:
                 while not idle_done():
                     n = svc.relay_once(bus)
@@ -111,12 +112,12 @@ def main() -> None:
                 bus.close()
         else:
             from layered.rabbit_bus import RabbitConsumer
-            consumer = RabbitConsumer(broker_params(), svc.on_delivery, prefetch=args.prefetch)
+            consumer = RabbitConsumer(broker_params(), svc.on_delivery, svc.env, prefetch=args.prefetch)
             seen = 0
 
             def stop() -> bool:
                 nonlocal last_work, seen
-                total = sum(consumer.counts[k] for k in ("ack", "retry", "dead"))
+                total = sum(consumer.counts[k] for k in ("ack", "retry", "dead", "reject"))
                 if total != seen:
                     seen, last_work = total, time.monotonic()
                 return idle_done()
