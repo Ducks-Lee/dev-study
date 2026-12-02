@@ -16,6 +16,13 @@
 #   시작:   docker compose --profile broker up -d rabbitmq
 #   종료:   docker compose --profile broker stop rabbitmq
 #   포트:   127.0.0.1:5770 (AMQP). 관리 화면은 쓰지 않는다
+#
+# 18단계 캐시(Redis)도 필요할 때만 띄운다. db 세션의 lab-redis-1 과 다른 컨테이너, 다른 포트다.
+#   시작:   docker compose --profile cache up -d redis
+#   종료:   docker compose --profile cache stop redis
+#   포트:   127.0.0.1:6390. 계정 api(이 컴퓨터에서만 여는 실습용 값). 기본 계정(default)은 끈다.
+#   저장하지 않는다(--save "", --appendonly no): 캐시는 사라져도 DB 에서 다시 채우면 되는 값만 둔다.
+#   메모리 상한 64MB, 넘으면 가장 오래 안 쓴 키부터 버린다(allkeys-lru)
 
 name: api-lab
 
@@ -49,6 +56,19 @@ services:
       interval: 3s
       timeout: 5s
       retries: 20
+
+  redis:
+    profiles: ["cache"]
+    image: redis:8.2.11-alpine@sha256:da23c2478319ceb4903857d77a2fd7aa5137d9e9d4c8165dafbacedac6403e95
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru",
+              "--user", "default", "off", "--user", "api", "on", ">api", "~*", "&*", "+@all"]
+    ports:
+      - "127.0.0.1:6390:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "--user", "api", "--pass", "api", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
 
 volumes:
   apipgdata:

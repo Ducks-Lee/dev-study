@@ -1,0 +1,74 @@
+# 15단계: Fly.io 에 올릴 때의 설정 예시. 실행하지 않았다(계정에 로그인하지 않았고, 아무것도 만들지 않았다).
+#
+# 주의
+# - 돈이 든다: 서버(Machine) 두 대와 관리형 PostgreSQL 은 켜 둔 시간만큼 요금이 나온다. 실험이 끝나면 앱(fly apps destroy)과
+#   관리형 PostgreSQL 을 각각 지운다. 앱을 지워도 관리형 PostgreSQL 은 남아 요금이 계속 나온다(지우는 명령은 실행 전에 fly mpg --help 로 확인)
+# - 인터넷에 공개된다: 배포하는 순간 https://<앱 이름>.fly.dev 로 누구나 부를 수 있다. 실습용 주소(BOOKS_DEBUG_ROUTES)는 켜지 않는다
+# - 비밀 값은 이 파일이 아니라 fly secrets set 으로 넣는다(이 파일은 저장소에 들어간다)
+#
+# 명령(PowerShell, s18_cache 폴더에서. 순서대로. 실행하지 않았음):
+#   fly auth login
+#   fly apps create books-api-example
+#   fly mpg create                                        # 관리형 PostgreSQL. 만든 뒤 연결 주소를 받는다
+#   fly secrets set --app books-api-example BOOKS_DATABASE_URL="<연결 주소>" BOOKS_JWT_SECRET="<무작위 48바이트>" `
+#       BOOKS_CSRF_SECRET="<무작위>" BOOKS_CURSOR_SECRET="<무작위 32바이트 이상>"
+#   fly deploy --config deploy/cloud/fly.toml --dockerfile Dockerfile --image-label <git 커밋> --build-arg APP_VERSION=<git 커밋>
+#                                                         # APP_VERSION 을 주지 않으면 /health/live 의 버전이 dev 로 나온다
+#   fly releases --app books-api-example                  # 배포 기록. 되돌리기는 이전 이미지로 다시 배포:
+#   fly deploy --config deploy/cloud/fly.toml --image registry.fly.io/books-api-example:<이전 git 커밋>
+#   fly apps destroy books-api-example                    # 다 쓰면 지운다. 관리형 PostgreSQL 은 따로 지운다
+#
+# 이 실습의 로컬 묶음(compose.yml)과 대응
+# - release_command  ↔ migrate 작업(한 번 돌고 끝남. 실패하면 배포가 멈춘다)
+# - strategy bluegreen ↔ pipeline.py 의 파랑-초록(새 Machine 이 상태 확인을 통과한 뒤에 넘긴다. 상태 확인이 하나 이상 있어야 한다)
+# - http_service.checks ↔ Caddy 의 health_uri /health/ready
+# - Fly 의 비밀 값은 파일이 아니라 환경 변수로 들어간다(이 앱은 둘 다 받는다)
+# - 작업자: [processes] 에 worker(worker.py pg)를 둔다. 작업자가 없으면 BOOKS_NOTIFY_MODE=queue 의 알림 작업이 쌓이기만 한다.
+#   다만 이 실습 코드는 메일 서버로 이 컴퓨터(127.0.0.1)의 가짜 SMTP 서버만 받는다. Fly 의 worker Machine 에는 메일 서버가 없으므로
+#   보내기가 실패하고, 정한 시도 수를 넘긴 작업은 실패 보관함으로 간다(조용히 쌓이지는 않는다). 실제 메일 서버 연결은 이 실습 범위 밖이다
+#   release_command(setup_db.py)는 DB 를 만들기 위해 관리 DB(postgres)에 접속하려 한다. 관리형 PostgreSQL 에서 그 권한이 있는지 확인하지 않았다
+# - 로컬 pipeline.py 의 스모크와 지표로 되돌리기는 Fly 의 bluegreen 에 없다. Fly 는 상태 확인만 보고 넘긴다
+# - 지표: 공개 포트(8000)의 /metrics 는 BOOKS_METRICS=off 로 끈다(404). 앞에서 막아 줄 Caddy 가 없어 누구나 부를 수 있기 때문이다.
+#   그래서 [metrics] 로 긁어 가는 설정도 두지 않았다. 지표가 필요하면 내부 전용 포트에 따로 여는 방법을 정해야 한다(이 실습에서 하지 않음)
+
+app = "books-api-example"
+primary_region = "nrt"
+
+[processes]
+  app = "uvicorn layered.main:app --host 0.0.0.0 --port 8000 --http h11 --no-proxy-headers --no-access-log --no-server-header --log-config log_config.json --timeout-graceful-shutdown 20"
+  worker = "python worker.py pg --id fly-w1"
+
+[deploy]
+  release_command = "python setup_db.py"
+  strategy = "bluegreen"
+
+[env]
+  BOOKS_STORE = "pg"
+  BOOKS_DOCS = "off"
+  BOOKS_STARTUP_SCHEMA = "wait"
+  BOOKS_RATE_STORE = "pg"
+  BOOKS_RATE_LIMIT = "fixed:600/60"
+  BOOKS_LOGIN_LIMIT = "fixed:10/300"
+  BOOKS_NOTIFY_MODE = "queue"
+  BOOKS_METRICS = "off"
+  # BOOKS_CLIENT_IP, BOOKS_TRUSTED_PROXIES: Fly 의 프록시 주소와 Fly-Client-IP 헤더를 확인한 뒤 정한다(확인하지 않았다)
+
+[http_service]
+  internal_port = 8000
+  processes = ["app"]            # 요청은 app Machine 에만 보낸다(worker 에는 HTTP 서버가 없다)
+  force_https = true
+  auto_stop_machines = "off"     # 두 대를 늘 켜 둔다(비용이 든다). "stop" 이면 요청이 없을 때 멈춰 요금이 줄지만 첫 요청이 느리다
+  auto_start_machines = true
+  min_machines_running = 2
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "5s"
+    method = "GET"
+    path = "/health/ready"
+    timeout = "2s"
+
+[[vm]]
+  processes = ["app", "worker"]
+  size = "shared-cpu-1x"
+  memory = "512mb"

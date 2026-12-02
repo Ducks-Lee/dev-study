@@ -1,0 +1,6 @@
+[
+  {"name": "db",      "listen": "127.0.0.1:15432", "upstream": "db:5432",        "enabled": true},
+  {"name": "payment", "listen": "127.0.0.1:8180",  "upstream": "127.0.0.1:8181", "enabled": true},
+  {"name": "smtp",    "listen": "127.0.0.1:8280",  "upstream": "127.0.0.1:8281", "enabled": true},
+  {"name": "redis",   "listen": "127.0.0.1:16379", "upstream": "redis:6379",     "enabled": true}
+]

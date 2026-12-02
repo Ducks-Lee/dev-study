@@ -1,0 +1,21 @@
+# 16단계: 부하 시험용 프록시. 15단계 Caddyfile 과 같고, 서버 목록은 환경 변수 UPSTREAMS 로 받는다(파랑-초록을 하지 않는다).
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+https://localhost {
+	tls internal
+	@ops path /metrics /metrics/*
+	respond @ops 404
+
+	reverse_proxy {$UPSTREAMS} {
+		lb_policy round_robin
+		lb_try_duration 5s
+		lb_try_interval 100ms
+		health_uri /health/ready
+		health_interval 1s
+		health_timeout 2s
+		fail_duration 10s
+	}
+}

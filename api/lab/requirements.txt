@@ -42,3 +42,5 @@ pika==1.5.0
 tzdata==2026.3
 # 15단계(배포: 기본 지표를 Prometheus 형식으로 내보낸다)
 prometheus-client==0.25.0
+# 18단계(캐시 계층: Redis 클라이언트)
+redis==7.4.1
