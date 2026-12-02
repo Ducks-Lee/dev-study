@@ -1,0 +1,79 @@
+"""알림 서비스의 소비자(응용 흐름 + 인프라가 한 파일에 있다. 일이 작아서 나누지 않았다).
+
+- 큐 notify.rental-created(지속)를 rental.events 교환기의 rental.created 에 묶는다. 알림 서비스가 꺼져 있어도 메시지는 큐에 쌓인다
+- event_id 를 기본 키로 넣는다. 같은 이벤트가 두 번 오면 두 번째는 넣지 않는다(중복 거르기). 넣은 뒤(커밋 뒤) ack 한다
+- 대여 서비스의 DB 는 읽지 않는다. 알림에 필요한 것(대여 번호, 회원 번호, 책 번호)은 이벤트에 담겨 온다
+
+    python -m split.notify.worker      (환경 변수 NOTIFY_DB_URL_FILE, NOTIFY_AMQP_URL_FILE)
+"""
+
+import json
+import logging
+import os
+import time
+
+import pika
+import psycopg
+
+QUEUE = "notify.rental-created"
+SCHEMA = """CREATE TABLE IF NOT EXISTS notifications (
+    event_id    uuid PRIMARY KEY,
+    rental_id   bigint NOT NULL,
+    member_id   bigint NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now()
+)"""
+log = logging.getLogger("notify")
+
+
+def handle(db: psycopg.Connection, body: bytes) -> bool:
+    """이벤트 하나를 남긴다. 새로 넣었으면 True, 이미 있던 이벤트면 False."""
+    event = json.loads(body)
+    cur = db.execute("INSERT INTO notifications (event_id, rental_id, member_id) VALUES (%s, %s, %s) "
+                     "ON CONFLICT (event_id) DO NOTHING", (event["event_id"], event["rental_id"], event["member_id"]))
+    db.commit()
+    return cur.rowcount == 1
+
+
+def _secret(var: str) -> str:
+    with open(os.environ[var], encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    db = psycopg.connect(_secret("NOTIFY_DB_URL_FILE"))
+    db.execute(SCHEMA)
+    db.commit()
+    stats = {"new": 0, "duplicate": 0}
+    while True:
+        try:
+            conn = pika.BlockingConnection(pika.URLParameters(_secret("NOTIFY_AMQP_URL_FILE")))
+            ch = conn.channel()
+            ch.exchange_declare("rental.events", exchange_type="topic", durable=True)
+            ch.queue_declare(QUEUE, durable=True)
+            ch.queue_bind(QUEUE, "rental.events", routing_key="rental.created")
+            ch.basic_qos(prefetch_count=50)
+
+            def on_message(channel, method, _props, body):
+                stats["new" if handle(db, body) else "duplicate"] += 1
+                channel.basic_ack(method.delivery_tag)
+
+            ch.basic_consume(QUEUE, on_message)
+            log.info("알림 소비 시작")
+            ch.start_consuming()
+        except pika.exceptions.AMQPError as e:
+            log.warning("브로커 연결 실패, 1초 뒤 다시: %s (지금까지 %s)", type(e).__name__, stats)
+            time.sleep(1)
+        except psycopg.OperationalError as e:
+            # DB 연결이 끊겼다. ack 하지 않은 메시지는 브로커가 다시 준다. DB 에 다시 붙고 브로커 연결도 새로 연다
+            log.warning("DB 연결 실패, 1초 뒤 다시: %s (지금까지 %s)", type(e).__name__, stats)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            time.sleep(1)
+            db = psycopg.connect(_secret("NOTIFY_DB_URL_FILE"))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,18 @@
+# 15단계: 컨테이너 이미지에 넣는 실행용 패키지(직접 쓰는 것만). 시험·점검 도구(coverage, bandit 등)와 11단계 비교용(GraphQL, gRPC)은 넣지 않는다.
+# 18단계: Redis 클라이언트(redis) 를 더했다. 버전은 api/lab/requirements.txt 와 같다. 이 목록으로 lock 파일(requirements-runtime.txt)을 만든다(만드는 명령은 requirements-runtime.txt 머리말).
+fastapi==0.162.2
+starlette==1.10.0
+uvicorn==0.54.0
+h11==0.16.0
+pydantic==2.13.4
+httpx==0.28.1
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
+alembic==1.20.1
+sqlalchemy==2.1.8
+argon2-cffi==25.1.0
+PyJWT==2.15.1
+pika==1.5.0
+tzdata==2026.3
+prometheus-client==0.25.0
+redis==7.4.1

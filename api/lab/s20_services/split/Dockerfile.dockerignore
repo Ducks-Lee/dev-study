@@ -1,0 +1,9 @@
+# 20단계 이미지에 넣을 파일만(허용 목록). 비밀 값(split/secrets)과 실험 결과(split/out)는 넣지 않는다
+*
+!deploy/requirements-runtime.txt
+!split/
+split/secrets
+split/out
+split/k6
+**/__pycache__
+**/*.pyc

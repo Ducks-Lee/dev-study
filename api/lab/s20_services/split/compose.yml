@@ -1,0 +1,182 @@
+# 20단계: 나눈 서비스 묶음(이 컴퓨터의 Docker 에서만). 직접 띄우지 않고 experiment.py 가 띄운다.
+# 다른 단계 묶음, api-lab, 다른 세션의 컨테이너와 섞이지 않게 프로젝트 이름(books-split), 네트워크, 볼륨, 포트를 따로 쓴다.
+#
+#   k6, 실험 ──HTTP──▶ gateway(Caddy) ──/api/*──▶ rental ──(toxi:18001)──▶ payment ──(toxi:18002)──▶ fakepg(가짜 결제 대행사)
+#                                                  │  └── outbox ──▶ rabbitmq ──▶ notify
+#                                                  └─ DB rental          payment ─ DB payment          notify ─ DB notify
+#   toxi = Toxiproxy. 대여 → 결제, 결제 → 대행사 사이에 끼워 느리게 하거나 답을 막는다(실험 2, 4)
+#   db = PostgreSQL 한 대 안에 DB 세 개(rental, payment, notify)와 계정 세 개. 계정은 자기 DB 에만 접속할 수 있다(pg-init.sh)
+#
+# 밖으로 여는 포트(모두 127.0.0.1): 5500 게이트웨이, 5501 Toxiproxy 관리, 5502 DB(사람이 볼 때), 5504 대여 직접, 5505 결제 직접,
+#   5506 가짜 대행사 관리. 5504–5506 은 실험이 숫자를 읽고 "게이트웨이를 거치지 않고 결제를 부르면" 같은 확인을 하려고 연다.
+#   실제 운영에서는 결제 서비스를 밖에 열지 않는다
+# 설정은 실험이 환경 변수로 바꾼다(아래 ${이름:-기본값}). 손으로 볼 때(s20_services/split 에서):
+#   docker compose -p books-split ps
+#   docker compose -p books-split logs payment --tail 20
+#   docker compose -p books-split down -v
+
+name: books-split
+
+x-app: &app
+  image: books-split:${SPLIT_TAG:-unset}
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [split]
+  restart: "no"
+
+services:
+  db:
+    image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_db_password
+    command: ["postgres", "-c", "max_connections=200"]
+    secrets: [admin_db_password, rental_db_password, payment_db_password, notify_db_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./pg-init.sh:/docker-entrypoint-initdb.d/10-services.sh:ro
+    ports: ["127.0.0.1:5502:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    cpus: 1
+    networks: [split]
+
+  rabbitmq:
+    image: rabbitmq:4.1-alpine@sha256:fcd602f88d39dc36862b93d1e2bb7ad7a5e7277fde66c2fd697fe213f2c1ebec
+    volumes:
+      - ./secrets/rabbitmq.conf:/etc/rabbitmq/conf.d/20-books.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    networks: [split]
+
+  toxi:
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
+    command: ["-host", "0.0.0.0", "-config", "/config/toxiproxy.json"]
+    volumes:
+      - ./toxiproxy.json:/config/toxiproxy.json:ro
+    ports: ["127.0.0.1:5501:8474"]
+    networks: [split]
+
+  fakepg:
+    <<: *app
+    command: ["uvicorn", "split.fake_pg:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports: ["127.0.0.1:5506:8000"]
+    cpus: 0.5
+
+  payment:
+    <<: *app
+    command: ["uvicorn", "split.payment.app:build_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--http", "h11", "--no-access-log", "--timeout-graceful-shutdown", "5"]
+    environment:
+      PAYMENT_DB_URL_FILE: /run/secrets/payment_db_url
+      PAYMENT_INTERNAL_KEY_FILE: /run/secrets/internal_key
+      PAYMENT_PG_URL: ${PAYMENT_PG_URL:-http://toxi:18002}
+      PAYMENT_PG_RETRIES: ${PAYMENT_PG_RETRIES:-0}
+      PAYMENT_PG_BUDGET: ${PAYMENT_PG_BUDGET:-off}
+      PAYMENT_PG_JITTER: ${PAYMENT_PG_JITTER:-full}
+      PAYMENT_PG_BACKOFF: ${PAYMENT_PG_BACKOFF:-0.1}
+      PAYMENT_PG_TIMEOUT: ${PAYMENT_PG_TIMEOUT:-5}
+      PAYMENT_HONOR_DEADLINE: ${PAYMENT_HONOR_DEADLINE:-on}
+      PAYMENT_OWN_BUDGET: ${PAYMENT_OWN_BUDGET:-off}
+      PAYMENT_MIN_START: ${PAYMENT_MIN_START:-0.25}
+      PAYMENT_API_LEVEL: ${PAYMENT_API_LEVEL:-1.0}
+      PAYMENT_THREADS: ${PAYMENT_THREADS:-40}
+    secrets: [payment_db_url, internal_key]
+    ports: ["127.0.0.1:5505:8000"]
+    healthcheck: &health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    cpus: 1
+    depends_on:
+      db: {condition: service_healthy}
+
+  rental:
+    <<: *app
+    command: ["uvicorn", "split.rental.app:build_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--http", "h11", "--no-access-log", "--timeout-graceful-shutdown", "5"]
+    environment:
+      RENTAL_DB_URL_FILE: /run/secrets/rental_db_url
+      RENTAL_USER_KEY_FILE: /run/secrets/user_key
+      RENTAL_INTERNAL_KEY_FILE: /run/secrets/internal_key
+      RENTAL_AMQP_URL_FILE: /run/secrets/amqp_url
+      PAYMENT_PG_URL: ${PAYMENT_PG_URL:-http://toxi:18002}  # RENTAL_PAYMENT_CALL=local(실험 1)일 때만 쓴다
+      RENTAL_PAYMENT_CALL: ${RENTAL_PAYMENT_CALL:-http}
+      RENTAL_PAYMENT_URL: ${RENTAL_PAYMENT_URL:-http://toxi:18001}
+      RENTAL_PAY_BUDGET: ${RENTAL_PAY_BUDGET:-2}
+      RENTAL_PAY_TIMEOUT: ${RENTAL_PAY_TIMEOUT:-deadline}
+      RENTAL_PAY_BREAKER: ${RENTAL_PAY_BREAKER:-off}
+      RENTAL_PAY_BULKHEAD: ${RENTAL_PAY_BULKHEAD:-off}
+      RENTAL_PAY_RETRIES: ${RENTAL_PAY_RETRIES:-0}
+      RENTAL_PAY_RETRY_BUDGET: ${RENTAL_PAY_RETRY_BUDGET:-off}
+      RENTAL_PAY_JITTER: ${RENTAL_PAY_JITTER:-full}
+      RENTAL_PAY_BACKOFF: ${RENTAL_PAY_BACKOFF:-0.1}
+      RENTAL_PROPAGATE: ${RENTAL_PROPAGATE:-on}
+      RENTAL_ASYNC_BUDGET: ${RENTAL_ASYNC_BUDGET:-10}
+      RENTAL_ASYNC_WORKERS: ${RENTAL_ASYNC_WORKERS:-4}
+      RENTAL_THREADS: ${RENTAL_THREADS:-40}
+      RENTAL_POOL_SIZE: ${RENTAL_POOL_SIZE:-10}
+    secrets: [rental_db_url, user_key, internal_key, amqp_url]   # 결제 DB 주소는 없다. local 비교(실험 1)만 compose.local.yml 로 더한다
+    ports: ["127.0.0.1:5504:8000"]
+    healthcheck: *health
+    cpus: ${RENTAL_CPUS:-1}        # 실험 1의 local 은 2(결제 서비스 몫까지 혼자 하므로 두 경우의 CPU 합을 같게)
+    depends_on:
+      db: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  notify:
+    <<: *app
+    command: ["python", "-m", "split.notify.worker"]
+    environment:
+      NOTIFY_DB_URL_FILE: /run/secrets/notify_db_url
+      NOTIFY_AMQP_URL_FILE: /run/secrets/amqp_url
+    secrets: [notify_db_url, amqp_url]
+    cpus: 0.5
+    restart: on-failure     # DB 나 브로커 오류로 끝나면 다시 뜬다(손으로 멈춘 것은 다시 띄우지 않는다. 실험 5-3)
+    depends_on:
+      db: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  gateway:
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports: ["127.0.0.1:5500:80"]
+    networks: [split]
+
+  k6:
+    image: grafana/k6:1.4.2@sha256:3656673de3f30424e8ebcfa46acd9558d83b6a43612d0f668ffeac953950c6c7
+    profiles: ["tools"]
+    volumes:
+      - ./k6:/scripts:ro
+      - ./out:/out
+    networks: [split]
+    cpus: 1
+
+secrets:
+  admin_db_password: {file: ./secrets/admin_db_password}
+  rental_db_password: {file: ./secrets/rental_db_password}
+  payment_db_password: {file: ./secrets/payment_db_password}
+  notify_db_password: {file: ./secrets/notify_db_password}
+  rental_db_url: {file: ./secrets/rental_db_url}
+  payment_db_url: {file: ./secrets/payment_db_url}
+  notify_db_url: {file: ./secrets/notify_db_url}
+  user_key: {file: ./secrets/user_key}
+  internal_key: {file: ./secrets/internal_key}
+  amqp_url: {file: ./secrets/amqp_url}
+
+volumes:
+  pgdata:
+
+networks:
+  split:
