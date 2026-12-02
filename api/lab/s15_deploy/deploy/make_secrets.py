@@ -9,6 +9,7 @@
 
 import os
 import secrets
+import sys
 from pathlib import Path
 from urllib.parse import urlunsplit
 
@@ -28,8 +29,24 @@ def write_once(name: str, value: str) -> bool:
     return True
 
 
+def refuse_examples() -> list[str]:
+    """이미 있는 파일 가운데 비었거나 예시 값(secrets.example 을 복사한 것)인 것. 있으면 아무것도 만들지 않고 멈춘다.
+    db_password 는 서버가 아니라 PostgreSQL 이미지가 읽으므로 서버 쪽 검사(env_secrets)가 막지 못한다. 여기서 막는다."""
+    sys.path.insert(0, str(HERE.parent))
+    from layered.env_secrets import PLACEHOLDER
+    bad = []
+    for path in sorted(DIR.iterdir()) if DIR.exists() else ():
+        value = path.read_text(encoding="utf-8").rstrip("\n")
+        if not value or PLACEHOLDER.search(value):
+            bad.append(path.name)
+    return bad
+
+
 def main() -> None:
     DIR.mkdir(exist_ok=True)
+    bad = refuse_examples()
+    if bad:
+        sys.exit(f"secrets/ 의 {', '.join(bad)} 가 비었거나 예시 값이다. 지우고 다시 실행하면 무작위 값으로 만든다")
     made = []
     password_path = DIR / "db_password"
     if write_once("db_password", secrets.token_urlsafe(24)):  # token_urlsafe 는 주소에 그대로 넣어도 되는 글자만 쓴다

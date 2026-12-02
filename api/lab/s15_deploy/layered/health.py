@@ -19,6 +19,7 @@ from typing import Callable
 
 from fastapi import APIRouter, Response
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from psycopg.errors import QueryCanceled
 from psycopg_pool import PoolTimeout
 from starlette.concurrency import run_in_threadpool
 
@@ -65,9 +66,10 @@ class HttpMetrics:
 
 def _schema_mismatch(exc: StorageNotReady) -> dict:
     """표 구조가 맞지 않음. 응답에는 기대한 번호만 싣고, 자세한 이유(인덱스 정의 등)는 로그에 남긴다."""
-    from .pg_repo import REQUIRED_REVISION
+    from .pg_repo import REQUIRED_REVISION, accepted_revisions
     log.warning("준비 확인: 표 구조가 맞지 않는다: %s", exc)
-    return {"db": "ok", "migration": "맞지 않음", "expected": REQUIRED_REVISION}
+    accepted = accepted_revisions()
+    return {"db": "ok", "migration": "맞지 않음", "expected": REQUIRED_REVISION if len(accepted) == 1 else list(accepted)}
 
 
 def check_ready(get_services: Callable) -> tuple[bool, dict]:
@@ -89,6 +91,8 @@ def check_ready(get_services: Callable) -> tuple[bool, dict]:
         return False, _schema_mismatch(e)
     except PoolTimeout:
         return False, {"db": "연결이 모두 쓰이는 중"}
+    except QueryCanceled:  # 확인 SQL 이 statement_timeout 에 걸렸다(표가 잠겼거나 DB 가 매우 느림)
+        return False, {"db": "확인 시간 초과"}
     except Exception as e:
         log.warning("준비 확인: DB 확인이 실패했다(%s)", type(e).__name__, exc_info=True)
         return False, {"db": "접속하지 못함"}
@@ -113,6 +117,9 @@ def build_router(get_services: Callable, metrics: HttpMetrics) -> APIRouter:
 
     @router.get("/metrics")
     def metrics_page() -> Response:
+        # BOOKS_METRICS=off: 지표를 내지 않는다(404). 앞에 지표 주소를 막는 프록시가 없는 곳(예: Fly.io 의 공개 포트)에서 쓴다
+        if os.environ.get("BOOKS_METRICS", "on") == "off":
+            return Response(status_code=404)
         return metrics.render()
 
     return router

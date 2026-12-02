@@ -10,7 +10,9 @@
 # - base: 설치된 가상 환경(/opt/venv)과 코드만 복사한다
 # - fakes: base 에 가짜 SMTP 서버(aiosmtpd)를 더한다. 시험용 도구라 서버 이미지에는 넣지 않는다
 # - runtime(마지막 단계라 --target 이 없으면 이것을 만든다): base 를 root 가 아닌 사용자(app, uid 10001)로 돌린다
-ARG PYTHON_IMAGE=python:3.14-slim
+# 바탕 이미지는 태그와 함께 digest(내용의 해시)로 고정한다. 태그(3.14-slim)는 새 판이 나오면 다른 이미지를 가리킨다.
+# digest 는 이 컴퓨터에 받아 둔 이미지에서 읽었다: docker image inspect python:3.14-slim --format '{{index .RepoDigests 0}}'
+ARG PYTHON_IMAGE=python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 FROM ${PYTHON_IMAGE} AS deps
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_ROOT_USER_ACTION=ignore

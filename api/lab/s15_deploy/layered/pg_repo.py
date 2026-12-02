@@ -95,14 +95,18 @@ def database_url() -> str:
     return url
 
 
-REQUIRED_REVISION = "0010"  # 이 코드가 기대하는 표 구조(마이그레이션 번호)
+REQUIRED_REVISION = "0010"  # 이 코드가 기대하는 표 구조(마이그레이션 번호). 코드의 마지막(head) 마이그레이션
+# 15단계(2회차 교차검토 반영): 이 코드가 그대로 돌 수 있다고 확인한 "뒤 번호" 목록. 새 버전이 열 추가처럼 늘리기만 하는 마이그레이션을
+# 먼저 적용해도 이전 버전이 준비 안 됨으로 빠지지 않게, 새 마이그레이션을 만들 때 이전 버전의 이 목록에 그 번호를 적어 함께 배포한다.
+# 열 이름 바꾸기처럼 이 코드를 깨는 번호는 적지 않는다(적으면 준비 확인을 통과한 뒤 요청이 실패한다). 자세한 절차는 23단계
+COMPATIBLE_LATER_REVISIONS: tuple[str, ...] = ()
 # pg_get_indexdef 가 돌려주는 인덱스 정의의 끝부분. 고유 여부와 함께 비교해 "이름만 같은 다른 인덱스"를 걸러 낸다
 ONE_PAYMENT_INDEX_DEF = "USING btree (rental_id) WHERE (status <> 'failed'::text)"
 
 
-def _require_payment_index(conn) -> None:
+def _require_payment_index(conn) -> str:
     """결제를 받기 전에 표 구조를 확인한다. 둘 중 하나라도 아니면 StorageNotReady.
-    1. 마이그레이션 번호가 REQUIRED_REVISION 이다(이 코드가 쓰는 열이 모두 있다)
+    1. 마이그레이션 번호가 REQUIRED_REVISION 이거나 COMPATIBLE_LATER_REVISIONS 에 있다(이 코드가 쓰는 열이 모두 있다)
     2. "연체료 하나에 결제 하나" 인덱스가 이름만 있는 것이 아니라 고유 인덱스이고, 조건(status <> 'failed')과 열(rental_id)이 맞고,
        쓸 수 있는 상태(indisvalid, indisready)다. CREATE INDEX CONCURRENTLY 가 실패하면 이름은 있지만 쓸 수 없는 인덱스가 남는다
     이 인덱스가 없으면 새 키로 다시 보낸 결제가 그대로 한 번 더 결제된다
@@ -111,7 +115,7 @@ def _require_payment_index(conn) -> None:
     cur = conn.cursor(row_factory=tuple_row)
     has_table = cur.execute("SELECT to_regclass('alembic_version') IS NOT NULL").fetchone()[0]
     revision = cur.execute("SELECT version_num FROM alembic_version").fetchone() if has_table else None
-    if revision is None or revision[0] != REQUIRED_REVISION:
+    if revision is None or revision[0] not in accepted_revisions():
         raise StorageNotReady(f"DB 표 구조가 {revision[0] if revision else '없음'}이고 이 코드는 {REQUIRED_REVISION} 이 필요하다. "
                               "python setup_db.py 로 표 구조를 최신으로 올린다")
     row = cur.execute("""SELECT i.indisunique, i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid)
@@ -125,6 +129,12 @@ def _require_payment_index(conn) -> None:
     if not (unique and valid and ready and definition.endswith(ONE_PAYMENT_INDEX_DEF)):
         raise StorageNotReady(f"{ONE_PAYMENT_PER_RENTAL} 인덱스가 기대한 모양이 아니다(고유 {unique}, 사용 가능 {valid and ready}, "
                               f"정의 {definition}). 인덱스를 지우고 마이그레이션 0008 을 다시 적용한다")
+    return revision[0]
+
+
+def accepted_revisions() -> tuple[str, ...]:
+    """준비 확인이 받는 마이그레이션 번호. 시험이 목록을 바꿔 볼 수 있게 함수로 읽는다."""
+    return (REQUIRED_REVISION, *COMPATIBLE_LATER_REVISIONS)
 
 
 def require_payment_schema_at(url: str | None = None, connect_timeout: int = 5) -> None:
@@ -159,10 +169,12 @@ class PgRepository:
     def check_ready(self, timeout: float) -> str:
         """15단계 준비 확인(/health/ready): 연결 묶음에서 timeout 초 안에 연결을 빌려 표 구조를 확인하고 마이그레이션 번호를 돌려준다.
         구성을 만들 때의 확인과 달리 확인할 때마다 DB 에 묻는다. 누가 그 뒤에 마이그레이션을 올리거나 내리면 다음 확인에서 드러난다.
-        맞지 않으면 StorageNotReady, 연결을 빌리지 못하면 PoolTimeout, DB 가 멈췄으면 psycopg.OperationalError."""
-        with self.pool.connection(timeout=timeout) as conn:
-            _require_payment_index(conn)
-        return REQUIRED_REVISION
+        맞지 않으면 StorageNotReady, 연결을 빌리지 못하면 PoolTimeout, DB 가 멈췄으면 psycopg.OperationalError.
+        2회차 교차검토 반영: timeout 은 연결을 빌리는 데에만 걸렸다. 표가 잠겨 SQL 이 기다리면 확인이 끝나지 않았다(8초 넘게 재현).
+        그래서 확인 SQL 에도 statement_timeout 을 둔다(SET LOCAL 이라 이 트랜잭션에만 걸리고 연결 묶음의 연결에는 남지 않는다)."""
+        with self.pool.connection(timeout=timeout) as conn, conn.transaction():
+            conn.execute(f"SET LOCAL statement_timeout = {max(1, int(timeout * 1000))}")
+            return _require_payment_index(conn)
 
     # --- 트랜잭션 ---
     @contextmanager

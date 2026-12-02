@@ -12,6 +12,7 @@
 - BOOKS_STARTUP_SCHEMA:   stop(기본): 서버를 켤 때 표 구조가 맞지 않으면 멈춘다(10단계부터의 동작) /
                           wait: 멈추지 않고 뜬 채로 /health/ready 가 503 을 답한다. 업무 요청도 503(storage-not-ready)이다.
                           컨테이너에서 쓴다. 멈추면 컨테이너 관리자가 끝없이 다시 시작해(재시작 반복) 원인이 로그 사이로 묻힌다
+- BOOKS_METRICS:          on(기본) / off: /metrics 를 404 로. 앞에서 지표 주소를 막아 줄 프록시가 없는 공개 포트에서 끈다
 
 14단계: 작업 큐와 메시지 큐(대여 확인 메일, 반납 알림)
 - 알림 응용 서비스(NotificationService)와 메일(SmtpMailer, 이 컴퓨터의 가짜 SMTP 서버만)을 여기서 조립한다

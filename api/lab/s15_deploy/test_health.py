@@ -158,6 +158,12 @@ class Metrics(Base):
         self.assertIn('app_info{version="abc1234"} 1.0', res.text)
         self.assertIn("# TYPE http_request_duration_seconds histogram", res.text)
 
+    def test_metrics_can_be_turned_off(self):
+        """BOOKS_METRICS=off 면 /metrics 는 404(앞에서 막아 줄 프록시가 없는 공개 포트용)."""
+        with mock.patch.dict(os.environ, {"BOOKS_METRICS": "off"}):
+            self.assertEqual(self.c.get("/metrics").status_code, 404)
+        self.assertEqual(self.c.get("/metrics").status_code, 200)
+
     def test_each_app_has_its_own_registry(self):
         self.c.get("/v1/books")
         other = memory_app()

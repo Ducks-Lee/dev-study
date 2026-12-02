@@ -58,6 +58,19 @@ class Read(unittest.TestCase):
         with self.assertRaises(SecretConfigError):
             self.read({"BOOKS_X_FILE": ""})
 
+    def test_empty_file_stops(self):
+        """2회차 교차검토: 빈 파일을 "키 없음"으로 읽으면 서버마다 무작위 키를 만든다. 받지 않는다."""
+        for content in (b"", b"\n"):
+            with self.assertRaisesRegex(SecretConfigError, "비었다"):
+                self.read({"BOOKS_X_FILE": self.file(content)})
+
+    def test_example_files_are_refused(self):
+        """2회차 교차검토: secrets.example 의 파일을 그대로 복사해 쓰면 멈춘다."""
+        examples = Path(__file__).resolve().parent / "deploy" / "secrets.example"
+        for path in sorted(examples.iterdir()):
+            with self.subTest(path.name), self.assertRaisesRegex(SecretConfigError, "예시 값"):
+                self.read({"BOOKS_X_FILE": str(path)})
+
 
 class Wiring(unittest.TestCase):
     """서버가 읽는 비밀 값이 모두 _FILE 을 받는다."""

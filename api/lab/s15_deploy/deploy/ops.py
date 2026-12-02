@@ -42,7 +42,10 @@ class State:
     last_good: str | None = None
     previous_good: str | None = None
     worker: str | None = None
+    worker_ok: bool | None = None    # 작업자 바꾸기의 결과. 서버 배포의 성공(last_good)과 따로 적는다
+    images: dict[str, str] = field(default_factory=dict)  # 태그 → 이미지 ID(sha256). 같은 태그가 다른 이미지로 덮였는지 알아낸다
     history: list[dict] = field(default_factory=list)
+    recovered: str | None = None     # 상태 파일이 깨져 새로 시작했으면 그 사실(배포 도구가 프록시를 보고 맞춘다)
 
 
 class DockerOps:
@@ -54,9 +57,23 @@ class DockerOps:
 
     # --- 상태 파일 ---
     def load_state(self) -> State:
+        """상태 파일이 없으면 빈 상태. 깨졌으면(JSON 이 아님, 모르는 모양) 옆에 .broken 으로 남기고 빈 상태에 recovered 를 적는다.
+        빈 상태의 색은 배포 도구가 프록시 설정을 읽어 채운다(bluegreen.reconcile)."""
         if not self.state_file.exists():
             return State()
-        return State(**json.loads(self.state_file.read_text(encoding="utf-8")))
+        text = self.state_file.read_text(encoding="utf-8")
+        try:
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise TypeError("객체가 아님")
+            state = State(**data)
+            if state.active not in (None, "blue", "green") or not isinstance(state.tags, dict):
+                raise ValueError("색이나 태그 모양이 다름")
+            return state
+        except (ValueError, TypeError) as e:
+            broken = self.state_file.with_name(f"deploy.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
+            broken.write_text(text, encoding="utf-8")
+            return State(recovered=f"상태 파일이 깨져({type(e).__name__}) {broken.name} 로 옮기고 프록시를 기준으로 다시 맞춤")
 
     def save_state(self, state: State) -> None:
         """배포 중간에 도구가 죽어도 "지금 색"과 "마지막 성공 태그"가 남도록, 바꿀 때마다 파일에 쓴다(임시 파일에 쓰고 바꿔 끼운다)."""
@@ -99,10 +116,41 @@ class DockerOps:
         os.replace(tmp, self.upstream_file)
 
     def switch(self, env: dict[str, str], color: str) -> None:
-        """프록시가 보낼 색을 바꾼다. caddy reload 는 설정을 바꿔 끼우고, 처리 중인 요청은 끝까지 처리한다."""
+        """프록시가 보낼 색을 바꾼다. caddy reload 는 설정을 바꿔 끼운다.
+        다시 읽기가 실패하면 설정 파일을 원래 내용으로 돌려 놓고 예외를 낸다(파일만 새 색이면 프록시를 다시 켤 때 그 색을 읽는다)."""
+        before = self.upstream_file.read_text(encoding="utf-8") if self.upstream_file.exists() else None
         self.write_upstream(color)
-        self.compose(env, "exec", "-T", "proxy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
-                     "--adapter", "caddyfile", timeout=60)
+        try:
+            self.compose(env, "exec", "-T", "proxy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
+                         "--adapter", "caddyfile", timeout=60)
+        except Exception:
+            if before is not None:
+                tmp = self.upstream_file.with_suffix(".tmp")
+                tmp.write_text(before, encoding="utf-8", newline="\n")
+                os.replace(tmp, self.upstream_file)
+            raise
+
+    def proxy_color(self) -> str | None:
+        """프록시가 지금 실제로 보내는 색. Caddy 관리 API(컨테이너 안 127.0.0.1:2019. localhost 는 ::1 로 가서 연결이 거절됐다)에서 읽은 설정의 서버 주소로 판단한다.
+        파일(active.caddy)이 아니라 불러온 설정을 본다(파일만 바뀌고 다시 읽기가 실패했을 수 있다). 모르면 None."""
+        res = self.compose({}, "exec", "-T", "proxy", "wget", "-qO-", "http://127.0.0.1:2019/config/apps/http/servers",
+                           check=False, timeout=30)
+        if res.returncode != 0:
+            return None
+        found = {color for color, names in COLORS.items() if any(f'"{n}:8000"' in res.stdout for n in names)}
+        return found.pop() if len(found) == 1 else None
+
+    def running_tag(self, service: str) -> str | None:
+        """그 서비스 컨테이너가 쓰는 이미지 태그(books-api:<태그>). 없으면 None."""
+        res = self.compose({}, "--profile", "blue", "--profile", "green", "ps", "-a", "--format", "{{.Image}}", service,
+                           check=False, timeout=30)
+        image = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ""
+        return image.split(":", 1)[1] if image.startswith("books-api:") else None
+
+    @staticmethod
+    def image_id(ref: str) -> str | None:
+        res = subprocess.run(["docker", "image", "inspect", ref, "--format", "{{.Id}}"], capture_output=True, text=True)
+        return res.stdout.strip() if res.returncode == 0 else None
 
     def fetch_root_cert(self, env: dict[str, str]) -> Path:
         """Caddy 가 만든 내 컴퓨터용 CA 인증서를 꺼낸다. 클라이언트가 이 CA 를 믿으면 확인(verify)을 끄지 않고 HTTPS 로 부를 수 있다."""
@@ -144,14 +192,24 @@ class DockerOps:
             snaps[s] = gate.parse(res.text)
         return snaps
 
-    def proxy_version(self, timeout: float = 2.0) -> str | None:
-        """프록시를 거쳐 응답한 서버의 버전(/health/live). 실패하면 None."""
+    def proxy_get(self, path: str, timeout: float = 2.0) -> tuple[int | None, dict | str | None]:
+        """프록시를 거쳐(HTTPS, Caddy 의 CA 를 믿고) 부른다. (상태 코드, 본문). 연결에 실패하면 (None, 오류 이름)."""
+        if not ROOT_CERT.exists():
+            self.fetch_root_cert({})
         try:
             with httpx.Client(transport=ipv4_transport(str(ROOT_CERT)), timeout=timeout) as client:
-                res = client.get(PROXY_URL + "/health/live")
-            return res.json().get("version") if res.status_code == 200 else None
-        except (httpx.HTTPError, ValueError):
-            return None
+                res = client.get(PROXY_URL + path)
+        except httpx.HTTPError as e:
+            return None, type(e).__name__
+        try:
+            return res.status_code, res.json()
+        except ValueError:
+            return res.status_code, res.text
+
+    def proxy_version(self, timeout: float = 2.0) -> str | None:
+        """프록시를 거쳐 응답한 서버의 버전(/health/live). 실패하면 None."""
+        status, body = self.proxy_get("/health/live", timeout)
+        return body.get("version") if status == 200 and isinstance(body, dict) else None
 
     def container_state(self, env: dict[str, str], service: str) -> str:
         res = self.compose(env, "--profile", "blue", "--profile", "green", "--profile", "worker", "ps", "-a", "--format", "{{.State}} {{.Status}}",

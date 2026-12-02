@@ -40,6 +40,40 @@ class Ready(unittest.TestCase):
         finally:
             repo.close()
 
+    def test_compatible_later_revision_is_accepted(self):
+        """2회차 교차검토(5): 이전 코드(0009 를 기대)가 호환 목록에 0010 을 적어 두면, 새 버전이 0010 을 먼저 적용해도 준비됨이다."""
+        migrate("head")
+        repo = PgRepository(pool_size=1, pool_timeout=5)
+        try:
+            with mock.patch("layered.pg_repo.REQUIRED_REVISION", "0009"):
+                with self.assertRaises(StorageNotReady):
+                    repo.check_ready(2)
+                with mock.patch("layered.pg_repo.COMPATIBLE_LATER_REVISIONS", ("0010",)):
+                    self.assertEqual(repo.check_ready(2), "0010")
+        finally:
+            repo.close()
+
+    def test_check_has_statement_timeout(self):
+        """2회차 교차검토(11): 표가 잠겨 SQL 이 기다려도 준비 확인은 정한 시간 안에 끝난다(전에는 8초 넘게 끝나지 않았다)."""
+        import time
+
+        import psycopg
+        from psycopg.errors import QueryCanceled
+        from pg_support import TEST_URL
+        migrate("head")
+        repo = PgRepository(pool_size=1, pool_timeout=5)
+        holder = psycopg.connect(TEST_URL)
+        try:
+            holder.execute("LOCK TABLE alembic_version IN ACCESS EXCLUSIVE MODE")
+            started = time.perf_counter()
+            with self.assertRaises(QueryCanceled):
+                repo.check_ready(1.0)
+            self.assertLess(time.perf_counter() - started, 3.0)
+        finally:
+            holder.rollback()
+            holder.close()
+            repo.close()
+
     def test_ready_200_at_head(self):
         migrate("head")
         with mock.patch.dict(os.environ, {"BOOKS_STORE": "pg"}):

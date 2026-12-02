@@ -12,9 +12,15 @@
   _FILE 이 몰래 이기는 일이 생긴다
 - 파일 끝의 줄바꿈 하나(\\n 또는 \\r\\n)만 지운다. 편집기가 끝에 줄바꿈을 붙이기 쉽다. 앞뒤 공백은 값의 일부로 본다
 - 파일이 없거나 읽지 못하면 멈춘다. 오류 문장에는 변수 이름만 적고 경로 안의 값은 적지 않는다
+- 파일이 비었거나 예시 값(secrets.example/ 의 "example-only", <...> 자리 표시)이면 멈춘다(2회차 교차검토 반영).
+  예시 파일을 그대로 복사해 쓰면 누구나 아는 값이 키가 된다. 빈 파일은 "키 없음"으로 읽혀 서버마다 무작위 키를 만들게 되므로
+  (서버 두 대가 서로 다른 키를 쓴다) 받지 않는다
 """
 
 import os
+import re
+
+PLACEHOLDER = re.compile(r"example-only|<[^>]*>", re.IGNORECASE)
 
 SUFFIX = "_FILE"
 
@@ -42,4 +48,8 @@ def read(name: str, default: str | None = None) -> str | None:
         value = value[:-2]
     elif value.endswith("\n"):
         value = value[:-1]
+    if not value:
+        raise SecretConfigError(f"{name}{SUFFIX} 가 가리키는 파일이 비었다")
+    if PLACEHOLDER.search(value):
+        raise SecretConfigError(f"{name}{SUFFIX} 가 가리키는 파일이 예시 값이다(secrets.example 을 복사한 것으로 보인다)")
     return value

@@ -7,9 +7,9 @@
 다른 묶음(api-lab, db 폴더의 lab)은 건드리지 않는다. 끝나면 books-prod 를 내리고, 실험용으로 만든 이미지 태그를 지운다.
 
 1. 이미지: 캐시 없이, 캐시 그대로, 코드 한 줄만 바꿔서 빌드 시간. 이미지 크기
-2. 파이프라인 전체(빠른 시험 → 비밀 값 찾기 → 빌드 → 마이그레이션 → 배포 → 배포 뒤 확인). 처음 배포
+2. 파이프라인 전체(빠른 시험 → 비밀 값 찾기 → 빌드 → 마이그레이션 → 예제 데이터 → 배포(배포 뒤 확인 포함)). 처음 배포
 3. 무중단 배포: 요청을 계속 보내며 새 버전을 파랑-초록으로 올린다. 실패 수
-3-2. 프록시 설정 다시 읽기만(서버는 그대로): 넘기기 순간의 연결 오류가 어디서 오는지
+3-2. 프록시 설정 다시 읽기만(서버는 그대로): 다시 읽은 시각을 적고, 다시 읽기가 없는 같은 길이의 기준 구간과 비교한다
 4. 대조군: 같은 요청을 보내며 지금 서버 두 대를 한꺼번에 다시 만든다(멈췄다 켜기). 실패 수
 5. 고장 난 버전 A(준비 확인 실패), B(시작하자마자 목록이 500), C(일부 책만 500, 스모크가 못 잡음)
 6. 늦게 알아챈 되돌리기: 배포가 끝난 뒤 직전 버전(태그)을 파랑-초록으로 다시 올린다(pipeline.py --rollback)
@@ -115,7 +115,14 @@ def main() -> None:
     say("모든 요청은 이 컴퓨터 안(127.0.0.1)에서 오간다. 시간은 이 컴퓨터 한 대에서 한 번 잰 값이다")
     head = sh(["git", "rev-parse", "--short=7", "HEAD"]).stdout.strip()
     dirty = bool(sh(["git", "status", "--porcelain", "--", "."]).stdout.strip())
-    say(f"실행 {time.strftime('%Y-%m-%d %H:%M')}, 기준 커밋 {head}, 이 폴더에 커밋하지 않은 변경: {'있음(태그에 -dirty)' if dirty else '없음'}")
+    say(f"실행 {time.strftime('%Y-%m-%d %H:%M')}, 명령 python experiment.py {' '.join(sys.argv[1:])}")
+    say(f"소스: 기준 커밋 {head}, 이 폴더에 커밋하지 않은 변경 "
+        f"{'있음(내용 해시 ' + pipeline.content_hash(HERE) + ', 배포 태그에 -dirty-<해시>)' if dirty else '없음'}")
+    digests = []
+    for ref in ("python:3.14-slim", "postgres:17.12", "caddy:2.10-alpine"):
+        out = sh(["docker", "image", "inspect", ref, "--format", "{{index .RepoDigests 0}}"], check=False).stdout.strip()
+        digests.append(f"{ref} {out.split('@')[-1][:19] if out else '없음'}")
+    say("바탕 이미지(이 컴퓨터에 받아 둔 것의 digest 앞부분): " + ", ".join(digests))
     ops.compose(env0, "--profile", "blue", "--profile", "green", "--profile", "worker", "--profile", "ops", "down", "-v",
                 check=False)
     shutil.rmtree(ops.state_dir, ignore_errors=True)
@@ -149,8 +156,12 @@ def main() -> None:
         made_tags.append(first["tag"])
         say(f"- 결과: {first['outcome']} (종료 코드 {first['exit']}), 태그 {first['tag']}")
         say(f"- 단계별 시간: {stage_line(first)}")
+        prep = next((x for x in first["stages"] if x["name"] == "묶음 준비"), {})
+        say(f"- 묶음 준비: {prep.get('detail', '')}")
         if first["exit"] != 0:
             raise SystemExit("처음 배포가 실패해 뒤 실험을 하지 않는다")
+        ok, detail = pipeline.seed(ops, first["tag"])
+        say(f"- 데이터가 들어간 뒤 예제 데이터를 다시 넣으려 하면: {'넣음' if ok else '거절'}. {detail}")
         ops.fetch_root_cert(ops.env_for(ops.load_state()))
 
         # 3. 무중단 배포
@@ -165,22 +176,35 @@ def main() -> None:
 
         # 3-2. 넘기기(caddy reload) 자체가 연결을 끊는가: 서버는 그대로 두고 목록 순서만 바꿔 20번 다시 읽힌다
         say()
-        say("[3-2] 프록시 설정 다시 읽기만: 같은 서버 두 대의 순서만 바꿔 caddy reload 를 약 1.3초마다 20번 (요청을 계속 보내며)")
+        say("[3-2] 프록시 설정 다시 읽기만: 같은 서버 두 대의 순서만 바꿔 caddy reload 를 20번 (요청을 계속 보내며).")
+        say("      이어서 다시 읽기 없이 같은 길이로 요청만 보낸 기준 구간을 잰다")
         state = ops.load_state()
         env = ops.env_for(state)
         names = list(COLORS[state.active])
         traffic = Traffic(PROXY_URL, str(ROOT_CERT)).start()
         time.sleep(2)
+        reloads: list[tuple[float, float]] = []
         for i in range(20):
             order = names if i % 2 else names[::-1]
             ops.upstream_file.write_text("to " + " ".join(f"{n}:8000" for n in order) + "\n", encoding="utf-8", newline="\n")
+            r0 = traffic.now()
             ops.compose(env, "exec", "-T", "proxy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
                         "--adapter", "caddyfile", timeout=60)
+            reloads.append((r0, traffic.now()))
             time.sleep(1.0)
+        span = traffic.now()
         summary = traffic.stop()
         ops.write_upstream(state.active)
-        say(f"- 요청: {summary.line()}")
-        say(f"- 상태 코드별: {summary.by_status}")
+        failed = [x for x in traffic.samples if x.status is None or x.status >= 500]
+        near = [x for x in failed if any(a - 0.5 <= x.at <= b + 1.0 for a, b in reloads)]
+        baseline = Traffic(PROXY_URL, str(ROOT_CERT)).start()
+        time.sleep(span)
+        base_summary = baseline.stop()
+        say(f"- 다시 읽기 구간({span:.1f}초): {summary.line()}")
+        say(f"- 다시 읽기 구간의 상태 코드별: {summary.by_status}")
+        say(f"- 기준 구간(다시 읽기 없음, {span:.1f}초): {base_summary.line()}")
+        say(f"- 다시 읽기 명령 20번의 시각(요청 시작 뒤 초, 명령 시작–끝): {[(round(a, 1), round(b, 1)) for a, b in reloads]}")
+        say(f"- 다시 읽기 구간의 실패 {len(failed)}개 가운데 명령 구간(시작 0.5초 전부터 끝 1초 뒤까지) 안에 든 것: {len(near)}개")
 
         # 4. 대조군
         say()
@@ -223,6 +247,8 @@ def main() -> None:
             d = result.get("deploy") or {}
             say(f"- {title}")
             say(f"  결과: {result['outcome']} (종료 코드 {result['exit']}). 이유: {d.get('reason', '')}")
+            if d.get("warnings"):
+                say(f"  경고: {d['warnings']}")
             say(f"  배포 단계: {deploy_steps(result)}")
             if d.get("rollback_seconds") is not None:
                 say(f"  되돌리기: 판단 뒤 프록시를 바꾸기까지 {d['rollback_seconds']}초, 프록시를 거친 응답이 이전 버전이 될 때까지 "
@@ -253,13 +279,23 @@ def main() -> None:
         size = backup.db_size(ops, env, "library")
         counts = backup.table_counts(ops, env, "library")
         say(f"- 데이터: 책 {counts['books']:,}권(실험용 200,000권 포함), DB 크기 {size / 1e6:.1f}MB")
-        path, dump_s, dump_bytes = backup.dump(ops, env)
-        say(f"- 백업: {dump_s:.2f}초, 파일 {dump_bytes / 1e6:.1f}MB")
-        restore_s = backup.restore(ops, env, path)
-        restored = backup.table_counts(ops, env, "library_restore")
-        revision = backup.psql(ops, env, "library_restore", "SELECT version_num FROM alembic_version")
-        say(f"- 복원: {restore_s:.2f}초. 표 {len(restored)}개의 행 수가 원본과 {'모두 같다' if restored == counts else '다르다'}, "
-            f"마이그레이션 번호 {revision}")
+        d = backup.dump(ops, env)
+        say(f"- 백업: {d.seconds:.2f}초, 파일 {d.size / 1e6:.1f}MB. 검증 값(백업 직전과 직후의 행 수가 같을 때만 적는다): "
+            f"{'적음' if d.expected else '못 적음'}")
+        backup.psql(ops, env, "library",
+                    "INSERT INTO books (title, author, isbn, copies) VALUES ('백업 뒤 쓰기', '실험', 'exp-after', 1)")
+        r = backup.restore(ops, env, d.path)
+        say(f"- 복원(백업 뒤 지금 DB 에 책 1권을 더 넣은 다음): {r.seconds:.2f}초, 확인 {'통과' if r.ok else '실패'}. {r.detail}")
+        meta = d.path.with_suffix(".json")
+        good = meta.read_text(encoding="utf-8")
+        broken = json.loads(good)
+        broken["expected"]["counts"]["books"] += 1
+        meta.write_text(json.dumps(broken), encoding="utf-8")
+        r2 = backup.restore(ops, env, d.path)
+        meta.write_text(good, encoding="utf-8")
+        kept = backup.table_counts(ops, env, "library_restore")
+        say(f"- 검증 값과 맞지 않는 복원(검증 값의 책 수를 1 늘려 둠): 확인 {'통과' if r2.ok else '실패'}. {r2.detail}. "
+            f"앞에서 복원해 둔 library_restore 의 책은 {kept['books']:,}권")
 
         say()
         say("[7-2] 되돌리기를 막는 마이그레이션(짧게): 복원한 DB 에 '책 제목 열 이름 바꾸기'를 0011 로 적용하고, 지금 이미지를 붙인다")
