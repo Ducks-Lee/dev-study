@@ -5,7 +5,7 @@
 - 본문 크기 제한(http_security.BodyLimit, 413), 보안 헤더(X-Content-Type-Options, CSP frame-ancestors, HSTS)
 - CORS 는 BOOKS_CORS_ORIGINS 에 적은 출처만 허용한다(기본: 없음). 문서 주소는 BOOKS_DOCS=off 로 끌 수 있다
 - 결제 서비스 주소는 https 여야 한다(이 컴퓨터 안의 주소 127.0.0.1, localhost, ::1 만 http 를 받는다)
-- BOOKS_DEBUG_ROUTES=1 로 켜면 서버를 켤 때 WARNING 로그를 남긴다(로그인 없이 표를 비우는 주소가 열리므로)
+- 실습용 주소(/_debug/*)는 BOOKS_DEBUG_ROUTES=1 이어도 관리자만 쓴다. 켜면 서버를 켤 때 WARNING 로그를 남긴다(표를 비우는 주소가 열리므로)
 
 13단계 환경 변수
 - BOOKS_MAX_BODY_BYTES: 요청 본문 상한(바이트, 기본 65536). off 면 제한 없음(실험용)
@@ -67,8 +67,9 @@
 - BOOKS_HIDE_FOREIGN:   1(기본): 남의 대여 기록에 404 / 0: 403
 - BOOKS_TRUST_REQUEST_ID: 12단계. 1 이면 클라이언트가 보낸 X-Request-ID 를 그대로 쓴다(형식이 맞을 때). 0(기본)이면 늘 서버가 만든다.
                         번호를 붙여 주는 믿는 프록시 뒤에서만 켠다(비밀 값이 이 헤더로 들어오면 로그와 결제 서비스까지 가기 때문)
-- BOOKS_DEBUG_ROUTES:   1 이면 실습용 주소(POST /_debug/reset, GET /_debug/stats)를 연다. 없으면 두 주소는 404 다.
-                        이 두 주소는 로그인 없이 쓸 수 있으므로(표를 비우고 예제 회원을 다시 만든다) 실습할 때만 켠다
+- BOOKS_DEBUG_ROUTES:   1 이면 실습용 주소(POST /_debug/reset, GET /_debug/stats, POST /_debug/reconcile)를 연다. 없으면 404 다.
+                        13단계부터 켜도 관리자 토큰(Authorization: Bearer)이 있어야 한다. 처음 예제 데이터는 setup_db.py --seed 로 넣는다
+                        표를 비우고 예제 회원을 다시 만드는 주소라 실습할 때만 켠다
 - BOOKS_SEED_PASSWORD:  POST /_debug/reset 이 예제 회원 세 명(관리자 포함)에게 똑같이 줄 비밀번호. 없으면 예제 회원은 로그인할 수 없다.
                         실제 비밀번호를 쓰지 말고, 이 실습에서만 쓰는 값을 직접 정한다
 
@@ -121,7 +122,7 @@ from . import access, http_cache, http_security, limits_http, logging_setup, rat
 from .api import MAX_TOKEN_LENGTH, SESSION_COOKIE, build_router
 from .auth_service import AuthService
 from .cursor_codec import HmacCursorCodec
-from .domain import DomainError, Principal
+from .domain import DomainError, Principal, Unauthenticated, ensure_admin
 from .http_policy import LIST_ETAG_MODES, HttpPolicy
 from .jwt_codec import JwtCodec
 from .passwords import Argon2Hasher
@@ -316,13 +317,17 @@ MAX_IDEMPOTENCY_TTL = 30 * 86400  # 30일. 이보다 길게 키를 들고 있을
 
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+CORS_EXPOSE_HEADERS = ["X-Request-ID", "ETag", "Last-Modified", "Link", "Location", "Retry-After", "RateLimit", "RateLimit-Policy",
+                       "Deprecation", "Sunset", "Idempotent-Replayed", versions.HEADER]
 
 
 def _check_payment_url(url: str) -> None:
     """주소 모양뿐 아니라 호스트와 포트까지 서버를 켤 때 확인한다. 예전에는 http://127.0.0.1:nope 가 통과해,
-    첫 요청에서 결제 서비스 클라이언트를 만들다 500 이 났다(10단계 교차검토)."""
-    bad = RuntimeError(f"BOOKS_PAYMENT_URL 은 http:// 또는 https:// 로 시작하고 ASCII 호스트(와 1–65535 의 포트)가 있으며 "
-                       f"쿼리(?)와 조각(#)이 없는 주소여야 한다(지금 {url!r})")
+    첫 요청에서 결제 서비스 클라이언트를 만들다 500 이 났다(10단계 교차검토).
+    오류 문장에는 환경 변수 이름과 거절 이유만 넣고 받은 주소는 넣지 않는다. 주소에 계정과 비밀번호(user:pw@)가 들어 있으면
+    서버 시작 실패 로그에 그대로 남았다(13단계 2회차 교차검토)."""
+    bad = RuntimeError("BOOKS_PAYMENT_URL 은 http:// 또는 https:// 로 시작하고 ASCII 호스트(와 1–65535 의 포트)가 있으며 "
+                       "쿼리(?)와 조각(#)이 없는 주소여야 한다(받은 값은 비밀 값이 섞였을 수 있어 적지 않는다)")
     # ASCII 만 받는다. 비 ASCII 호스트(예: http://☃.invalid)는 예전에 여기를 통과하고 httpx 클라이언트를 만들 때 InvalidURL(500)이 났다.
     # 쿼리가 붙은 기본 주소는 /v1/charges 가 쿼리 값 뒤에 붙는다(2회차 교차검토)
     if not url.isascii() or not re.fullmatch(r"https?://[^\s/?#]+(/[^\s?#]*)?", url):
@@ -333,13 +338,16 @@ def _check_payment_url(url: str) -> None:
         httpx.URL(url)     # httpx 가 받지 않는 주소도 여기서 걸러 낸다(클라이언트를 만드는 곳과 같은 해석)
     except (ValueError, httpx.InvalidURL):
         raise bad from None
-    if not parts.hostname or parts.username is not None or parts.password is not None or port == 0:
+    if parts.username is not None or parts.password is not None:
+        raise RuntimeError("BOOKS_PAYMENT_URL 에 계정이나 비밀번호(user:pw@)를 넣지 않는다. 결제 서비스 인증 값은 주소가 아닌 곳으로 받는다"
+                           "(받은 값은 적지 않는다)")
+    if not parts.hostname or port == 0:
         raise bad
     # 13단계(OWASP API10:2023 "외부 API 와는 암호화된 통로로만"): 이 컴퓨터 밖의 결제 서비스는 https 만 받는다.
     # http 로 보내면 결제 요청(금액, 멱등 키)과 응답을 중간에서 읽거나 바꿀 수 있다
     if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
-        raise RuntimeError(f"BOOKS_PAYMENT_URL 이 이 컴퓨터 밖을 가리키면 https 여야 한다(지금 {url!r}). "
-                           f"http 는 {', '.join(sorted(LOOPBACK_HOSTS))} 만 받는다")
+        raise RuntimeError(f"BOOKS_PAYMENT_URL 이 이 컴퓨터 밖을 가리키면 https 여야 한다. "
+                           f"http 는 {', '.join(sorted(LOOPBACK_HOSTS))} 만 받는다(받은 값은 적지 않는다)")
 
 
 def payment_settings_from_env() -> PaymentSettings:
@@ -474,7 +482,7 @@ async def lifespan(app: FastAPI):
         payment_settings_from_env()  # 10단계: 결제 서비스 주소, 시간 제한, 재시도 설정
         if os.environ.get("BOOKS_DEBUG_ROUTES") == "1":
             logging.getLogger("library.startup").warning(
-                "실습용 주소(/_debug/reset 등)가 로그인 없이 열려 있다. 인터넷에 공개하는 서버에서는 BOOKS_DEBUG_ROUTES 를 지운다")
+                "실습용 주소(/_debug/reset 등)가 열려 있다(관리자 토큰으로 표를 비울 수 있다). 인터넷에 공개하는 서버에서는 BOOKS_DEBUG_ROUTES 를 지운다")
         check_storage_schema()  # 10단계: 표 구조가 오래됐으면(0008 인덱스 없음) 여기서 멈춘다
     try:
         yield
@@ -728,22 +736,24 @@ def create_app(mode: str = "path", trust_request_id: bool | None = None) -> Fast
             response.headers[name] = _merge(response.headers.get(name), value)
         return response
 
-    # 13단계: 본문 크기 제한 → CORS 순서로 감싼다(나중에 등록한 것이 바깥). 둘 다 요청 번호 미들웨어 안쪽이라
-    # 413 응답과 CORS 거절에도 요청 번호와 접근 로그가 붙는다. 보안 헤더는 요청 번호 미들웨어 바깥(맨 마지막)에 둔다(아래)
-    app.add_middleware(http_security.BodyLimit, max_bytes=http_security.max_body_bytes_from_env())
+    # 13단계: CORS → 본문 크기 제한 순서로 등록한다(나중에 등록한 것이 바깥). 본문 크기 제한이 CORS 바깥이라, CORS 미들웨어가
+    # 곧바로 답하는 사전 요청(OPTIONS)도 본문 크기 제한을 거친다. 처음에는 순서가 반대라 허용한 출처의 사전 요청에 65,537바이트를
+    # 붙여도 413 이 아니라 200 이었다(13단계 2회차 교차검토). 413 응답에는 BodyLimit 이 허용한 출처의 CORS 헤더를 직접 붙인다.
+    # 둘 다 요청 번호 미들웨어 안쪽이라 413 응답과 CORS 거절에도 요청 번호와 접근 로그가 붙는다.
+    # 보안 헤더는 미들웨어가 아니라 앱 전체(Starlette 의 바깥 오류 처리기 포함)를 감싸는 ASGI 계층에서 붙인다(맨 아래)
     origins = http_security.cors_origins_from_env()
     if origins:
         app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
                            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                            allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "Idempotency-Key", "If-Match",
                                           "If-None-Match", "If-Unmodified-Since", "If-Modified-Since", versions.HEADER],
-                           expose_headers=["X-Request-ID", "ETag", "Last-Modified", "Link", "Location", "Retry-After", "RateLimit",
-                                           "RateLimit-Policy", "Deprecation", "Sunset", "Idempotent-Replayed", versions.HEADER],
-                           max_age=600)
+                           expose_headers=CORS_EXPOSE_HEADERS, max_age=600)
+    app.add_middleware(http_security.BodyLimit, max_bytes=http_security.max_body_bytes_from_env(), cors_origins=origins,
+                       cors_expose=CORS_EXPOSE_HEADERS)
 
     @app.middleware("http")
     async def request_id_and_access_log(request: Request, call_next):
-        """12단계: 바깥에서 두 번째 미들웨어(13단계부터 보안 헤더 미들웨어가 그 바깥에 있다). 요청 추적 번호를 정하고, 접근 로그를 한 줄 남기고, 놓친 예외를 500 으로 바꾼다.
+        """12단계: 가장 바깥 미들웨어(13단계의 보안 헤더는 미들웨어가 아니라 앱 전체를 감싸는 계층이라 그보다 바깥에 있다). 요청 추적 번호를 정하고, 접근 로그를 한 줄 남기고, 놓친 예외를 500 으로 바꾼다.
 
         - 번호: X-Request-ID 헤더가 형식에 맞으면 그 값, 아니면 새로 만든다(request_context.accept). 응답 헤더에 돌려준다
         - 접근 로그(library.access): 메서드, 주소 틀(/books/{book_id}. 실제 번호가 아니라 틀이라 같은 주소끼리 묶인다),
@@ -774,42 +784,41 @@ def create_app(mode: str = "path", trust_request_id: bool | None = None) -> Fast
                                   "duration_ms": round((time.perf_counter() - started) * 1000, 2)})
             return response
 
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        """13단계: 가장 바깥(맨 마지막에 등록). 모든 응답에 보안 헤더를 붙인다. OWASP REST Security Cheat Sheet "Security Headers".
-        요청 번호 미들웨어 안쪽에 두면, 그 미들웨어가 놓친 예외로 만든 500 에는 헤더가 빠졌다(13단계 시험에서 확인)."""
-        response = await call_next(request)
-        http_security.add_security_headers(response.headers)
-        return response
-
-    def _debug_services() -> Services:
+    def _debug_services(request: Request) -> Services:
+        """실습용 주소를 쓸 수 있는지. 꺼져 있으면 누구에게나 404(주소가 없는 것처럼). 켜져 있어도 관리자만 쓴다.
+        13단계 2회차 교차검토 전에는 켜면 로그인 없이 열려, BOOKS_DEBUG_ROUTES=1 하나로 누구나 PostgreSQL 의 회원, 대여, 결제,
+        세션 표를 비울 수 있었다. 토큰은 Authorization 헤더로만 받는다(쿠키 로그인과 CSRF 확인은 이 주소에 두지 않았다)."""
         services = get_services()
         if not services.debug_routes:
             raise StarletteHTTPException(404)  # 주소가 없는 것처럼 답한다(problems.py 의 404 처리기를 탄다)
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token.strip() or len(token) > MAX_TOKEN_LENGTH:
+            raise Unauthenticated("실습용 주소는 관리자 로그인이 필요합니다. Authorization: Bearer <토큰> 헤더를 붙여 보내세요")
+        ensure_admin(services.auth.authenticate(token.strip()))
         return services
 
     @app.post("/_debug/reset", status_code=204, include_in_schema=False)
-    def debug_reset() -> Response:
+    def debug_reset(request: Request) -> Response:
         """실습용: 표를 비우고 예제 데이터를 넣는다. BOOKS_DEBUG_ROUTES=1 일 때만 연다.
         JWT 서명 키도 새로 만든다. 차단 목록이 비워져도 초기화 전에 로그아웃한 JWT 가 다시 통하지 않게 하려는 것이다."""
-        services = _debug_services()
+        services = _debug_services(request)
         services.library.repo.reset(services.seed_hashes())
         services.auth.forget_issued_tokens()
         return Response(status_code=204)
 
     @app.get("/_debug/stats", include_in_schema=False)
-    def debug_stats() -> dict:
+    def debug_stats(request: Request) -> dict:
         """실습용: 지금 구성과, 서버가 시작된 뒤 저장소에 보낸 SQL 문장 수. BOOKS_DEBUG_ROUTES=1 일 때만 연다."""
-        services = _debug_services()
+        services = _debug_services(request)
         repo = services.library.repo
         return {"store": type(repo).__name__, "auth_mode": services.auth.mode, "versioning": mode,
                 "hide_foreign": services.library.hide_foreign, "queries": getattr(repo, "query_count", None)}
 
     @app.post("/_debug/reconcile", include_in_schema=False)
-    def debug_reconcile(min_age: float | None = None) -> dict:
+    def debug_reconcile(request: Request, min_age: float | None = None) -> dict:
         """실습용: 대조 작업을 한 번 돌린다. min_age 를 주면 그 나이(초)보다 오래된 결제만 본다(없으면 설정값).
         BOOKS_DEBUG_ROUTES=1 일 때만 연다. 보관 시간이 지난 멱등 키도 지운다."""
-        services = _debug_services()
+        services = _debug_services(request)
         if min_age is not None and not (math.isfinite(min_age) and 0 <= min_age <= 86400):
             raise StarletteHTTPException(400, "min_age 는 0–86400 초여야 한다")
         report = services.payments.reconcile(services.reconcile_min_age if min_age is None else min_age)
@@ -862,6 +871,11 @@ def create_app(mode: str = "path", trust_request_id: bool | None = None) -> Fast
 
     app.openapi = openapi
     access.annotate(app)  # 13단계: 권한 표에 없는 주소가 있으면 여기서 멈춘다
+    # 13단계: 보안 헤더는 앱 전체를 감싸는 가장 바깥 ASGI 계층에서 붙인다. 미들웨어(@app.middleware)로 두면 Starlette 가 그보다
+    # 바깥에 두는 오류 처리기(ServerErrorMiddleware)가 만든 500 에는 붙지 않았다. 요청 번호 미들웨어 자체가 예외를 내는 경우가
+    # 그렇다(13단계 2회차 교차검토). Starlette 는 첫 요청 때 build_middleware_stack() 으로 미들웨어 묶음을 만든다. 그 결과를 감싼다
+    build_stack = app.build_middleware_stack
+    app.build_middleware_stack = lambda: http_security.SecurityHeaders(build_stack())
     return app
 
 

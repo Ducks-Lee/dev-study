@@ -14,7 +14,8 @@ ensure_can_see_rental, ensure_can_see_payment)이 한다. 표는 "그렇게 확�
 - self_or_admin:   주소의 member_id 가 본인이거나 관리자. 남의 번호면 403(존재 여부와 관계없이 같은 403)
 - owner_or_admin:  주소(또는 본문)의 번호가 가리키는 대여·결제의 주인이거나 관리자. 남의 것이면 404(없는 번호와 같은 응답)
 - admin:           관리자만. 회원이면 403
-- debug:           실습용 주소. BOOKS_DEBUG_ROUTES=1 이 아니면 누구에게나 404. 켜면 로그인 없이 열린다(운영에서 켜면 안 된다)
+- debug:           실습용 주소. BOOKS_DEBUG_ROUTES=1 이 아니면 누구에게나 404. 켜도 관리자만(익명 401, 회원 403).
+                   예전에는 켜면 로그인 없이 열려, 설정 하나로 누구나 DB 를 비울 수 있었다(13단계 2회차 교차검토)
 - docs:            API 문서. BOOKS_DOCS=public(기본)이면 누구나, off 면 404
 """
 
@@ -26,9 +27,11 @@ from starlette.routing import Mount
 
 POLICIES = ("public", "login", "self_or_admin", "owner_or_admin", "admin", "debug", "docs")
 VERSION_PREFIXES = ("/v1", "/v2")
+VERSION_ONLY: set[tuple[str, str]] = set()  # 버전마다 일부러 다르게 둘 (메서드, 접두를 뗀 주소). 지금은 없다
 
 # (메서드, 버전 접두를 뗀 주소 틀) → (정책, 대상 번호가 어디 있는가)
-# 대상: "path:rental_id" 처럼 주소의 이름, "body:rental_id" 처럼 본문의 필드, 없으면 None
+# 대상: "path:rental_id" 처럼 주소의 이름, "body:rental_id" 처럼 본문의 필드, "query:rental_id" 처럼 조회 값, 없으면 None.
+# 앱을 만들 때 대상 자리가 실제로 그 주소에 있는지 확인한다(없는 이름을 적으면 멈춘다). 권한 행렬 시험은 이 자리에 회원 A 의 번호를 넣는다
 ACCESS: dict[tuple[str, str], tuple[str, str | None]] = {
     ("POST", "/auth/login"): ("public", None),
     ("POST", "/auth/refresh"): ("public", None),
@@ -120,9 +123,47 @@ def check_table(app: FastAPI) -> tuple[list[tuple[str, str]], list[tuple[str, st
         if (e.method, e.path) in seen:
             missing.append((e.method, e.path + " (같은 주소를 두 번 등록함)"))
         seen.add((e.method, e.path))
+    # 버전마다 같은 주소가 있어야 한다. 표의 열쇠는 버전 접두를 뗀 것이라, /v2 에서 주소 하나가 빠져도 /v1 이 열쇠를 채워
+    # 표 대조를 통과했다(13단계 2회차 교차검토). 버전마다 일부러 다르게 둘 주소는 VERSION_ONLY 에 적는다
+    groups: dict[str, set[tuple[str, str]]] = {}
+    for e in routes:
+        if ACCESS.get((e.method, e.key_path), ("",))[0] in ("debug", "docs"):
+            continue
+        prefix = e.path[: len(e.path) - len(e.key_path)]
+        groups.setdefault(prefix, set()).add((e.method, e.key_path))
+    if len(groups) > 1:
+        every = set().union(*groups.values())
+        for prefix, found in sorted(groups.items()):
+            for method, key in sorted(every - found):
+                if (method, key) not in VERSION_ONLY:
+                    missing.append((method, f"{prefix}{key} (다른 버전에는 있고 이 버전에만 없음)"))
+    # 대상 자리가 실제 주소에 있는지
+    for e in routes:
+        policy_target = ACCESS.get((e.method, e.key_path))
+        if policy_target and policy_target[1] and isinstance(e.route, APIRoute):
+            problem = target_problem(e.route, policy_target[1])
+            if problem:
+                missing.append((e.method, f"{e.path} (대상 {policy_target[1]}: {problem})"))
     # 문서 주소는 BOOKS_DOCS=off 면 앱에 없다. 그때는 표에만 있어도 오래된 항목으로 보지 않는다
     stale = sorted(k for k, (policy, _) in ACCESS.items() if k not in keys and policy != "docs")
     return missing, stale
+
+
+def target_problem(route: APIRoute, target: str) -> str | None:
+    """대상 자리("path:이름", "body:필드", "query:이름")가 이 주소에 실제로 있으면 None, 없으면 이유."""
+    where, _, name = target.partition(":")
+    dependant = route.dependant
+    if where == "path":
+        return None if name in {p.name for p in dependant.path_params} else "주소에 그런 이름이 없다"
+    if where == "query":
+        return None if name in {p.name for p in dependant.query_params} else "조회 값에 그런 이름이 없다"
+    if where == "body":
+        for param in dependant.body_params:
+            model = getattr(param.field_info, "annotation", None)
+            if name in getattr(model, "model_fields", {}):
+                return None
+        return "본문 모양에 그런 필드가 없다"
+    return "path, body, query 중 하나여야 한다"
 
 
 def annotate(app: FastAPI) -> None:

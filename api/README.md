@@ -345,10 +345,11 @@ python -m pip install --user -r requirements.txt
 | 13 | PostgreSQL 띄우기 (`api/lab` 폴더에서. 5단계와 같은 컨테이너. 아래 행부터는 단계 폴더 `s13_security`에서) | `docker compose up -d` |
 | 13 | 이 단계에서 바꾸거나 더한 패키지 설치 (PyJWT 2.15.1, bandit, pip-audit) | `python -m pip install -r ../requirements.txt` |
 | 13 | 서버용 DB(`library_s13`)를 만들고 표 구조를 최신으로 올리기 | `python setup_db.py` |
+| 13 | 예제 데이터 넣기 (표를 비우고 책 4권과 예제 회원 3명을 다시 넣음. 13단계부터 `/_debug/reset`은 관리자 토큰이 있어야 하므로 처음 데이터는 이 명령으로 넣는다. 예제 회원 비밀번호는 이 실습에서만 쓰는 값으로 정한다) | `$env:BOOKS_SEED_PASSWORD="<이 실습에서만 쓰는 값>"; python setup_db.py --seed` |
 | 13 | 가짜 결제 서비스 띄우기 (터미널을 하나 더 열어 단계 폴더에서) | `python fake_payment_server.py --port 8178` |
-| 13 | 서버 실행 (12단계 행과 같은 환경 변수에 더해 `BOOKS_MAX_BODY_BYTES`(본문 상한, 기본 65536), `BOOKS_CORS_ORIGINS`(허용할 출처 목록, 기본 없음), `BOOKS_DOCS`(`public` 기본, `off`)를 읽는다. `BOOKS_PAYMENT_URL`은 내 컴퓨터가 아닌 주소면 https만 받는다) | `python -m uvicorn layered.main:app --port 8078 --http h11 --no-proxy-headers --no-access-log --log-config log_config.json` |
+| 13 | 서버 실행 (12단계 행과 같은 환경 변수에 더해 `BOOKS_MAX_BODY_BYTES`(본문 상한, 기본 65536), `BOOKS_CORS_ORIGINS`(허용할 출처 목록, 기본 없음), `BOOKS_DOCS`(`public` 기본, `off`)를 읽는다. `BOOKS_PAYMENT_URL`은 내 컴퓨터가 아닌 주소면 https만 받고 계정·비밀번호가 든 주소는 받지 않는다. `BOOKS_DEBUG_ROUTES=1`로 연 실습용 주소는 관리자 토큰이 있어야 쓴다) | `python -m uvicorn layered.main:app --port 8078 --http h11 --no-proxy-headers --no-access-log --log-config log_config.json` |
 | 13 | 남의 영수증 열어 보기 (`$a`, `$b`는 회원 A, B로 로그인해 받은 접근 토큰. 회원 A의 대여 번호로 회원 B가 부르면 없는 번호와 같은 404) | `curl.exe -i http://127.0.0.1:8078/v2/rentals/1/receipt -H "Authorization: Bearer $b"` |
-| 13 | 권한 행렬 점검 (메모리 저장소로 앱을 만들어 네 사람 × 모든 주소. 서버를 띄우지 않는다) | `python access_check.py` |
+| 13 | 권한 행렬 점검 (메모리 저장소로 앱을 만들어 네 사람 × 모든 주소와 경계 번호. 서버를 띄우지 않는다. 위반이 있으면 종료 코드 1) | `python access_check.py` |
 | 13 | 권한 행렬과 HTTP 보안 설정 시험 | `python -W ignore -m unittest test_access_matrix test_security_http -v` |
 | 13 | 정적 분석 (결과는 13단계 정리의 판정과 함께 본다) | `python -m bandit -r layered problems.py reconcile.py` |
 | 13 | 의존 패키지의 알려진 취약점 (PyPI 취약점 정보를 조회한다. 보내는 것은 패키지 이름과 버전. 한글 주석 때문에 `PYTHONUTF8`이 필요하다) | `$env:PYTHONUTF8="1"; python -m pip_audit -r ../requirements.txt --no-deps --disable-pip` |
@@ -378,6 +379,7 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
   - gRPC 연결은 TLS 없이(내 컴퓨터 안 실습용) 연다. `HTTP_PROXY` 환경 변수가 있으면 grpcio가 프록시로 보내려 할 수 있으니 `$env:NO_PROXY="127.0.0.1"`을 함께 둔다.
 - 12단계는 10단계 서비스를 복사해 시험 정리와 로그를 더했다. 표 구조는 10단계와 같고, 서버용은 `library_s12`, 시험과 실험용은 `library_s12_test`다. 시험 DB 보호 장치(`pg_support.py`)는 11단계 2회차 검토에서 고친 것을 가져왔다. 로그는 서버를 띄울 때 `--log-config log_config.json`으로 설정한다. 앱 코드는 로그 설정을 하지 않으므로, 이 옵션을 빼면 시험처럼 로그가 남지 않는다(처리하지 못한 예외만 파이썬 기본 동작으로 문장 한 줄이 표준 오류에 나온다). 시험 묶음과 종류는 `run_tests.py` 머리말에 있다.
 - 13단계는 12단계 서비스를 복사해 권한 표(`layered/access.py`), HTTP 보안 설정(`layered/http_security.py`), 대여 영수증 주소를 더했다. 표 구조는 12단계와 같고, 서버용은 `library_s13`, 시험용은 `library_s13_test`다. 새 주소를 만들면 `layered/access.py`의 권한 표에 한 줄을 더해야 한다. 빠뜨리면 앱을 만들 때 `AccessTableError`로 멈춘다.
+  - 13단계부터 실습용 주소(`/_debug/reset`, `/_debug/stats`, `/_debug/reconcile`)는 `BOOKS_DEBUG_ROUTES=1`로 열어도 관리자 토큰(`Authorization: Bearer`)이 있어야 쓴다. 12단계까지의 실습 순서(로그인 없이 `/_debug/reset`으로 예제 데이터 넣기)는 13단계에서는 `python setup_db.py --seed`로 바꾼다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 
 ### 예제 코드의 계층 구조

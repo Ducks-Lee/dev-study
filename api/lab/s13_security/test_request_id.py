@@ -15,7 +15,7 @@ from unittest import mock
 import httpx
 from fastapi import Response
 
-from auth_fixtures import MEMBER1, SEED_PASSWORD, bearer, login, make_client, make_services
+from auth_fixtures import MEMBER1, SEED_PASSWORD, bearer, login, make_client, make_services, admin_headers
 from layered import logging_setup, main, ratelimit, request_context
 from layered.counter_store import MemoryCounterStore
 from layered.http_policy import HttpPolicy
@@ -112,7 +112,7 @@ class Middleware(Base):
     def test_rate_limited_and_debug_routes_get_an_id(self):
         """요청 수 제한(가장 안쪽에서 처리 함수까지 가지 않는 429)과 실습용 주소에도 번호가 붙는다(번호 미들웨어가 가장 바깥이다)."""
         c = self.client()
-        self.assertIn("x-request-id", c.get("/_debug/stats").headers)
+        self.assertIn("x-request-id", c.get("/_debug/stats", headers=admin_headers(c)).headers)
         main.get_services().http = HttpPolicy(limiter=ratelimit.FixedWindow(1, 60, MemoryCounterStore()))
         c.get("/books")
         res = c.get("/books", headers={"X-Request-ID": "t-429"})

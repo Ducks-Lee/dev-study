@@ -9,9 +9,10 @@ import os
 import unittest
 from unittest import mock
 
+import jwt
 from fastapi.testclient import TestClient
 
-from auth_fixtures import ADMIN, MEMBER1, MEMBER2, TYPE, bearer, login, make_client, make_services
+from auth_fixtures import ADMIN, MEMBER1, MEMBER2, TYPE, admin_headers, bearer, login, make_client, make_services
 from layered import http_security, main
 from layered.memory_repo import MemoryRepository
 
@@ -150,6 +151,15 @@ class SecurityHeaders(Base):
         self.assertEqual(res.status_code, 500)
         self.assertHeaders(res)
 
+    def test_on_error_made_by_outer_error_handler(self):
+        """요청 번호 미들웨어(바깥 쪽) 자체가 예외를 내면 Starlette 의 가장 바깥 오류 처리기가 500 을 만든다. 그 응답에도 붙는다.
+        13단계 2회차 교차검토 전에는 보안 헤더를 미들웨어로 붙여 이 500 에는 nosniff 등이 없었다."""
+        client = TestClient(self.app, raise_server_exceptions=False)
+        with mock.patch("layered.main.access_log.log", side_effect=RuntimeError("시험용 로그 실패")):
+            res = client.get("/books")
+        self.assertEqual(res.status_code, 500)
+        self.assertHeaders(res)
+
     def test_docs_page_still_works(self):
         res = self.c.get("/docs")
         self.assertEqual(res.status_code, 200)
@@ -179,14 +189,38 @@ class CorsAllowList(Base):
         self.assertEqual(pre.status_code, 200)
         self.assertEqual(pre.headers["access-control-allow-origin"], "https://app.example.com")
 
+    def test_preflight_with_large_body_is_413(self):
+        """사전 요청(OPTIONS)도 본문 크기 제한을 거친다. 2회차 교차검토 전에는 CORS 미들웨어가 먼저 답해 65,537바이트를 붙여도 200 이었다.
+        413 에도 허용한 출처의 CORS 헤더를 붙여 브라우저 화면이 이유를 읽을 수 있게 한다."""
+        headers = {"Origin": "https://app.example.com", "Access-Control-Request-Method": "POST"}
+        res = self.c.request("OPTIONS", "/v2/books", content=b"x" * (BIG + 1), headers=headers)
+        self.assertEqual(res.status_code, 413)
+        self.assertEqual(res.headers["access-control-allow-origin"], "https://app.example.com")
+        res = self.c.request("OPTIONS", "/v2/books", content=b"x" * (BIG + 1),
+                             headers={**headers, "Origin": "https://evil.example"})
+        self.assertEqual(res.status_code, 413)
+        self.assertNotIn("access-control-allow-origin", res.headers)
+
     def test_other_origin_is_not_echoed(self):
         res = self.c.get("/books", headers={"Origin": "https://evil.example"})
         self.assertNotIn("access-control-allow-origin", res.headers)
         pre = self.c.options("/me", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"})
         self.assertNotIn("access-control-allow-origin", pre.headers)
 
+    def test_origins_are_normalized(self):
+        """설정 값은 브라우저가 보내는 모양(소문자, 기본 포트 없음)으로 바꿔 둔다. 전에는 대문자와 :443 으로 적으면 받아 놓고 맞지 않았다."""
+        self.assertEqual(http_security.normalize_origin("https://APP.EXAMPLE.COM:443"), "https://app.example.com")
+        self.assertEqual(http_security.normalize_origin("HTTP://LOCALHOST:80"), "http://localhost")
+        self.assertEqual(http_security.normalize_origin("https://app.example.com:8443"), "https://app.example.com:8443")
+        app = memory_app(BOOKS_CORS_ORIGINS="https://APP.EXAMPLE.COM:443")
+        client = make_client(make_services(MemoryRepository()), app)
+        res = client.get("/books", headers={"Origin": "https://app.example.com"})
+        self.assertEqual(res.headers.get("access-control-allow-origin"), "https://app.example.com")
+
     def test_wildcard_and_bad_origins_stop_app(self):
-        for raw in ("*", "https://app.example.com/", "app.example.com", "http://app.example.com", "https://a.com/path"):
+        for raw in ("*", "null", "https://app.example.com/", "app.example.com", "http://app.example.com", "https://a.com/path",
+                    "https://user@a.com", "https://a.com:0", "https://a.com:70000", "ftp://a.com", "https://한글.example",
+                    "https://a..com"):
             with self.subTest(raw=raw), self.assertRaises(RuntimeError):
                 memory_app(BOOKS_CORS_ORIGINS=raw)
 
@@ -219,6 +253,42 @@ class PaymentUrl(unittest.TestCase):
                 main._check_payment_url(url)
 
 
+class PaymentUrlSecret(unittest.TestCase):
+    def test_error_does_not_repeat_the_url(self):
+        """2회차 교차검토: 거절 문장에 받은 주소를 그대로 넣어, 주소 안의 비밀번호가 서버 시작 실패 로그에 남았다."""
+        secret = "FAKE" + "-SECRET-123"
+        for url in ("http://user:" + secret + "@localhost:8178", f"http://pay.example.com/{secret}",
+                    f"https://pay.example.com:nope/{secret}", f"https://pay.example.com/?k={secret}"):
+            with self.subTest(url=url[:20]), self.assertRaises(RuntimeError) as caught:
+                main._check_payment_url(url)
+            self.assertNotIn(secret, str(caught.exception))
+            self.assertIn("BOOKS_PAYMENT_URL", str(caught.exception))
+
+
+class DebugRoutesNeedAdmin(Base):
+    """2회차 교차검토: BOOKS_DEBUG_ROUTES=1 이면 익명도 POST /_debug/reset 으로 표를 비울 수 있었다. 이제 켜도 관리자만."""
+
+    def setUp(self):
+        super().setUp()
+        main.get_services().debug_routes = True
+
+    def test_anonymous_401_member_403_admin_ok(self):
+        member = bearer(login(self.c, MEMBER1)["access_token"])
+        # 초기화는 세션을 지워 토큰이 무효가 되므로 맨 뒤에 둔다
+        for method, path in (("GET", "/_debug/stats"), ("POST", "/_debug/reconcile"), ("POST", "/_debug/reset")):
+            with self.subTest(path=path):
+                self.assertEqual(self.c.request(method, path).status_code, 401)
+                self.assertEqual(self.c.request(method, path, headers=member).status_code, 403)
+                self.assertEqual(self.c.request(method, path, headers=admin_headers(self.c)).status_code,
+                                 204 if path == "/_debug/reset" else 200)
+
+    def test_off_is_404_even_for_admin(self):
+        admin = admin_headers(self.c)
+        main.get_services().debug_routes = False
+        self.assertEqual(self.c.post("/_debug/reset", headers=admin).status_code, 404)
+        self.assertEqual(self.c.post("/_debug/reset").status_code, 404)
+
+
 class DebugRoutesWarning(unittest.TestCase):
     def test_startup_warns_when_debug_routes_on(self):
         main.set_services(None)
@@ -240,6 +310,19 @@ class TamperedJwt(Base):
         for bad in (token + "!!!!", token[:-2] + "!!" + token[-2:]):
             with self.subTest(bad=bad[-6:]):
                 self.assertEqual(self.c.get("/me", headers=bearer(bad)).status_code, 401)
+
+
+class JwtIssuer(Base):
+    mode = "jwt"
+
+    def test_token_from_other_issuer_is_refused(self):
+        """같은 키로 서명했어도 발급자(iss)가 다르면 401. 2회차 교차검토 전에는 200 이었다."""
+        token = login(self.c, MEMBER1)["access_token"]
+        codec = main.get_services().auth.codec
+        claims = codec.decode(token)
+        forged = jwt.encode({**claims, "iss": "other-service"}, codec._secret, algorithm="HS256")
+        self.assertEqual(self.c.get("/me", headers=bearer(token)).status_code, 200)
+        self.assertEqual(self.c.get("/me", headers=bearer(forged)).status_code, 401)
 
 
 class Receipt(Base):

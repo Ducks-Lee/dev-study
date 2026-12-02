@@ -10,16 +10,19 @@
 규칙은 흔한 모양만 본다(개인 키 머리말, 클라우드·서비스 토큰 접두사, 주소 안의 계정:비밀번호, 비밀번호 대입문).
 모양이 없는 비밀 값(아무 글자로 만든 긴 키)은 놓친다. 그런 값은 처음부터 환경 변수로만 받고 파일에 쓰지 않는 것이 방어다.
 
-ALLOWED: 일부러 커밋한 실습용 값(이 컴퓨터 안 DB 의 api:api 계정, 예시 도메인). 찾되 "허용"으로 따로 센다.
+ALLOWED_URL_ACCOUNTS, ALLOWED_VALUES: 일부러 커밋한 실습용 값. 규칙, 파일, 정확한 값(주소는 계정, 비밀번호, 내 컴퓨터 호스트)이
+모두 맞을 때만 "허용"으로 따로 센다. "허용 아님 0건"은 이 규칙과 허용 목록을 적용한 결과이지, 저장소에 비밀 값이 없다는 증명이 아니다.
 
 실행 (s13_security 폴더에서): python secret_scan.py [경로...]   (기본: 저장소의 api 폴더와 README.md)
 """
 
+import fnmatch
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -27,20 +30,28 @@ RULES = {
     "private-key": re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
     "aws-access-key": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     "github-token": re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"),
+    "github-fine-grained-token": re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}"),  # 13단계 2회차 교차검토에서 더함
     "slack-token": re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     "stripe-live-key": re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}"),
     "url-credentials": re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@'\"]+:[^\s@/'\"]+@[^\s/'\"]+"),
     "password-assignment": re.compile(r"(?i)\b(?:password|passwd|secret|api_key|apikey|token)\b\s*[:=]\s*[\"']([^\"'\s]{8,})[\"']"),
 }
 
-# 일부러 커밋한 실습용 값. 이 컴퓨터 안(127.0.0.1)의 학습용 DB 계정과, 시험이 만드는 가짜 값의 모양
-ALLOWED = [
-    re.compile(r"postgresql(?:\+psycopg)?://api:api@(?:127\.0\.0\.1|localhost)"),
-    re.compile(r"://(?:user|u|a|api|app):(?:pass|password|p|x|secret|api)@(?:127\.0\.0\.1|localhost|\[::1\])[:/]"),  # 내 컴퓨터 주소의 예시 계정
-    re.compile(r"(?i)password\s*[:=]\s*[\"'](?:wrong|wrong-password|not-the-password|xxxxxxxx+)[\"']"),
-    re.compile(r"(?i)example|test-secret-|experiment-secret-"),  # 값에 example, test-secret-, experiment-secret- 가 든 시험용 가짜 값
-    re.compile(r"://user:pw@127\.0\.0\.1:"),  # 계정이 든 결제 주소를 서버가 거절하는지 보는 시험
-]
+# 일부러 커밋한 실습용 값. 규칙, 파일, 정확한 값을 함께 맞춰야 "허용"이다.
+# 13단계 2회차 교차검토 전에는 찾은 값 어디에든 example 이 들어 있으면 모든 규칙에서 허용했고, DB 주소는 호스트 경계를 보지 않아
+# localhost.invalid 같은 남의 호스트도 허용했다. 지금은 주소를 해석해 호스트를 비교하고, 값은 글자 그대로 비교한다
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+ANY_LAB_FILE = ("api/*", "README.md")
+TEST_FILES = ("api/lab/*/test_*.py", "api/lab/*/experiment.py", "api/lab/*/testkit.py")
+ALLOWED_URL_ACCOUNTS = {  # (계정, 비밀번호) → 허용하는 파일. 호스트는 내 컴퓨터(LOOPBACK)여야 한다
+    ("api", "api"): ANY_LAB_FILE,           # api-lab 학습용 DB 계정(docker-compose.yml 과 같은 값)
+    ("app", "example-pass"): TEST_FILES,    # 시험 DB 보호 장치 시험의 예시 주소
+    ("user", "pw"): TEST_FILES,             # 계정이 든 결제 주소를 서버가 거절하는지 보는 시험
+}
+ALLOWED_VALUES = {  # 비밀번호 대입문의 값 → 허용하는 파일
+    "other-example": TEST_FILES, "example-pass1": TEST_FILES,     # 시험의 가짜 비밀번호
+    "test-secret-": TEST_FILES, "experiment-secret-": TEST_FILES,  # 시험과 실험의 가짜 키 앞부분(뒤를 실행할 때 붙인다)
+}
 
 
 @dataclass(frozen=True)
@@ -55,16 +66,34 @@ def mask(value: str) -> str:
     return f"{value[:4]}…({len(value)}글자)"
 
 
-def scan_text(text: str, where: str) -> list[Finding]:
+def _in(path: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+
+
+def is_allowed(rule: str, match: re.Match, path: str) -> bool:
+    if rule == "url-credentials":
+        try:
+            parts = urlsplit(match.group(0))
+            host = parts.hostname
+        except ValueError:
+            return False
+        files = ALLOWED_URL_ACCOUNTS.get((parts.username, parts.password))
+        return files is not None and host in LOOPBACK and _in(path, files)
+    if rule == "password-assignment":
+        files = ALLOWED_VALUES.get(match.group(1))
+        return files is not None and _in(path, files)
+    return False  # 키와 토큰 모양은 허용하지 않는다(가짜여도 찾아서 사람이 본다)
+
+
+def scan_text(text: str, where: str, path: str | None = None) -> list[Finding]:
+    """path 는 저장소 기준 파일 경로(허용 판단에 쓴다). 없으면 where 를 쓴다."""
+    path = path or where
     found = []
     for number, line in enumerate(text.splitlines(), 1):
         for rule, pattern in RULES.items():
             for m in pattern.finditer(line):
                 value = m.group(1) if m.groups() else m.group(0)
-                # 허용 규칙은 찾은 부분에만 댄다. 처음에는 앞뒤 20글자까지 봐서, 옆 주석의 example 때문에 진짜 토큰이
-                # 허용으로 빠질 수 있었다(13단계 교차검토)
-                allowed = any(a.search(m.group(0)) for a in ALLOWED)
-                found.append(Finding(rule, f"{where}:{number}", mask(value), allowed))
+                found.append(Finding(rule, f"{where}:{number}", mask(value), is_allowed(rule, m, path)))
     return found
 
 
@@ -83,7 +112,8 @@ def scan_files(paths: list[str]) -> tuple[int, list[Finding]]:
             text = f.read_text(encoding="utf-8")
         except (UnicodeDecodeError, FileNotFoundError):
             continue  # 바이너리 파일, 지운 뒤 아직 커밋하지 않은 파일
-        found += scan_text(text, str(f.relative_to(REPO)).replace("\\", "/"))
+        rel = str(f.relative_to(REPO)).replace("\\", "/")
+        found += scan_text(text, rel, rel)
     return len(files), found
 
 
@@ -91,12 +121,18 @@ def scan_history(paths: list[str]) -> tuple[int, list[Finding]]:
     """모든 커밋의 변경에서 더하거나 지운 줄만 본다(+, - 로 시작하는 줄)."""
     log = subprocess.run(["git", "log", "-p", "--no-color", "--format=commit %h", "--", *paths], cwd=REPO,
                          capture_output=True, check=True).stdout.decode("utf-8", errors="replace")
-    found, commit, commits = [], "?", 0
+    found, commit, commits, path = [], "?", 0, ""
     for line in log.splitlines():
         if line.startswith("commit "):
             commit, commits = line.split()[1], commits + 1
+        elif line.startswith("+++ b/"):
+            path = line[len("+++ b/"):]
+        elif line.startswith("--- a/") and path == "":
+            path = line[len("--- a/"):]
+        elif line.startswith("diff --git"):
+            path = ""
         elif line[:1] in "+-" and not line.startswith(("+++", "---")):
-            found += [Finding(f.rule, f"커밋 {commit}", f.masked, f.allowed) for f in scan_text(line[1:], commit)]
+            found += [Finding(f.rule, f"커밋 {commit} {path}", f.masked, f.allowed) for f in scan_text(line[1:], commit, path)]
     return commits, found
 
 

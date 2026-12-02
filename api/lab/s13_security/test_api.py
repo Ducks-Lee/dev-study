@@ -16,7 +16,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from auth_fixtures import ADMIN, MEMBER1, MEMBER2, SEED_PASSWORD, TYPE, bearer, login, make_client, make_services
+from auth_fixtures import ADMIN, MEMBER1, MEMBER2, SEED_PASSWORD, TYPE, bearer, login, make_client, make_services, admin_headers
 from layered import main
 from layered.memory_repo import MemoryRepository
 from pg_support import migrate, needs_pg
@@ -371,14 +371,14 @@ class ResetForgetsJwt:
         token = bearer(login(self.c, MEMBER1)["access_token"])
         self.assertEqual(self.c.post("/auth/logout", headers=token).status_code, 204)
         self.assertEqual(self.c.get("/me", headers=token).status_code, 401)
-        self.assertEqual(self.c.post("/_debug/reset").status_code, 204)  # 차단 목록이 비워진다
+        self.assertEqual(self.c.post("/_debug/reset", headers=admin_headers(self.c)).status_code, 204)  # 차단 목록이 비워진다
         self.assertEqual(self.c.get("/me", headers=token).status_code, 401)
         fresh = bearer(login(self.c, MEMBER1)["access_token"])  # 초기화 뒤 새로 받은 토큰은 통한다
         self.assertEqual(self.c.get("/me", headers=fresh).status_code, 200)
 
     def test_any_jwt_issued_before_reset_is_rejected(self):
         token = bearer(login(self.c, MEMBER1)["access_token"])
-        self.assertEqual(self.c.post("/_debug/reset").status_code, 204)
+        self.assertEqual(self.c.post("/_debug/reset", headers=admin_headers(self.c)).status_code, 204)
         self.assertEqual(self.c.get("/me", headers=token).status_code, 401)
 
 

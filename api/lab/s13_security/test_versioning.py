@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from unittest import mock
 
-from auth_fixtures import ADMIN, MEMBER1, MEMBER2, TYPE, bearer, login, make_client, make_services
+from auth_fixtures import ADMIN, MEMBER1, MEMBER2, TYPE, bearer, login, make_client, make_services, admin_headers
 from layered import main, versions
 from layered.memory_repo import MemoryRepository
 from layered.pg_repo import PgRepository
@@ -271,7 +271,7 @@ class PgDateMode(Base):
         with repo.transaction():
             self.assertEqual(repo.pin_api_version(1, "2099-01-01"), versions.LATEST_RELEASE)  # 이미 있으면 바꾸지 않는다
             self.assertEqual(repo.pin_api_version(999, "2099-01-01"), "2099-01-01")         # 없는 회원
-        self.c.post("/_debug/reset")  # 초기화하면 고정도 사라진다
+        self.assertEqual(self.c.post("/_debug/reset", headers=admin_headers(self.c)).status_code, 204)  # 초기화하면 고정도 사라진다
         with repo.transaction():
             self.assertEqual(repo.pin_api_version(1, versions.OLDEST_RELEASE), versions.OLDEST_RELEASE)
 

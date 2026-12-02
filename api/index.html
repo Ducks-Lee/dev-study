@@ -1244,12 +1244,17 @@
 </tr>
 <tr>
 <td>13</td>
+<td>예제 데이터 넣기 (표를 비우고 책 4권과 예제 회원 3명을 다시 넣음. 13단계부터 <code>/_debug/reset</code>은 관리자 토큰이 있어야 하므로 처음 데이터는 이 명령으로 넣는다. 예제 회원 비밀번호는 이 실습에서만 쓰는 값으로 정한다)</td>
+<td><code>$env:BOOKS_SEED_PASSWORD="&lt;이 실습에서만 쓰는 값&gt;"; python setup_db.py --seed</code></td>
+</tr>
+<tr>
+<td>13</td>
 <td>가짜 결제 서비스 띄우기 (터미널을 하나 더 열어 단계 폴더에서)</td>
 <td><code>python fake_payment_server.py --port 8178</code></td>
 </tr>
 <tr>
 <td>13</td>
-<td>서버 실행 (12단계 행과 같은 환경 변수에 더해 <code>BOOKS_MAX_BODY_BYTES</code>(본문 상한, 기본 65536), <code>BOOKS_CORS_ORIGINS</code>(허용할 출처 목록, 기본 없음), <code>BOOKS_DOCS</code>(<code>public</code> 기본, <code>off</code>)를 읽는다. <code>BOOKS_PAYMENT_URL</code>은 내 컴퓨터가 아닌 주소면 https만 받는다)</td>
+<td>서버 실행 (12단계 행과 같은 환경 변수에 더해 <code>BOOKS_MAX_BODY_BYTES</code>(본문 상한, 기본 65536), <code>BOOKS_CORS_ORIGINS</code>(허용할 출처 목록, 기본 없음), <code>BOOKS_DOCS</code>(<code>public</code> 기본, <code>off</code>)를 읽는다. <code>BOOKS_PAYMENT_URL</code>은 내 컴퓨터가 아닌 주소면 https만 받고 계정·비밀번호가 든 주소는 받지 않는다. <code>BOOKS_DEBUG_ROUTES=1</code>로 연 실습용 주소는 관리자 토큰이 있어야 쓴다)</td>
 <td><code>python -m uvicorn layered.main:app --port 8078 --http h11 --no-proxy-headers --no-access-log --log-config log_config.json</code></td>
 </tr>
 <tr>
@@ -1259,7 +1264,7 @@
 </tr>
 <tr>
 <td>13</td>
-<td>권한 행렬 점검 (메모리 저장소로 앱을 만들어 네 사람 × 모든 주소. 서버를 띄우지 않는다)</td>
+<td>권한 행렬 점검 (메모리 저장소로 앱을 만들어 네 사람 × 모든 주소와 경계 번호. 서버를 띄우지 않는다. 위반이 있으면 종료 코드 1)</td>
 <td><code>python access_check.py</code></td>
 </tr>
 <tr>
@@ -1316,6 +1321,7 @@
 <li>gRPC 연결은 TLS 없이(내 컴퓨터 안 실습용) 연다. <code>HTTP_PROXY</code> 환경 변수가 있으면 grpcio가 프록시로 보내려 할 수 있으니 <code>$env:NO_PROXY="127.0.0.1"</code>을 함께 둔다.</li>
 <li>12단계는 10단계 서비스를 복사해 시험 정리와 로그를 더했다. 표 구조는 10단계와 같고, 서버용은 <code>library_s12</code>, 시험과 실험용은 <code>library_s12_test</code>다. 시험 DB 보호 장치(<code>pg_support.py</code>)는 11단계 2회차 검토에서 고친 것을 가져왔다. 로그는 서버를 띄울 때 <code>--log-config log_config.json</code>으로 설정한다. 앱 코드는 로그 설정을 하지 않으므로, 이 옵션을 빼면 시험처럼 로그가 남지 않는다(처리하지 못한 예외만 파이썬 기본 동작으로 문장 한 줄이 표준 오류에 나온다). 시험 묶음과 종류는 <code>run_tests.py</code> 머리말에 있다.</li>
 <li>13단계는 12단계 서비스를 복사해 권한 표(<code>layered/access.py</code>), HTTP 보안 설정(<code>layered/http_security.py</code>), 대여 영수증 주소를 더했다. 표 구조는 12단계와 같고, 서버용은 <code>library_s13</code>, 시험용은 <code>library_s13_test</code>다. 새 주소를 만들면 <code>layered/access.py</code>의 권한 표에 한 줄을 더해야 한다. 빠뜨리면 앱을 만들 때 <code>AccessTableError</code>로 멈춘다.</li>
+<li>13단계부터 실습용 주소(<code>/_debug/reset</code>, <code>/_debug/stats</code>, <code>/_debug/reconcile</code>)는 <code>BOOKS_DEBUG_ROUTES=1</code>로 열어도 관리자 토큰(<code>Authorization: Bearer</code>)이 있어야 쓴다. 12단계까지의 실습 순서(로그인 없이 <code>/_debug/reset</code>으로 예제 데이터 넣기)는 13단계에서는 <code>python setup_db.py --seed</code>로 바꾼다.</li>
 <li>결과를 파일로 남길 때는 셸의 <code>&gt;</code> 대신 <code>--out</code>을 쓴다. Windows PowerShell 5.1에서 <code>&gt;</code>로 저장하면 파일이 UTF-16으로 저장될 수 있다.</li>
 </ul>
 </section>

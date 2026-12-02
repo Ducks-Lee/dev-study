@@ -12,7 +12,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 import contract
-from auth_fixtures import ADMIN, MEMBER1, MEMBER2, TYPE, bearer, login, make_client, make_services
+from auth_fixtures import ADMIN, MEMBER1, MEMBER2, TYPE, bearer, login, make_client, make_services, admin_headers
 from doc_probe import run_probes
 from layered import main
 from layered.memory_gateway import MemoryPaymentGateway
@@ -226,15 +226,16 @@ class GatewayOutcomes(Base):
         self.assertEqual(res.status_code, 202, res.text)
         self.assertEqual(res.json()["status"], "unknown")
         loc = res.headers["location"]
-        report = self.c.post("/_debug/reconcile?min_age=0").json()
+        report = self.c.post("/_debug/reconcile?min_age=0", headers=admin_headers(self.c)).json()
         self.assertEqual((report["checked"], report["succeeded"]), (1, 1))
         self.assertEqual(self.c.get(loc, headers=self.member).json()["status"], "succeeded")
         self.assertEqual(len(self.gateway.charges), 1)
 
     def test_debug_reconcile_rejects_bad_min_age(self):
+        admin = admin_headers(self.c)
         for value in ("-1", "nan", "inf", "abc"):
             with self.subTest(value=value):
-                self.assertIn(self.c.post(f"/_debug/reconcile?min_age={value}").status_code, (400, 422))
+                self.assertIn(self.c.post(f"/_debug/reconcile?min_age={value}", headers=admin).status_code, (400, 422))
 
 
 class Contract(Base):

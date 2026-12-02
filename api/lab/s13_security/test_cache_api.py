@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 import contract
-from auth_fixtures import ADMIN, MEMBER1, TYPE, bearer, login, make_client, make_services
+from auth_fixtures import ADMIN, MEMBER1, TYPE, bearer, login, make_client, make_services, admin_headers
 from doc_probe import run_probes
 from layered import main, ratelimit
 from layered.counter_store import MemoryCounterStore
@@ -302,9 +302,10 @@ class CacheApi:
         self.assertEqual(self.c.post("/v2/auth/login", json={**wrong, "email": ADMIN}).status_code, 401)  # 다른 이메일은 따로
 
     def test_debug_routes_are_not_counted(self):
+        admin = admin_headers(self.c)  # 로그인도 요청 수에 세므로 제한을 걸기 전에 받는다
         self.limit(ratelimit.FixedWindow(1, 60, MemoryCounterStore()))
-        for _ in range(3):
-            self.assertEqual(self.c.post("/_debug/reset").status_code, 204)
+        for _ in range(3):  # 13단계: 실습용 주소는 관리자만. 초기화는 세션을 지워 토큰이 무효가 되므로 읽기 주소로 센다
+            self.assertEqual(self.c.get("/_debug/stats", headers=admin).status_code, 200)
         self.assertEqual(self.c.get("/v2/books/1").status_code, 200)
 
     # --- 경계 입력 ---

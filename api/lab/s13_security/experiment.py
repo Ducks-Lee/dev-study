@@ -2,7 +2,8 @@
 
 실험 1. 신고 재현: 대여 영수증 주소에서 권한 확인 한 줄을 빠뜨리면(access_check.leaky_receipt) 회원 B 가 번호를 바꿔 가며
         남의 영수증을 읽는다. 같은 번호로 대여 기록 주소(권한 확인이 있음)를 부르면 어떻게 다른지 보고, 권한 행렬 점검이 구멍을 잡는지 본다
-실험 2. 권한 행렬 전체: 버전 방식 둘(path, header)과 남의 것 응답 방식 둘(404, 403)에서 주소 수, 요청 수, 위반 수, 걸린 시간.
+실험 2. 권한 행렬 전체: 버전 방식 둘(path, header), 남의 것 응답 방식 둘(404, 403), 실습용 주소 끔·켬, 버전 헤더 없음·2 에서
+        주소 수, 요청 수, 위반 수, 걸린 시간.
         표에 없는 주소를 하나 더하면 앱이 만들어지지 않는지도 본다
 실험 3. 12단계와 13단계에 같은 요청: 큰 본문(1MiB, 8MiB, 길이를 밝히지 않은 1MiB), 보안 헤더, 이 컴퓨터 밖의 http 결제 주소.
         12단계 폴더와 13단계 폴더에서 같은 탐침(--probe)을 따로 돌린다(각 폴더의 코드를 불러온다)
@@ -39,6 +40,11 @@ LAB = HERE.parent
 STEP12 = LAB / "s12_tests_logging"
 OUT = io.StringIO()
 ROUNDS = 3
+
+
+def git(*args: str) -> str:
+    res = subprocess.run(["git", *args], cwd=HERE, capture_output=True, text=True, encoding="utf-8")
+    return res.stdout.strip() if res.returncode == 0 else "?"
 
 
 def say(line: str = "") -> None:
@@ -160,17 +166,18 @@ def experiment_matrix() -> None:
     say("## 실험 2. 권한 행렬 전체")
     say("표의 정책별 주소 수(버전 접두를 뗀 주소 틀 기준): "
         + ", ".join(f"{k} {v}" for k, v in sorted(Counter(p for p, _ in access.ACCESS.values()).items())))
-    say("| 앱 | 남의 것 응답 | 점검한 (메서드, 주소) | 보낸 요청 | 표에 없는 주소 | 위반 | 걸린 시간 |")
-    say("|---|---|---|---|---|---|---|")
-    for mode in ("path", "header"):
-        for hide in (True, False):
-            with mock.patch.dict(os.environ, {"BOOKS_STORE": "memory"}):
-                app = main.create_app(mode)
-            started = time.perf_counter()
-            report = access_check.check_app(app, hide_foreign=hide)
-            took = time.perf_counter() - started
-            say(f"| {mode} | {'404' if hide else '403'} | {report.checked_routes} | {report.requests} | {len(report.missing)} | "
-                f"{len(report.violations)} | {took:.1f}초 |")
+    say("| 앱 | 남의 것 응답 | 실습용 주소 | 버전 헤더 | 점검한 (메서드, 주소) | 보낸 요청 | 표에 없는 주소 | 위반 | 걸린 시간 |")
+    say("|---|---|---|---|---|---|---|---|---|")
+    cases = [("path", True, False, None), ("path", False, False, None), ("path", True, True, None),
+             ("header", True, False, None), ("header", True, False, "2"), ("header", False, False, None)]
+    for mode, hide, debug, header in cases:
+        with mock.patch.dict(os.environ, {"BOOKS_STORE": "memory"}):
+            app = main.create_app(mode)
+        started = time.perf_counter()
+        report = access_check.check_app(app, hide_foreign=hide, debug_routes=debug, version=header)
+        took = time.perf_counter() - started
+        say(f"| {mode} | {'404' if hide else '403'} | {'켬' if debug else '끔'} | {header or '없음'} | {report.checked_routes} | "
+            f"{report.requests} | {len(report.missing)} | {len(report.violations)} | {took:.1f}초 |")
     with mock.patch.dict(os.environ, {"BOOKS_STORE": "memory"}):
         app = main.create_app("path")
     router = APIRouter()
@@ -230,11 +237,21 @@ def experiment_tools() -> None:
     by_rule = Counter((r["test_id"], r["issue_severity"], r["issue_confidence"]) for r in data["results"])
     say("| 규칙 | 심각도 | 확신 | 개수 | 판정 |")
     say("|---|---|---|---|---|")
-    verdict = {"B608": "오탐: SQL 문 안에 끼우는 값은 모두 코드 안의 상수(열 목록, 허용한 정렬 SQL)이고, 사용자 값은 %s 자리표시자로만 넘긴다",
-               "B105": "오탐: 'Bearer' 는 토큰 종류 이름이지 비밀번호가 아니다",
-               "B101": "참고: 모듈을 불러올 때 두 정렬 목록이 같은지 보는 assert. python -O 로 띄우면 이 확인만 빠지고 동작은 같다"}
+    # 판정은 사람이 하나씩 열어 본 것에만 붙인다. (규칙, 파일)과 개수가 그때와 다르면 "확인 필요"로 적는다.
+    # 13단계 2회차 교차검토 전에는 규칙 이름만 맞으면 판정을 붙여, 나중에 새로 생긴 B608 도 저절로 "오탐"이 됐다
+    checked = {("B608", "layered/pg_repo.py"): (15, "오탐: SQL 문 안에 끼우는 값은 모두 코드 안의 상수(열 목록, 허용한 정렬 SQL)이고, "
+                                                    "사용자 값은 %s 자리표시자로만 넘긴다(15곳을 하나씩 열어 봄)"),
+               ("B105", "layered/auth_service.py"): (2, "오탐: 'Bearer' 는 토큰 종류 이름이지 비밀번호가 아니다(2곳)"),
+               ("B101", "layered/api.py"): (1, "참고: 모듈을 불러올 때 두 정렬 목록이 같은지 보는 assert. python -O 로 띄우면 이 확인만 빠지고 동작은 같다")}
+    by_file = Counter((r["test_id"], r["filename"].replace("\\", "/")) for r in data["results"])
     for (rule, sev, conf), n in sorted(by_rule.items()):
-        say(f"| {rule} | {sev} | {conf} | {n} | {verdict.get(rule, '확인 필요')} |")
+        notes = []
+        for (r, f), count in sorted(by_file.items()):
+            if r != rule:
+                continue
+            seen = checked.get((r, f))
+            notes.append(seen[1] if seen and seen[0] == count else f"확인 필요: {f} {count}곳(판정한 뒤에 바뀌었거나 새로 생김)")
+        say(f"| {rule} | {sev} | {conf} | {n} | {' / '.join(notes)} |")
     say("")
     say(f"### pip-audit {version('pip-audit')} (../requirements.txt, 고정한 버전 그대로)")
     with tempfile.TemporaryDirectory() as tmp:
@@ -256,7 +273,7 @@ def experiment_tools() -> None:
             say(f"- {label}: 패키지 {len(deps)}개, 알려진 취약점 {len(vulns)}건 ({', '.join(f'{n} {v}' for n, v in packages) or '없음'})")
             no_fix = [i for _, _, i, f in vulns if not f]
             if vulns:
-                say(f"  고친 버전이 없는 항목: {no_fix or '없음'}")
+                say(f"  고친 버전이 없는 항목(실행한 날의 취약점 정보 기준): {no_fix or '없음'}")
     say("")
     say("### secret_scan.py (api 폴더와 README.md, 지금 파일과 git 기록)")
     n_files, now = secret_scan.scan_files(["api", "README.md"])
@@ -286,6 +303,8 @@ def main_() -> None:
     say(f"파이썬 {platform.python_version()}, {platform.system()} {platform.release()}, FastAPI {version('fastapi')}, "
         f"Starlette {version('starlette')}, PyJWT {version('PyJWT')}")
     say("메모리 저장소와 FastAPI TestClient(같은 프로세스). 셸의 BOOKS_* 설정은 지우고 시작한다")
+    say(f"기준 커밋: {git('rev-parse', '--short', 'HEAD')}, 커밋하지 않은 변경(api 폴더): "
+        f"{'있음' if git('status', '--porcelain', '--', str(LAB.parent)) else '없음'}")
     say("")
     for key, fn in (("1", experiment_report), ("2", experiment_matrix), ("3", experiment_before_after), ("4", experiment_tools)):
         if key in only:

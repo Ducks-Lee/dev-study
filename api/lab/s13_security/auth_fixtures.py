@@ -46,8 +46,19 @@ def make_client(services: Services, app=None) -> TestClient:
     8단계: app 을 주면 그 앱(main.create_app(버전 방식))을 쓴다. 없으면 기본 앱(path 방식)."""
     main.set_services(services)
     client = TestClient(app or main.app, base_url="https://testserver")
-    assert client.post("/_debug/reset").status_code == 204
+    seed(services)
     return client
+
+
+def seed(services: Services) -> None:
+    """예제 데이터를 처음 상태로. 13단계부터 POST /_debug/reset 은 관리자만 쓰므로, 시험은 저장소를 직접 되돌린다(그 주소가 하는 일과 같다)."""
+    services.library.repo.reset(services.seed_hashes())
+    services.auth.forget_issued_tokens()
+
+
+def admin_headers(client: TestClient) -> dict:
+    """실습용 주소(/_debug/*)를 부를 관리자 토큰 헤더. 쿠키는 남기지 않는다(login 의 keep_cookies=False)."""
+    return bearer(login(client, ADMIN)["access_token"])
 
 
 def login(client: TestClient, email: str, password: str = SEED_PASSWORD, keep_cookies: bool = False) -> dict:

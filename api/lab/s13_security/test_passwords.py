@@ -92,6 +92,23 @@ class Jwt(unittest.TestCase):
             with self.assertRaises(InvalidToken):
                 self.codec.decode(token)
 
+    def test_issuer_and_audience_are_checked(self):
+        """13단계: 같은 키로 서명했어도 발급자(iss)나 대상(aud)이 다르거나 없으면 받지 않는다(2회차 교차검토에서 재현: 전에는 받았다)."""
+        from layered.jwt_codec import AUDIENCE, ISSUER
+        exp = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
+        base = {**self.claims, "exp": exp}
+        good = jwt.encode({**base, "iss": ISSUER, "aud": AUDIENCE}, self.secret, algorithm="HS256")
+        self.assertEqual(self.codec.decode(good)["sub"], self.claims["sub"])
+        for claims in ({**base, "iss": "other-service", "aud": AUDIENCE}, {**base, "iss": ISSUER, "aud": "other-api"},
+                       {**base, "aud": AUDIENCE}, {**base, "iss": ISSUER}):
+            with self.subTest(iss=claims.get("iss"), aud=claims.get("aud")), self.assertRaises(InvalidToken):
+                self.codec.decode(jwt.encode(claims, self.secret, algorithm="HS256"))
+
+    def test_encode_adds_issuer_and_audience(self):
+        from layered.jwt_codec import AUDIENCE, ISSUER
+        payload = jwt.decode(self.codec.encode(self.claims), options={"verify_signature": False})
+        self.assertEqual((payload["iss"], payload["aud"]), (ISSUER, AUDIENCE))
+
     def test_deeply_nested_header_is_invalid_not_crash(self):
         """머리말이 아주 깊게 중첩된 JSON 이면 PyJWT 2.13.0 은 RecursionError 를 낸다. 이것도 InvalidToken 으로 바꾼다."""
         forged = ".".join([base64.urlsafe_b64encode(("[" * 100000 + "]" * 100000).encode()).rstrip(b"=").decode(),
