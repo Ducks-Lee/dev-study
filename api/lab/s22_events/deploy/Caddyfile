@@ -1,0 +1,22 @@
+# 15단계: 프록시(Caddy). HTTPS 를 받아 지금 쓰는 색(blue 또는 green)의 서버 두 대에 나눠 보낸다.
+{
+	auto_https disable_redirects   # http→https 넘김 주소는 열지 않는다(80번을 밖에 열지 않았다)
+	skip_install_trust             # 컨테이너 안이라 신뢰 저장소에 설치하지 않는다. 클라이언트는 state/caddy-root.crt 를 믿게 한다
+}
+
+https://localhost {
+	tls internal                   # Caddy 가 만든 내 컴퓨터용 CA 로 서명한 인증서(자체 서명). 공개 서버라면 Let's Encrypt 같은 공인 CA
+	@ops path /metrics /metrics/*
+	respond @ops 404               # 지표는 밖으로 내보내지 않는다(지표 수집기는 서버를 직접 부른다)
+
+	reverse_proxy {
+		import /etc/caddy/upstream/active.caddy   # "to blue1:8000 blue2:8000" 처럼 지금 색의 서버 목록. 배포 도구가 바꾸고 다시 읽힌다
+		lb_policy round_robin
+		lb_try_duration 5s         # 고른 서버에 연결하지 못하면 5초 동안 다른 서버로 다시 시도한다
+		lb_try_interval 100ms
+		health_uri /health/ready   # 1초마다 서버마다 준비 확인. 200 이 아닌 서버에는 보내지 않는다
+		health_interval 1s
+		health_timeout 2s
+		fail_duration 10s          # 연결 실패한 서버는 10초 동안 빼 둔다(수동 확인)
+	}
+}
