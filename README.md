@@ -31,3 +31,7 @@
 | `assets/style.css` | HTML 페이지가 함께 쓰는 스타일 |
 
 실험 환경과 예제 코드는 주제마다 다르다. DB는 `db/lab/`(Docker로 띄우는 PostgreSQL과 실험 스크립트), 디자인 패턴은 `patterns/code/`(주제별 예제 코드와 테스트)에 있다. 백엔드 API는 `api/lab/`(단계별 예제 서비스 코드와 실험 스크립트)에 있다. 아키텍처는 `architecture/code/`(예제 서비스 하나를 단원마다 키우는 코드와 테스트)에 있다.
+
+## 작업 방식
+
+이 저장소는 Claude Code 세션 여러 개가 주제를 나눠 맡아 관리한다. 어느 세션이 어느 폴더를 맡는지와 지킬 규칙은 [`docs/sessions.md`](docs/sessions.md)에 있다.
