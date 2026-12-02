@@ -156,6 +156,7 @@ class Routing(unittest.TestCase):
         calls = []
 
         replica_pool = repo.replicas.nodes["replica1"].pool
+        replica_pool.wait(timeout=5.0)   # 새 묶음이 뒤에서 여는 연결까지 다 열린 뒤에 센다(열리는 중인 연결이 "빌려 줌"으로 잡히지 않게)
         lent = []
 
         def fail_on_primary():
