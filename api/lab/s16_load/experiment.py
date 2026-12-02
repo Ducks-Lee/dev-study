@@ -2,6 +2,8 @@
 
     python experiment.py --reset            (s16_load 폴더에서. Docker 가 떠 있어야 한다. 약 115분)
     python experiment.py --reset steady ramp     실험 이름을 주면 그것만(결과는 results.txt 의 해당 절만 바꾼다)
+    python experiment.py ramp                    --reset 없이: 이미 떠 있는 묶음(DB 스키마와 시드 데이터까지)을 그대로 쓴다.
+                                                 처음이거나 --down 뒤에는 반드시 --reset 을 붙인다
     python experiment.py --down             묶음을 내린다(DB 볼륨까지)
 
 이 컴퓨터의 Docker 에서만 돈다. 프로젝트 이름 books-load 의 컨테이너와 볼륨만 만들고 지운다(--reset 이면 처음에 지우고 다시 만든다).
@@ -45,7 +47,8 @@ def ms(v) -> str:
 
 
 def step_line(w: analyze.Window) -> str:
-    return (f"  목표 {w.target:>3}/초  처리 {w.rps:6.1f}/초  p50 {ms(w.p50):>6}  p95 {ms(w.p95):>6}  p99 {ms(w.p99):>6}  "
+    sent = f"  시작한 반복 {w.arrivals / w.seconds:6.1f}/초" if w.arrivals else ""
+    return (f"  목표 {w.target:>3}/초{sent}  처리 {w.rps:6.1f}/초  p50 {ms(w.p50):>6}  p95 {ms(w.p95):>6}  p99 {ms(w.p99):>6}  "
             f"실패 {w.failures:>4}({w.fail_rate:.1%})  못 보냄 {w.dropped:>5.0f}  → {w.verdict()}")
 
 
@@ -53,7 +56,8 @@ def win_line(w: analyze.Window, marks: list[tuple[float, str]]) -> str:
     here = [m for t, m in marks if w.start <= t < w.start + w.seconds]
     cls = ", ".join(f"{k} {v}" for k, v in sorted(w.classes.items()) if k != "ok")
     return (f"  {w.start:5.0f}–{w.start + w.seconds:<4.0f}초  요청 {w.requests:>5}  p50 {ms(w.p50):>6}  p99 {ms(w.p99):>6}  "
-            f"성공만 p99 {ms(w.ok_p99):>6}  {cls or '실패 없음'}" + (f"   ← {'; '.join(here)}" if here else ""))
+            f"성공만 p99 {ms(w.ok_p99):>6}  못 보냄 {w.dropped:>4.0f}  {cls or '실패 없음'}"
+            + (f"   ← {'; '.join(here)}" if here else ""))
 
 
 def names_table(rec: analyze.Record, lo: float = 0, hi: float = float("inf")) -> None:
@@ -84,8 +88,15 @@ class Run:
     def __init__(self, st: stack.Stack, name: str, faults: list[tuple[float, str, callable]] | None = None, **k6env):
         self.st, self.name, self.faults, self.k6env = st, name, faults or [], k6env
         self.marks: list[tuple[float, str]] = []
+        self.fault_error: BaseException | None = None
 
     def _fault_thread(self, started: threading.Event, t0_box: list) -> None:
+        try:
+            self._faults(started, t0_box)
+        except BaseException as e:   # 장애를 넣지 못한 실행은 결과로 쓰면 안 된다. go() 가 이 오류로 실험을 멈춘다
+            self.fault_error = e
+
+    def _faults(self, started: threading.Event, t0_box: list) -> None:
         # 본 부하가 시작된 순간(첫 목록 요청이 서버 지표에 보일 때)을 기준으로 장애를 넣는다. setup(로그인) 시간과 떼어 놓으려는 것이다
         while not started.is_set():
             total = sum(stack.metric(stack.scrape(a), "http_requests_total", route="/v2/books") for a in self.st.apps)
@@ -115,10 +126,16 @@ class Run:
         finally:
             started.set()
             th.join(timeout=120)
+        if self.fault_error is not None:
+            raise RuntimeError(f"{self.name}: 장애를 넣지 못했다. 이 실행은 결과로 쓰지 않는다") from self.fault_error
+        if th.is_alive() or len(self.marks) != len(self.faults):
+            raise RuntimeError(f"{self.name}: 장애 {len(self.faults)}개 중 {len(self.marks)}개만 넣었다. 이 실행은 결과로 쓰지 않는다")
         # CPU 는 본 부하가 시작된 뒤에 읽은 것만 센다(setup 의 로그인 400번이 섞이지 않게)
         cpu = sampler.stop(since=getattr(self, "main_started", None))
         after = {a: stack.scrape(a) for a in self.st.apps}
         rec = analyze.parse(str(stack.OUT / f"{self.name}.csv.gz"))
+        say(f"  (기록 {self.name}: 이미지 {self.st.image_id()}, 서버 {len(self.st.apps)}대, "
+            f"설정 {json.dumps(self.st.settings, ensure_ascii=False, sort_keys=True)}, k6 {json.dumps(self.k6env, ensure_ascii=False)})")
         if t0_box:
             # 장애 시각을 기록의 시작(첫 본 요청의 초) 기준으로 바꾼다. 지표를 0.2초 간격으로 보므로 0.2–1초 늦게 잡힐 수 있다
             shift = t0_box[0] - rec.start
@@ -149,6 +166,15 @@ def exp_steady(st: stack.Stack) -> None:
     say()
 
 
+def limit_line(steps: list[analyze.Window]) -> str:
+    bp, ok = analyze.breaking_point(steps), analyze.last_ok(steps)
+    if ok is not None:
+        return f"  → 한계: 처음 넘은 계단 {bp.target if bp else '없음'}/초, 그 앞 계단 {ok.target}/초(처리 {ok.rps:.1f}/초)"
+    if bp is not None and steps and bp is steps[0]:
+        return "  → 한계: 첫 계단부터 넘음"
+    return f"  → 한계: 처음 넘은 계단 {bp.target if bp else '없음'}/초, 그 앞 계단은 판단 불가(요청 100개 미만)라 한계로 내놓지 않음"
+
+
 def ramp_once(st: stack.Stack, name: str, wide: bool = False, recreate: bool = True,
               **settings) -> tuple[list[analyze.Window], dict, dict, dict]:
     if recreate:
@@ -158,14 +184,8 @@ def ramp_once(st: stack.Stack, name: str, wide: bool = False, recreate: bool = T
     steps = analyze.ramp_steps(rec, RAMP["start"], RAMP["step"], RAMP["top"], RAMP["hold"])
     for w in steps:
         say(step_line(w))
-    bp = analyze.breaking_point(steps)
-    last_ok = None
-    for w in steps:
-        if w is bp:
-            break
-        last_ok = w
-    say(f"  → 한계: 처음 넘은 계단 {bp.target if bp else '없음'}/초, 그 앞 계단 {last_ok.target if last_ok else '-'}/초 "
-        f"(처리 {last_ok.rps:.1f}/초)" if last_ok else "  → 한계: 첫 계단부터 넘음")
+    say(limit_line(steps))
+    last_ok = analyze.last_ok(steps)
     if last_ok is not None:
         lo = last_ok.start
         say(f"  한계 바로 앞 계단({last_ok.target}/초)의 요청 종류별(ms):")
@@ -248,8 +268,67 @@ def exp_fix_steady(st: stack.Stack) -> None:
 
 
 def only(rec: analyze.Record, keep) -> analyze.Record:
+    """요청 종류를 골라 낸 기록. 0초는 원래 기록과 같게 둔다(고른 요청의 첫 시각으로 옮겨 가지 않게)."""
     return analyze.Record(requests=[q for q in rec.requests if keep(q.name)],
-                          outcomes=[o for o in rec.outcomes if keep(o[1])], dropped=rec.dropped)
+                          outcomes=[o for o in rec.outcomes if keep(o[1])], dropped=rec.dropped,
+                          arrivals=rec.arrivals, scenario_start=rec.start)
+
+
+# 계단 부하 기록과 그 기록을 만든 실험(results.txt 의 절). 기준 조건(서버 두 대 × 2코어, 묶음 5, 로그인 2%, 해시 묶기 끔,
+# 작업 프로세스 1개)인 기록에는 True
+RAMP_RECORDS = [("ramp_base", "ramp", True), ("ramp_pool20", "pool", False),
+                ("ramp_before1", "wide", True), ("ramp_after1", "wide", False),
+                ("ramp_before2", "wide", True), ("ramp_after2", "wide", False),
+                ("diag_login2_1", "diag", True), ("diag_login0_1", "diag", False),
+                ("diag_login2_2", "diag", True), ("diag_login0_2", "diag", False),
+                ("fix_before1", "fix", True), ("fix_after1", "fix", False),
+                ("fix_before2", "fix", True), ("fix_after2", "fix", False),
+                ("workers1_1", "workers", True), ("workers2_1", "workers", False),
+                ("workers1_2", "workers", True), ("workers2_2", "workers", False),
+                ("workers1_3", "workers", True), ("workers2_3", "workers", False)]
+
+
+def section_images() -> dict[str, str]:
+    """results.txt 의 절마다 적힌 이미지 태그."""
+    out, current = {}, None
+    if RESULTS.exists():
+        for line in RESULTS.read_text(encoding="utf-8").splitlines():
+            if line.startswith("## "):
+                current = line[3:].strip()
+            elif current and line.startswith("(돌린 때") and "이미지 " in line:
+                out[current] = line.split("이미지 ", 1)[1].rstrip(")").split(",")[0].strip()
+    return out
+
+
+def exp_recount(st: stack.Stack) -> None:
+    say("[2-2] 계단 부하 기록을 지금의 분석기로 다시 계산(새로 부하를 보내지 않는다). 2회차부터 구간은 요청이 끝난 때가 아니라 "
+        "시작한 때로 나누고, 못 보낸 반복은 계단을 오르는 2초까지 세고, 요청 100개 미만 계단은 판단하지 않는다. "
+        "2회차 전 기록은 시각이 초 단위이고 본 부하 시작 표시가 없어, 0초를 첫 요청이 시작한 때로 둔다")
+    images = section_images()
+    rows = []
+    for name, section, baseline in RAMP_RECORDS:
+        path = stack.OUT / f"{name}.csv.gz"
+        if not path.exists():
+            say(f"  {name}: 기록 없음")
+            continue
+        rec = analyze.parse(str(path))
+        steps = analyze.ramp_steps(rec, RAMP["start"], RAMP["step"], RAMP["top"], RAMP["hold"])
+        image = images.get(section, "?")
+        say(f" {name} (절 {section}, 이미지 {image}{', 기준 조건' if baseline else ''})")
+        for w in steps:
+            say(step_line(w))
+        say(limit_line(steps))
+        bp, ok = analyze.breaking_point(steps), analyze.last_ok(steps)
+        if baseline:
+            rows.append((image, name, bp.target if bp else None, ok.rps if ok else None))
+    say(" 기준 조건 실행을 이미지별로(한계 범위는 같은 이미지 안에서만 낸다):")
+    for image in dict.fromkeys(r[0] for r in rows):
+        mine = [r for r in rows if r[0] == image]
+        rps = [r[3] for r in mine if r[3] is not None]
+        say(f"  {image}: {len(mine)}번. 처음 넘은 계단 {', '.join(str(r[2]) for r in mine)}"
+            f" / 그 앞 계단의 처리 {', '.join('-' if r[3] is None else f'{r[3]:.1f}' for r in mine)}"
+            + (f" (범위 {min(rps):.1f}–{max(rps):.1f})" if rps else ""))
+    say()
 
 
 def exp_login_split(st: stack.Stack) -> None:
@@ -306,11 +385,11 @@ def exp_spike(st: stack.Stack) -> None:
             say(win_line(w, [(20, "급증 시작"), (51, "급증 끝")]))
         summary_block(rec, "급증 30초 동안", 21, 51)
         ok_p = analyze.window(rec, 21, 51)
-        say(f"  급증 동안 성공한 요청만의 p99 {ms(ok_p.ok_p99)}ms. 응답 나눔(전체): "
-            + json.dumps(analyze.class_counts(rec), ensure_ascii=False))
+        say(f"  급증 동안(21–51초에 시작한 요청) 성공(2xx·3xx) {ok_p.classes.get('ok', 0)}개, 4xx {ok_p.classes.get('client', 0)}개, "
+            f"성공만의 p99 {ms(ok_p.ok_p99)}ms. 응답 나눔(전체): " + json.dumps(analyze.class_counts(rec), ensure_ascii=False))
         recovered = next((w.start for w in analyze.windows(rec, 5) if w.start >= 51 and w.p99 is not None and w.p99 < 300
                           and w.failures == 0), None)
-        say(f"  급증이 끝난 뒤 5초 구간의 p99 가 300ms 아래로, 실패 0 으로 돌아온 첫 구간: "
+        say(f"  급증이 끝난 뒤 처음으로 '그 5초에 시작한 요청의 p99 300ms 미만, 실패 0' 인 구간(업무 성공률 회복과는 다른 기준): "
             f"{'%.0f초(끝난 뒤 %.0f초)' % (recovered, recovered - 51) if recovered is not None else '관찰 안에 없음'}")
         pool_lines(st, before, after)
     st.up_apps()
@@ -376,7 +455,7 @@ def exp_payment(st: stack.Stack) -> None:
         (10, "결제 +3초", lambda: stack.toxic("payment", "slow", "latency", latency=3000)),
         (35, "결제 기능 끔", lambda: stack.write_flags({"payments": False})),
         (50, "지연 풂, 결제 기능 켬", lambda: (stack.clear_toxics("payment"), stack.write_flags({})))], seconds=70)
-    say("  결제 아닌 요청만(목록, 책 한 권, 내 정보)의 p99:")
+    say("  목록·책 한 권·내 정보 세 종류만의 p99, 그리고 결제 요청(구간은 요청이 시작된 때 기준):")
     for lo, hi, label in ((0, 10, "장애 전"), (12, 35, "결제 느림, 기능 켜짐"), (37, 50, "결제 기능 끔"), (52, 70, "회복 뒤")):
         others = [r.ms for r in rec.requests if r.name in ("list", "detail", "me") and lo <= r.t - rec.start < hi]
         pays = [r for r in rec.requests if r.name == "pay" and lo <= r.t - rec.start < hi]
@@ -440,14 +519,41 @@ def exp_diag(st: stack.Stack) -> None:
             steps = analyze.ramp_steps(rec, RAMP["start"], RAMP["step"], RAMP["top"], RAMP["hold"])
             for w in steps:
                 say(step_line(w))
-            bp = analyze.breaking_point(steps)
-            ok = [w for w in steps if bp is None or w.target < bp.target]
-            say(f"  → 처음 넘은 계단 {bp.target if bp else '없음'}/초, 그 앞 계단 {ok[-1].target if ok else '-'}/초"
-                + (f"(처리 {ok[-1].rps:.1f}/초)" if ok else ""))
+            say(limit_line(steps))
             cpu_lines({k: v for k, v in cpu.items() if k in (*st.apps, "db")})
             pool_lines(st, before, after)
             say("  CPU 상한에 걸린 정도(셋업 로그인 400번 포함):")
             throttle_lines(thr0, thr1)
+    say()
+
+
+def exp_workers(st: stack.Stack) -> None:
+    say("[5-6] 서버 한 대 안의 uvicorn 작업 프로세스를 1개(기본) → 2개로. 바꾸는 것은 이것 하나다"
+        "(같은 이미지, 같은 계단 부하, 서버 두 대 × CPU 2코어, 연결 묶음 5, 요청 수 제한 끔). 번갈아 세 번씩")
+    say(" DB 연결 수 상한 계산: 서버 2대 × 프로세스 2개 × 연결 묶음 5 + 작업자 2 = 22 (max_connections 100 안. 묶음 크기는 그대로 둔다."
+        " 그래서 프로세스 2개 쪽은 서버 한 대가 쓸 수 있는 연결이 5 → 10 으로 함께 늘어난다)")
+    rows = []
+    for i in (1, 2, 3):
+        for workers in ("1", "2"):
+            say(f" 작업 프로세스 {workers}개 {i}회차")
+            st.up_apps(APP_WORKERS=workers)
+            thr0 = {a: stack.cpu_throttle(a) for a in st.apps}
+            steps, cpu, before, after = ramp_once(st, f"workers{workers}_{i}", recreate=False)
+            thr1 = {a: stack.cpu_throttle(a) for a in st.apps}
+            say("  CPU 상한에 걸린 정도(셋업 로그인 400번 포함):")
+            throttle_lines(thr0, thr1)
+            say("  DB 연결 수(부하 끝난 직후, 서버 쪽 사용자 books): " + st.psql(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = 'library' AND usename = 'books'"))
+            if workers == "2":
+                say("  (프로세스가 둘이면 /metrics 는 요청을 받은 프로세스 하나의 숫자라, 위 연결 묶음 줄은 서버 전체의 일부다)")
+            bp, ok = analyze.breaking_point(steps), analyze.last_ok(steps)
+            rows.append((workers, bp.target if bp else None, ok.rps if ok else None,
+                         {a: cpu[a]["cpu_avg"] for a in st.apps if a in cpu}))
+    for workers in ("1", "2"):
+        mine = [r for r in rows if r[0] == workers]
+        say(f"  작업 프로세스 {workers}개: 처음 넘은 계단 {', '.join(str(r[1]) for r in mine)} / 그 앞 계단의 처리 "
+            f"{', '.join('-' if r[2] is None else f'{r[2]:.1f}' for r in mine)}/초")
+    st.up_apps()
     say()
 
 
@@ -458,9 +564,9 @@ def exp_mail_retry(st: stack.Stack) -> None:
 
 
 EXPERIMENTS = {"steady": exp_steady, "ramp": exp_ramp, "pool": exp_pool, "ratelimit": exp_ratelimit, "wide": exp_wide,
-               "diag": exp_diag, "fix": exp_fix, "fixsteady": exp_fix_steady, "loginsplit": exp_login_split,
-               "spike": exp_spike, "soak": exp_soak, "db": exp_db, "payment": exp_payment, "mail": exp_mail,
-               "mailretry": exp_mail_retry}
+               "diag": exp_diag, "fix": exp_fix, "fixsteady": exp_fix_steady, "workers": exp_workers,
+               "loginsplit": exp_login_split, "recount": exp_recount, "spike": exp_spike, "soak": exp_soak, "db": exp_db,
+               "payment": exp_payment, "mail": exp_mail, "mailretry": exp_mail_retry}
 
 
 def header(tag: str) -> list[str]:
@@ -471,7 +577,7 @@ def header(tag: str) -> list[str]:
             f"# 명령: python experiment.py {' '.join(sys.argv[1:])}",
             f"# 기준 커밋 {commit} 위의 커밋하지 않은 변경. 이미지 태그 {tag}(이미지에 들어가는 파일의 내용 해시)",
             f"# Docker {docker}, {k6}, 파이썬 {platform.python_version()}, CPU {stack.os.cpu_count()}개(논리), 모두 이 컴퓨터 한 대",
-            "# 묶음: Caddy → 서버(기본 두 대 × CPU 2코어, uvicorn 프로세스 하나씩) → Toxiproxy → PostgreSQL 17.12(CPU 4코어)",
+            "# 묶음: Caddy → 서버(기본 두 대 × CPU 2코어, uvicorn 작업 프로세스 하나씩. 실험 5-6 만 둘) → Toxiproxy → PostgreSQL 17.12(CPU 4코어)",
             "# 데이터: 책 200,000권(저자 2,000명, 권수 1,000), 회원 2,000명. 요청 수 제한 끔(실험 4만 켬)",
             "# 시간 단위: ms. 처리 = 초당 요청 수. 반복 하나 = 요청 1–3개(대여와 결제는 여러 개)",
             ""]

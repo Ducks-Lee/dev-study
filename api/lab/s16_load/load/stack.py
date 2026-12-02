@@ -89,6 +89,11 @@ class Stack:
     def env(self) -> dict[str, str]:
         return {"APP_TAG": self.tag, **self.settings}
 
+    def image_id(self) -> str:
+        """지금 서버가 쓰는 이미지의 ID(앞 12글자). 태그는 내용 해시라 같은 태그면 같은 내용이지만, 실제로 만든 이미지도 함께 적는다."""
+        out = run(["docker", "image", "inspect", "--format", "{{.Id}}", f"books-api:{self.tag}"], check=False).stdout.strip()
+        return f"{self.tag}({out.removeprefix('sha256:')[:12] or '?'})"
+
     def compose(self, *args: str, check: bool = True, timeout: float = 900, input: str | None = None):
         return run(["docker", "compose", "-p", PROJECT, "-f", str(HERE / "compose.yml"), *args], check=check, timeout=timeout,
                    env=self.env(), input=input)
@@ -200,7 +205,19 @@ VACUUM ANALYZE;
         for key, value in {"OUT": name, **env}.items():
             args += ["-e", f"{key}={value}"]
         csv = f"/out/{name}.csv.gz"
-        res = self.compose("--profile", "tools", "run", "--rm", "--no-deps", "k6", "run", "--quiet", "--no-color",
+        old = OUT / f"{name}.csv.gz"
+        if old.exists():
+            # 같은 이름으로 다시 돌리면 앞 기록을 지우지 않고 out/old/ 로 옮긴다(덮어쓴 기록과 결과 문서를 대조할 수 있게)
+            keep = OUT / "old"
+            keep.mkdir(exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(old.stat().st_mtime))
+            for suffix in (".csv.gz", ".summary.json"):
+                src = OUT / f"{name}{suffix}"
+                if src.exists():
+                    src.replace(keep / f"{name}.{stamp}{suffix}")
+        # 시각을 밀리초로 적는다(기본은 초 단위라 요청이 언제 시작됐는지 1초 안에서 알 수 없다)
+        res = self.compose("--profile", "tools", "run", "--rm", "--no-deps", "-e", "K6_CSV_TIME_FORMAT=unix_milli", "k6",
+                           "run", "--quiet", "--no-color",
                            "--out", f"csv={csv}", *args, "/scripts/mixed.js", check=False, timeout=3600)
         if res.returncode not in (0, 99):   # 99: thresholds 실패(이 스크립트의 thresholds 는 요약용이라 무시)
             raise RuntimeError(f"k6 실패({res.returncode}): {res.stderr[-2000:]}")

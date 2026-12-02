@@ -41,7 +41,8 @@ x-app: &app
     BOOKS_TRUSTED_PROXIES: 172.30.26.10
     BOOKS_NOTIFY_MODE: queue
     BOOKS_PAYMENT_URL: http://127.0.0.1:8180
-    BOOKS_MAX_INFLIGHT: ${BOOKS_MAX_INFLIGHT:-off}
+    BOOKS_MAX_INFLIGHT: ${BOOKS_MAX_INFLIGHT:-off}       # 프로세스마다의 상한(작업 프로세스가 둘이면 서버 한 대에 두 배)
+    BOOKS_SHED_RETRY_AFTER: ${BOOKS_SHED_RETRY_AFTER:-1}
     BOOKS_DB_STATEMENT_TIMEOUT: ${BOOKS_DB_STATEMENT_TIMEOUT:-off}
     BOOKS_FLAGS_FILE: /etc/books-flags/flags.json
     BOOKS_HASH_CONCURRENCY: ${BOOKS_HASH_CONCURRENCY:-off}  # 실험 5-3 의 "고친 뒤"는 1
@@ -99,23 +100,29 @@ services:
     <<: *app
     command: ["python", "setup_db.py"]
     profiles: [ops]
+  # APP_WORKERS: 서버 한 대(컨테이너)의 uvicorn 작업 프로세스 수(기본 1). 실험 5-6 에서 2 와 비교한다.
+  # 프로세스마다 연결 묶음(BOOKS_POOL_SIZE)과 덜어 내기 상한이 따로 생기고, /metrics 는 요청을 받은 프로세스 하나의 숫자만 보인다
   app1:
     <<: *app
     command: ["uvicorn", "layered.main:app", "--host", "0.0.0.0", "--port", "8001", "--http", "h11", "--no-proxy-headers",
-              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20"]
+              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20",
+              "--workers", "${APP_WORKERS:-1}"]
   app2:
     <<: *app
     command: ["uvicorn", "layered.main:app", "--host", "0.0.0.0", "--port", "8002", "--http", "h11", "--no-proxy-headers",
-              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20"]
+              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20",
+              "--workers", "${APP_WORKERS:-1}"]
   app3:                                # 실험 5 "시도 1(효과 없음)": 서버 네 대 × 코어 하나. profile wide 일 때만
     <<: *app
     command: ["uvicorn", "layered.main:app", "--host", "0.0.0.0", "--port", "8003", "--http", "h11", "--no-proxy-headers",
-              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20"]
+              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20",
+              "--workers", "${APP_WORKERS:-1}"]
     profiles: [wide]
   app4:
     <<: *app
     command: ["uvicorn", "layered.main:app", "--host", "0.0.0.0", "--port", "8004", "--http", "h11", "--no-proxy-headers",
-              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20"]
+              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20",
+              "--workers", "${APP_WORKERS:-1}"]
     profiles: [wide]
   worker:
     <<: *app

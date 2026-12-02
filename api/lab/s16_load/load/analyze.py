@@ -4,11 +4,18 @@ k6 의 CSV 기록(요청마다 한 줄씩, 여러 지표)에서 쓰는 줄
 - http_req_duration: 요청 하나가 걸린 시간(ms). 꼬리표 name(요청 종류), status(상태 코드. 0 이면 응답 없음)
 - outcome:           mixed.js 가 응답을 나눈 것. 꼬리표 cls(ok, client, r429, shed, app5xx, proxy5xx, neterr), type(problem 의 type)
 - dropped_iterations: 보낼 사용자(VU)가 모자라 시작하지 못한 반복(부하 도구 쪽 한계)
+- scenario_start:    mixed.js 의 setup 이 끝난 시각. 본 부하가 시작되는 때라 구간의 0초로 쓴다(이 줄이 없는 옛 기록은 첫 요청 시각)
+- arrival:           반복 하나가 시작된 시각
+
+시각: k6 가 요청 줄에 적는 시각은 응답을 받은 때다. 그래서 요청이 시작된 때(도착)를 "적힌 시각 - 걸린 시간"으로 구해 구간을 나눈다.
+응답이 몇 초씩 늦는 계단에서도 그 계단에 보낸 요청이 그 계단에 들어간다. 16단계 2회차부터 시각을 밀리초로 적는다
+(K6_CSV_TIME_FORMAT=unix_milli). 그 전 기록은 초 단위라 1초 안의 순서는 알 수 없다.
 
 한계 기준(15단계 배포 판단과 같은 숫자를 쓴다)
-- 5xx 비율(응답 없음 포함) 1% 넘음. 단, 구간의 요청이 100개 이상일 때만 판단한다
+- 구간의 요청이 100개보다 적으면 아무것도 판단하지 않는다("판단 불가"). 이런 계단은 한계로도 내놓지 않는다
+- 5xx 비율(응답 없음 포함) 1% 넘음
 - p99 1초(1000ms) 넘음
-- 부하 도구가 정한 비율을 보내지 못함(dropped_iterations > 0): 이때는 서버 한계인지 도구 한계인지 따로 본다
+- 부하 도구가 정한 비율을 보내지 못함(dropped_iterations > 0). 계단 부하에서는 계단을 오르는 2초까지 포함해 센다
 """
 
 import csv
@@ -24,7 +31,7 @@ FAIL_CLASSES = ("shed", "app5xx", "proxy5xx", "neterr")
 
 @dataclass
 class Request:
-    t: int          # 초(유닉스 시각)
+    t: float        # 요청이 시작된 때(유닉스 시각, 초)
     name: str
     status: int
     ms: float
@@ -33,11 +40,15 @@ class Request:
 @dataclass
 class Record:
     requests: list[Request] = field(default_factory=list)
-    outcomes: list[tuple[int, str, str, str]] = field(default_factory=list)   # (t, name, cls, type)
-    dropped: list[tuple[int, float]] = field(default_factory=list)
+    outcomes: list[tuple[float, str, str, str]] = field(default_factory=list)   # (요청이 시작된 때, name, cls, type)
+    dropped: list[tuple[float, float]] = field(default_factory=list)
+    arrivals: list[float] = field(default_factory=list)
+    scenario_start: float | None = None
 
     @property
-    def start(self) -> int:
+    def start(self) -> float:
+        if self.scenario_start is not None:
+            return self.scenario_start
         return min(r.t for r in self.requests) if self.requests else 0
 
 
@@ -50,23 +61,41 @@ def _tags(extra: str) -> dict[str, str]:
     return out
 
 
+def seconds(raw: str) -> float:
+    """k6 시각 → 초. 밀리초로 적은 기록(13자리)과 초로 적은 옛 기록(10자리)을 모두 읽는다."""
+    v = float(raw)
+    return v / 1000 if v > 1e11 else v
+
+
 def parse(path: str) -> Record:
     rec = Record()
     opener = gzip.open if str(path).endswith(".gz") else open
+    # outcome 줄에는 걸린 시간이 없다. 같은 요청의 http_req_duration 줄(같은 시각·이름·상태, 바로 앞에 적힌다)에서 시작 시각을 가져온다
+    pending: dict[tuple[str, str, str], list[float]] = {}
     with opener(path, "rt", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             name = row["metric_name"]
+            t = seconds(row["timestamp"])
+            if name == "scenario_start":
+                rec.scenario_start = t
+                continue
             if row.get("name") == "setup" or row.get("scenario") == "":
                 if name != "dropped_iterations":
                     continue
-            t = int(row["timestamp"])
             if name == "http_req_duration":
-                rec.requests.append(Request(t, row["name"], int(row["status"] or 0), float(row["metric_value"])))
+                ms = float(row["metric_value"])
+                start = t - ms / 1000
+                rec.requests.append(Request(start, row["name"], int(row["status"] or 0), ms))
+                pending.setdefault((row["timestamp"], row["name"], row["status"]), []).append(start)
             elif name == "outcome":
                 tags = _tags(row["extra_tags"])
-                rec.outcomes.append((t, row["name"], tags.get("cls", ""), tags.get("type", "")))
+                starts = pending.get((row["timestamp"], row["name"], row["status"]))
+                start = starts.pop(0) if starts else t
+                rec.outcomes.append((start, row["name"], tags.get("cls", ""), tags.get("type", "")))
             elif name == "dropped_iterations":
                 rec.dropped.append((t, float(row["metric_value"])))
+            elif name == "arrival":
+                rec.arrivals.append(t)
     return rec
 
 
@@ -92,6 +121,7 @@ class Window:
     classes: dict[str, int]
     dropped: float
     target: float | None = None   # 이 구간에 부하 도구가 보내려던 비율(반복/초). 계단 부하에서만
+    arrivals: int = 0             # 이 구간에 시작한 반복 수(2회차부터 기록. 옛 기록은 0)
 
     @property
     def failures(self) -> int:
@@ -106,7 +136,10 @@ class Window:
         """한계를 넘었는지. '정상', '넘음(이유)', '판단 불가(요청 부족)'."""
         reasons = []
         total = sum(self.classes.values())
-        if total >= MIN_REQUESTS and self.fail_rate > FAIL_RATE:
+        if total < MIN_REQUESTS:
+            # 요청이 적으면 1–2개로 p99 와 비율이 크게 흔들린다. 넘었다고도, 버텼다고도 하지 않는다
+            return "판단 불가(요청 부족)"
+        if self.fail_rate > FAIL_RATE:
             reasons.append(f"실패 {self.fail_rate:.1%}")
         if self.p99 is not None and self.p99 > P99_LIMIT_MS:
             reasons.append(f"p99 {self.p99:.0f}ms")
@@ -114,13 +147,11 @@ class Window:
             reasons.append(f"못 보낸 반복 {self.dropped:.0f}")
         if reasons:
             return "넘음(" + ", ".join(reasons) + ")"
-        if total < MIN_REQUESTS:
-            return "판단 불가(요청 부족)"
         return "정상"
 
 
-def window(rec: Record, lo: float, hi: float, target: float | None = None) -> Window:
-    """시작부터 lo 초 이상 hi 초 미만의 요청."""
+def window(rec: Record, lo: float, hi: float, target: float | None = None, drop_lo: float | None = None) -> Window:
+    """시작부터 lo 초 이상 hi 초 미만에 시작한 요청. 못 보낸 반복은 drop_lo(없으면 lo)부터 hi 까지 센다."""
     t0 = rec.start
     reqs = [r for r in rec.requests if lo <= r.t - t0 < hi]
     ms = [r.ms for r in reqs]
@@ -129,10 +160,12 @@ def window(rec: Record, lo: float, hi: float, target: float | None = None) -> Wi
     for t, _, cls, _ in rec.outcomes:
         if lo <= t - t0 < hi:
             classes[cls] = classes.get(cls, 0) + 1
-    dropped = sum(v for t, v in rec.dropped if lo <= t - t0 < hi)
-    seconds = hi - lo
-    return Window(lo, seconds, len(reqs), len(reqs) / seconds if seconds else 0.0, percentile(ms, 50), percentile(ms, 95),
-                  percentile(ms, 99), percentile(ok, 99), classes, dropped, target)
+    d_lo = lo if drop_lo is None else drop_lo
+    dropped = sum(v for t, v in rec.dropped if d_lo <= t - t0 < hi)
+    arrivals = sum(1 for t in rec.arrivals if lo <= t - t0 < hi)
+    span = hi - lo
+    return Window(lo, span, len(reqs), len(reqs) / span if span else 0.0, percentile(ms, 50), percentile(ms, 95),
+                  percentile(ms, 99), percentile(ok, 99), classes, dropped, target, arrivals)
 
 
 def windows(rec: Record, size: float) -> list[Window]:
@@ -147,11 +180,12 @@ def windows(rec: Record, size: float) -> list[Window]:
 
 
 def ramp_steps(rec: Record, start_rate: int, step: int, top: int, hold: float, ramp: float = 2.0) -> list[Window]:
-    """계단 부하: 계단마다(올리는 ramp 초를 뺀 hold 초) 한 구간."""
+    """계단 부하: 계단마다 한 구간. 요청은 올리는 ramp 초를 뺀 hold 초 동안 시작한 것만 넣고, 못 보낸 반복은
+    올리는 ramp 초까지 포함해 센다(어느 계단에서도 빠지지 않게). 0초는 본 부하가 시작된 때(scenario_start)다."""
     out = []
     lo, rate = 0.0, start_rate
     while rate <= top:
-        out.append(window(rec, lo + ramp, lo + ramp + hold, target=rate))
+        out.append(window(rec, lo + ramp, lo + ramp + hold, target=rate, drop_lo=lo))
         lo += ramp + hold
         rate += step
     return out
@@ -163,6 +197,16 @@ def breaking_point(steps: list[Window]) -> Window | None:
         if w.verdict().startswith("넘음"):
             return w
     return None
+
+
+def last_ok(steps: list[Window]) -> Window | None:
+    """버틴 마지막 계단: 처음 넘은 계단 바로 앞 계단이 "정상"일 때만 내놓는다(판단 불가 계단은 내놓지 않는다).
+    넘은 계단이 없으면 마지막 계단이 정상일 때 그것을 내놓는다."""
+    bp = breaking_point(steps)
+    before = steps[:steps.index(bp)] if bp is not None else steps
+    if not before or before[-1].verdict() != "정상":
+        return None
+    return before[-1]
 
 
 def by_name(rec: Record, names: tuple[str, ...], lo: float = 0, hi: float = math.inf) -> dict[str, dict]:

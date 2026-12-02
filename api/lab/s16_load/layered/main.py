@@ -798,40 +798,108 @@ def storage_not_ready(exc: Exception) -> Response:
                             type_slug="storage-not-ready", title="DB 표 구조가 최신이 아닙니다")
 
 
-def db_busy() -> Response:
+# --- 16단계: DB 오류의 503. 요청 종류마다 "다시 보내도 되는가"가 다르다 ---
+# 결제 등록은 트랜잭션 여러 개 사이에 외부 결제 서비스를 부른다. 결제가 된 뒤 마지막 기록에서 DB 오류가 나면 돈은 이미 나갔을 수 있다.
+# 그래서 결제 등록의 DB 오류는 늘 "처리됐는지 모름"으로 답한다(같은 Idempotency-Key 로 다시 보내면 두 번 결제되지 않는다).
+# 나머지 쓰기(대여, 반납 등)는 트랜잭션 하나라, 연결을 얻지 못했거나(db-busy) 문장이 취소됐으면(db-slow) 롤백되어 저장한 것이 없다.
+# 연결이 끊겼으면(db-unavailable) 커밋 도중이었을 수 있어 어느 쓰기든 저장됐는지 모른다.
+_PAYMENT_CREATE = re.compile(r"/payments/?$")
+_RENTAL_CREATE = re.compile(r"/rentals/?$")
+_RENTAL_ONE = re.compile(r"/rentals/\d+/?$")
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def is_payment_create(method: str, path: str) -> bool:
+    return method == "POST" and bool(_PAYMENT_CREATE.search(path))
+
+
+def retry_hint(method: str, path: str) -> str:
+    """처리됐는지 모르는 요청을 어떻게 다시 보낼지. 16 문서 "DB 오류 뒤 다시 보내기" 표와 같은 내용이다."""
+    if method in SAFE_METHODS:
+        return "읽기라 잠시 뒤 그대로 다시 보내도 됩니다"
+    if is_payment_create(method, path):
+        return ("결제가 이미 됐을 수 있습니다. 같은 Idempotency-Key 와 같은 본문으로 다시 보내세요. 이미 된 결제는 다시 하지 않고 "
+                "결과를 돌려줍니다(아직 처리 중이면 409 이니 잠시 뒤 다시). 결제 번호를 알면 GET /payments/{id} 로 상태를 볼 수 있습니다")
+    if method == "POST" and _RENTAL_CREATE.search(path):
+        return ("대여가 이미 저장됐을 수 있습니다. 자동으로 다시 보내지 말고 GET /members/{id}/rentals 로 확인한 뒤 보내세요. "
+                "그대로 다시 보내면 같은 책을 두 번 빌릴 수 있습니다")
+    if method == "PATCH" and _RENTAL_ONE.search(path):
+        return "같은 반납 요청은 다시 보내도 됩니다(이미 반납한 대여는 다시 바꾸지 않습니다)"
+    return "쓰기는 저장됐는지 다시 읽어 확인한 뒤 보내세요"
+
+
+def _unknown_payment(type_slug: str, title: str, cause: str) -> Response:
+    return problems.problem(503, f"{cause}. {retry_hint('POST', '/payments')}", type_slug=type_slug, title=title,
+                            outcome="unknown", headers={"Retry-After": "1"})
+
+
+def db_busy(method: str = "GET", path: str = "") -> Response:
     # 16단계: 연결이 모두 쓰이는 중일 때만이 아니라 DB 에 닿지 않아 새 연결을 맺지 못할 때도 같은 시간 초과(PoolTimeout)가 난다
+    title = "DB 연결을 얻지 못했습니다"
+    if is_payment_create(method, path):
+        return _unknown_payment("db-busy", title, "제한 시간 안에 DB 연결을 얻지 못했습니다")
     return problems.problem(503, "제한 시간 안에 DB 연결을 얻지 못해 처리하지 못했습니다(연결이 모두 쓰이는 중이거나 DB 에 닿지 않음). "
-                            "잠시 뒤 다시 보내세요",
-                            type_slug="db-busy", title="DB 연결을 얻지 못했습니다", headers={"Retry-After": "1"})
+                            "저장한 것이 없으니 잠시 뒤 다시 보내세요",
+                            type_slug="db-busy", title=title, outcome="not-processed", headers={"Retry-After": "1"})
 
 
-LOST_SQLSTATES = ("08000", "08003", "08006", "57P01", "57P02", "57P03")   # 연결 오류, 연결 없음, 연결 실패, DB 종료 세 가지
+# 연결 오류, 연결 없음, 연결 실패, 트랜잭션 결과 모름, DB 종료 세 가지. 연결 거절(08004)이나 프로토콜 위반(08P01)은 넣지 않는다.
+# 08007(transaction resolution unknown)은 커밋 도중 연결을 잃은 경우라 "처리됐는지 모름" 503 이 정확히 맞는 답이다
+LOST_SQLSTATES = ("08000", "08003", "08006", "08007", "57P01", "57P02", "57P03")
 
 
 def connection_lost(exc: Exception) -> bool:
-    """처리 중 DB 와의 연결이 끊긴 오류인가. psycopg 의 OperationalError 에는 교착 상태(40P01), 직렬화 실패(40001),
-    잠금 못 얻음(55P03), 연결 수 초과(53300)도 들어 있어 종류로만 고르면 안 된다. 서버가 보낸 오류 코드가 없거나(연결이
-    끊겨 클라이언트 쪽에서 만든 오류) 아래 LOST_SQLSTATES 일 때만 끊김으로 본다. 연결 거절(08004)이나 프로토콜 위반(08P01)은 넣지 않는다."""
+    """처리 중 DB 와의 연결이 끊긴 것이 확실한 오류인가. psycopg 의 OperationalError 에는 교착 상태(40P01), 직렬화 실패(40001),
+    잠금 못 얻음(55P03), 연결 수 초과(53300)도 들어 있어 종류로만 고르면 안 된다. 끊김으로 보는 것은 둘이다.
+    ① DB 가 보낸 오류 코드가 LOST_SQLSTATES 중 하나
+    ② 오류 코드가 없지만 psycopg 가 그 연결을 깨졌다고 표시함(pg_repo.transaction 이 connection_broken 을 붙인다. 소켓이 끊긴 경우)
+    오류 코드도 없고 연결도 멀쩡하면 끊김이라고 단정할 수 없어 놓친 예외(500)로 둔다."""
     if not isinstance(exc, OperationalError) or isinstance(exc, QueryCanceled):
         return False
     if type(exc).__module__.startswith("psycopg_pool"):
         return False   # 연결 묶음 자체의 오류(닫힘, 기다리는 요청 너무 많음)는 끊김이 아니다. PoolTimeout 은 db_busy 가 따로 받는다
     code = getattr(exc, "sqlstate", None)
-    return code is None or code in LOST_SQLSTATES
+    if code is not None:
+        return code in LOST_SQLSTATES
+    return getattr(exc, "connection_broken", False) is True
 
 
-def db_unavailable() -> Response:
+def db_unavailable(method: str = "GET", path: str = "", processed_nothing: bool = False) -> Response:
     """16단계: 요청을 처리하던 중 DB 와의 연결이 끊겼다(DB 재시작, 네트워크 끊김). 전에는 처리기가 없어 500 이었다(실험 8-2).
-    끊긴 때가 커밋 도중이면 저장됐는지 서버도 모른다. 그래서 '처리하지 않았다'고 하지 않고, 쓰기는 같은 열쇠로 다시 보내라고 한다."""
-    return problems.problem(503, "처리하던 중 DB 와의 연결이 끊겼습니다. 읽기는 잠시 뒤 다시 보내세요. 쓰기는 저장됐는지 알 수 없으니 "
-                            "다시 보내기 전에 상태를 다시 읽어 확인하세요(결제 등록은 같은 Idempotency-Key 로 다시 보내면 된다)",
-                            type_slug="db-unavailable", title="DB 와의 연결이 끊겼습니다", headers={"Retry-After": "1"})
+    끊긴 때가 커밋 도중이면 저장됐는지 서버도 모른다. 그래서 '처리하지 않았다'고 하지 않고 요청 종류별로 다시 보내는 법을 알린다.
+    processed_nothing: 요청 수 제한 미들웨어처럼 업무 처리 전에 끊긴 경우."""
+    title = "DB 와의 연결이 끊겼습니다"
+    if processed_nothing:
+        return problems.problem(503, "요청을 처리하기 전에 DB 와의 연결이 끊겼습니다. 저장한 것이 없으니 잠시 뒤 다시 보내세요",
+                                type_slug="db-unavailable", title=title, outcome="not-processed", headers={"Retry-After": "1"})
+    if is_payment_create(method, path):
+        return _unknown_payment("db-unavailable", title, "처리하던 중 DB 와의 연결이 끊겼습니다")
+    unknown = method not in SAFE_METHODS
+    return problems.problem(503, f"처리하던 중 DB 와의 연결이 끊겼습니다. {retry_hint(method, path)}",
+                            type_slug="db-unavailable", title=title, outcome="unknown" if unknown else "not-processed",
+                            headers={"Retry-After": "1"})
 
 
-def db_slow() -> Response:
-    """16단계: DB 문장이 BOOKS_DB_STATEMENT_TIMEOUT 을 넘어 DB 가 취소했다. 트랜잭션은 롤백됐다(저장한 것이 없다)."""
-    return problems.problem(503, "DB 가 제한 시간 안에 답하지 못해 처리하지 않았습니다. 잠시 뒤 다시 보내세요",
-                            type_slug="db-slow", title="DB 가 느립니다", headers={"Retry-After": "1"})
+def statement_timed_out(exc: Exception) -> bool:
+    """57014(query_canceled)는 문장 시간 제한(statement_timeout)과 운영자의 취소(pg_cancel_backend 등)가 같은 코드다.
+    둘을 가르는 것은 DB 가 보낸 문장뿐이다("canceling statement due to statement timeout" / "... due to user request").
+    이 문장은 DB 의 lc_messages 설정에 따라 번역되므로, 영어가 아니면 모두 '그 밖의 취소'로 본다(16 문서에 적음)."""
+    diag = getattr(exc, "diag", None)
+    text = (getattr(diag, "message_primary", None) or str(exc) or "").lower()
+    return "statement timeout" in text
+
+
+def db_slow(method: str = "GET", path: str = "", timed_out: bool = True) -> Response:
+    """16단계: DB 가 문장을 취소했다(57014). 트랜잭션은 롤백됐다. 다만 결제 등록은 그 앞 트랜잭션과 외부 결제가 이미 끝났을 수 있다.
+    timed_out=False 는 문장 시간 제한이 아닌 취소(운영자의 취소 등)."""
+    title = "DB 가 느립니다" if timed_out else "DB 가 문장을 취소했습니다"
+    slug = "db-slow" if timed_out else "db-canceled"
+    cause = ("DB 가 제한 시간 안에 답하지 못했습니다" if timed_out
+             else "DB 쪽에서 문장을 취소했습니다(문장 시간 제한이 아닌 취소. 운영자의 취소 등)")
+    if is_payment_create(method, path):
+        return _unknown_payment(slug, title, cause)
+    return problems.problem(503, f"{cause}. 롤백되어 저장한 것이 없으니 잠시 뒤 다시 보내세요", type_slug=slug, title=title,
+                            outcome="not-processed", headers={"Retry-After": "1"})
 
 
 def mount_versions(app: FastAPI, mode: str) -> None:
@@ -929,14 +997,15 @@ def create_app(mode: str = "path", trust_request_id: bool | None = None) -> Fast
             key = await run_in_threadpool(rate_key, request, policy)
             decision = await run_in_threadpool(limiter.hit, key, policy.clock())
         except PoolTimeout:
-            # 미들웨어에서 난 예외는 아래 예외 처리기(@app.exception_handler)까지 가지 않아 500 이 된다. 같은 503 을 직접 만든다
+            # 미들웨어에서 난 예외는 아래 예외 처리기(@app.exception_handler)까지 가지 않아 500 이 된다. 같은 503 을 직접 만든다.
+            # 요청 수 세기는 업무 처리 전이라 결제 등록이라도 아직 아무것도 하지 않았다
             return db_busy()
-        except QueryCanceled:
-            return db_slow()
+        except QueryCanceled as e:
+            return db_slow(timed_out=statement_timed_out(e))
         except OperationalError as e:
             if not connection_lost(e):
                 raise
-            return db_unavailable()
+            return db_unavailable(processed_nothing=True)
         if not decision.allowed:
             return limits_http.too_many_requests("default", limiter, decision,
                                                  "요청이 너무 많습니다. Retry-After 초 뒤에 다시 보내세요")
@@ -1065,11 +1134,14 @@ def create_app(mode: str = "path", trust_request_id: bool | None = None) -> Fast
 
     @app.exception_handler(PoolTimeout)
     async def pool_timeout(request: Request, exc: PoolTimeout):
-        return db_busy()
+        return db_busy(request.method, request.url.path)
 
     @app.exception_handler(QueryCanceled)
     async def query_canceled(request: Request, exc: QueryCanceled):
-        return db_slow()
+        timed_out = statement_timed_out(exc)
+        if not timed_out:
+            logging.getLogger("library.db").warning("DB 가 문장을 취소했다(문장 시간 제한이 아님)", extra={"path": request.url.path})
+        return db_slow(request.method, request.url.path, timed_out=timed_out)
 
     @app.exception_handler(OperationalError)
     async def db_connection_lost(request: Request, exc: OperationalError):
@@ -1077,7 +1149,7 @@ def create_app(mode: str = "path", trust_request_id: bool | None = None) -> Fast
         # 끊김이 아닌 OperationalError(교착 상태 등)는 전처럼 놓친 예외로 둔다(가장 바깥 미들웨어가 500 으로 바꾼다)
         if not connection_lost(exc):
             raise exc
-        return db_unavailable()
+        return db_unavailable(request.method, request.url.path)
 
     @app.exception_handler(StorageNotReady)
     async def storage_not_ready_handler(request: Request, exc: StorageNotReady):

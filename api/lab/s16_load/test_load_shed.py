@@ -230,13 +230,26 @@ class DbErrorsInApp(unittest.TestCase):
         with mock.patch.object(repo, "get_book", side_effect=error):
             return client.get("/v2/books/1")
 
-    def test_connection_lost_is_503_db_unavailable(self):
+    @staticmethod
+    def broken(text: str = "server closed the connection unexpectedly"):
+        """소켓이 끊긴 오류: 오류 코드가 없고, pg_repo.transaction 이 '연결이 깨짐' 표시를 붙인 것."""
         from psycopg import OperationalError
-        res = self.get_books_with(OperationalError("server closed the connection unexpectedly"))
+        e = OperationalError(text)
+        e.connection_broken = True
+        return e
+
+    def test_connection_lost_is_503_db_unavailable(self):
+        res = self.get_books_with(self.broken())
         self.assertEqual(res.status_code, 503)
         self.assertTrue(res.json()["type"].endswith("db-unavailable"))
+        self.assertEqual(res.json()["outcome"], "not-processed")   # 읽기는 그대로 다시 보내도 된다
         self.assertEqual(res.headers["Retry-After"], "1")
         self.assertNotIn("server closed", res.text)   # DB 오류 문장을 그대로 내보내지 않는다
+
+    def test_operational_error_without_code_or_broken_mark_is_500(self):
+        # 오류 코드도 없고 연결이 깨졌다는 표시도 없으면 끊김이라고 단정하지 않는다(2회차 교차검토 7번)
+        from psycopg import OperationalError
+        self.assertEqual(self.get_books_with(OperationalError("something odd")).status_code, 500)
 
     def test_other_operational_errors_stay_500(self):
         # 교착 상태, 연결 수 초과는 OperationalError 의 한 종류지만 "연결이 끊김"이 아니다
@@ -247,7 +260,14 @@ class DbErrorsInApp(unittest.TestCase):
 
     def test_connection_lost_rule(self):
         from psycopg import OperationalError, errors
-        self.assertTrue(main.connection_lost(OperationalError("consuming input failed")))
+        self.assertFalse(main.connection_lost(OperationalError("consuming input failed")))   # 코드도 표시도 없음
+        self.assertTrue(main.connection_lost(self.broken("consuming input failed")))
+        unknown = errors.TransactionResolutionUnknown("transaction resolution unknown")
+        self.assertEqual(unknown.sqlstate, "08007")
+        self.assertTrue(main.connection_lost(unknown))
+        coded = errors.SerializationFailure("could not serialize")
+        coded.connection_broken = True
+        self.assertFalse(main.connection_lost(coded))   # 오류 코드가 있으면 코드로만 판단한다
         self.assertTrue(main.connection_lost(errors.AdminShutdown("terminating connection")))
         self.assertFalse(main.connection_lost(errors.SerializationFailure("could not serialize")))
         self.assertFalse(main.connection_lost(errors.LockNotAvailable("could not obtain lock")))
@@ -265,6 +285,91 @@ class DbErrorsInApp(unittest.TestCase):
         res = self.get_books_with(QueryCanceled("canceling statement due to statement timeout"))
         self.assertEqual(res.status_code, 503)
         self.assertTrue(res.json()["type"].endswith("db-slow"))
+        self.assertEqual(res.json()["outcome"], "not-processed")
+
+    def test_other_cancel_is_db_canceled(self):
+        # 57014 는 운영자의 취소(pg_cancel_backend)와 문장 시간 제한이 같은 코드다. DB 가 보낸 문장으로 가른다
+        from psycopg.errors import QueryCanceled
+        with self.assertLogs("library.db", "WARNING"):
+            res = self.get_books_with(QueryCanceled("canceling statement due to user request"))
+        self.assertEqual(res.status_code, 503)
+        self.assertTrue(res.json()["type"].endswith("db-canceled"))
+
+    # --- 쓰기 요청: 요청 종류마다 다시 보내는 법이 다르다(2회차 교차검토 1·2번) ---
+    def client_with(self):
+        repo = MemoryRepository()
+        with mock.patch.dict(os.environ, {"BOOKS_STORE": "memory"}):
+            app = main.create_app("path")
+        services = make_services(repo)
+        client = make_client(services, app)
+        self.addCleanup(main.set_services, None)
+        auth = bearer(login(client, "minjun@example.com")["access_token"])
+        return repo, services, client, auth
+
+    def test_payment_recorded_after_charge_fails_says_unknown(self):
+        """결제 서비스는 결제했는데 마지막 기록(별도 트랜잭션)에서 DB 오류가 나는 두 경우. 503 이 '처리하지 않았다'고 하면 안 된다."""
+        from psycopg.errors import QueryCanceled
+        from psycopg_pool import PoolTimeout
+        for i, error in enumerate((PoolTimeout("couldn't get a connection after 5.00 sec"),
+                                   QueryCanceled("canceling statement due to statement timeout"))):
+            repo, services, client, auth = self.client_with()
+            rid = client.post("/v2/rentals", json={"book_id": 1}, headers=auth).json()["id"]
+            real_move = repo.move_payment
+
+            def fail_on_success(payment_id, expected, new, **kw):
+                if new == "succeeded":
+                    raise error
+                return real_move(payment_id, expected, new, **kw)
+
+            headers = {**auth, "Idempotency-Key": f"k-after-charge-{i}"}
+            body = {"rental_id": rid, "amount": 1000}
+            with mock.patch.object(repo, "move_payment", side_effect=fail_on_success):
+                res = client.post("/v2/payments", json=body, headers=headers)
+            gateway = services.payments.gateway
+            self.assertEqual(gateway.calls, 1)                       # 돈은 이미 나갔다
+            self.assertEqual(res.status_code, 503, res.text)
+            self.assertEqual(res.json()["outcome"], "unknown")
+            self.assertIn("같은 Idempotency-Key", res.json()["detail"])
+            self.assertNotIn("저장한 것이 없", res.json()["detail"])
+            # 안내대로 같은 키로 다시 보내면 결제 서비스를 다시 부르지 않는다(기록은 processing 이라 409. 대조 작업이 결론을 낸다)
+            again = client.post("/v2/payments", json=body, headers=headers)
+            self.assertEqual(again.status_code, 409, again.text)
+            self.assertEqual(gateway.calls, 1)
+            # 대조 작업이 결제 서비스에 물어 succeeded 로 바로잡은 뒤에는, 같은 키로 다시 보내면 그 결과를 받는다(다시 결제하지 않음)
+            services.payments.reconcile(min_age=0)
+            done = client.post("/v2/payments", json=body, headers=headers)
+            self.assertIn(done.status_code, (200, 201), done.text)
+            self.assertEqual(done.json()["status"], "succeeded")
+            self.assertEqual(gateway.calls, 1)
+
+    def test_rental_create_lost_connection_says_check_first(self):
+        repo, services, client, auth = self.client_with()
+        with mock.patch.object(repo, "add_rental", side_effect=self.broken()):
+            res = client.post("/v2/rentals", json={"book_id": 1}, headers=auth)
+        self.assertEqual(res.status_code, 503)
+        self.assertEqual(res.json()["outcome"], "unknown")
+        self.assertIn("GET /members/{id}/rentals", res.json()["detail"])
+
+    def test_resending_rental_create_makes_second_rental(self):
+        """대여 등록은 멱등 열쇠가 없다. 첫 요청이 저장됐는데 응답만 잃은 뒤 그대로 다시 보낸 경우와 같다:
+        같은 책이 두 번 빌려진다. 저장소 규칙(남은 권수, 회원 한도 3권)도 막지 않는다. DB 에도 이를 막는 제약이 없다(migrations 0001, 0010)."""
+        repo, services, client, auth = self.client_with()
+        first = client.post("/v2/rentals", json={"book_id": 1}, headers=auth)
+        again = client.post("/v2/rentals", json={"book_id": 1}, headers=auth)
+        self.assertEqual((first.status_code, again.status_code), (201, 201))
+        self.assertNotEqual(first.json()["id"], again.json()["id"])
+        me = client.get("/v2/me", headers=auth).json()["id"]
+        mine = [r for r in client.get(f"/v2/members/{me}/rentals", headers=auth).json() if r["book_id"] == 1 and not r["returned"]]
+        self.assertEqual(len(mine), 2)
+
+    def test_retry_hints_by_request_kind(self):
+        self.assertIn("그대로 다시", main.retry_hint("GET", "/v2/books"))
+        self.assertIn("Idempotency-Key", main.retry_hint("POST", "/v2/payments"))
+        self.assertIn("두 번 빌릴", main.retry_hint("POST", "/v2/rentals"))
+        self.assertIn("반납 요청은 다시 보내도", main.retry_hint("PATCH", "/v2/rentals/12"))
+        self.assertIn("확인한 뒤", main.retry_hint("POST", "/v2/rentals/12/reminders"))
+        self.assertTrue(main.is_payment_create("POST", "/payments"))
+        self.assertFalse(main.is_payment_create("GET", "/v2/payments/3"))
 
 
 class Flags(unittest.TestCase):
@@ -299,6 +404,30 @@ class Flags(unittest.TestCase):
             self.now[0] += 2
             with self.assertLogs("library.flags", "WARNING"):
                 self.assertFalse(self.flags.enabled("payments"))
+
+    def test_replaced_file_with_same_mtime_is_noticed(self):
+        # 수정 시각이 같아도 크기나 inode 가 다르면 다시 읽는다(2회차 교차검토 9번)
+        self.write('{"payments": false}', 100)
+        self.assertFalse(self.flags.enabled("payments"))
+        self.write('{"payments": true}   ', 100)        # 크기가 다름(내용 뒤 공백)
+        self.now[0] = 2
+        self.assertTrue(self.flags.enabled("payments"))
+        tmp = self.path.with_name("flags.new")
+        tmp.write_text('{"payments": false}', encoding="utf-8")   # 크기가 같아질 수 있는 내용
+        os.utime(tmp, (100, 100))
+        os.replace(tmp, self.path)                      # 이름 바꾸기로 통째로 바꿈: inode 가 바뀐다
+        self.now[0] = 4
+        self.assertFalse(self.flags.enabled("payments"))
+
+    def test_broken_file_before_first_read_uses_safe_defaults(self):
+        # 결제를 끈 뒤 파일이 깨진 상태에서 서버를 다시 켠 경우: 결제는 꺼짐(안전한 쪽), 반납 알림은 켜짐
+        self.write("{깨진", 100)
+        with self.assertLogs("library.flags", "WARNING"):
+            self.assertFalse(self.flags.enabled("payments"))
+        self.assertTrue(self.flags.enabled("reminders"))
+        self.write('{}', 200)                           # 고치면 다음 확인에서 정상 값
+        self.now[0] = 2
+        self.assertTrue(self.flags.enabled("payments"))
 
     def test_unknown_name_is_programming_error(self):
         with self.assertRaises(ValueError):

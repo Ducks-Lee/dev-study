@@ -219,16 +219,19 @@ DESCRIPTIONS = {
     415: "본문이 JSON 이 아님",
     422: "요청 값이 규칙에 맞지 않음",
     500: "서버 안의 예상하지 못한 오류. request_id 값으로 서버 기록을 찾는다. 이 응답에는 Cache-Control, Vary, 버전 헤더가 붙지 않는다",
-    503: "type 으로 나뉜다. ① db-busy: 제한 시간 안에 DB 연결을 얻지 못함(연결이 모두 쓰이는 중이거나 DB 에 닿지 않음. 모든 주소). Retry-After 초 뒤에 다시 보낸다. "
-         "결제 등록에서는 결제 서비스가 이미 결제한 뒤 결과를 기록하지 못한 경우도 있다(같은 키로 다시 보내면 대조 작업이 결론을 낼 때까지 "
-         "409, 그 뒤 지금 상태) ② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). "
+    503: "type 으로 나뉜다. DB 오류의 503(①⑥⑦⑧)에는 outcome 필드가 있다: not-processed(저장한 것이 없음, 그대로 다시 보내도 됨), "
+         "unknown(처리됐는지 모름, detail 의 안내대로 확인한 뒤 다시 보냄). 결제 등록의 DB 오류는 늘 unknown 이다(결제 서비스가 이미 결제한 뒤 "
+         "결과를 기록하지 못했을 수 있다. 같은 Idempotency-Key 와 같은 본문으로 다시 보내면 두 번 결제되지 않는다. 대조 작업이 결론을 낼 때까지는 409) "
+         "① db-busy: 제한 시간 안에 DB 연결을 얻지 못함(연결이 모두 쓰이는 중이거나 DB 에 닿지 않음. 모든 주소). Retry-After 초 뒤에 다시 보낸다 "
+         "② payment-gateway-unavailable: 결제 서비스에 결제 요청을 보내지 못함(결제 등록, 결제되지 않음). "
          "Retry-After 초 뒤에 같은 Idempotency-Key 로 다시 보내면 같은 결제로 이어서 시도한다. 그 전에 다시 보내면 결제 서비스를 부르지 않고 "
          "남은 초를 다시 알려 준다 ③ storage-not-ready: 서버의 DB 표 구조가 최신이 아님. 운영자가 고치기 전에는 다시 보내도 같아서 "
          "Retry-After 가 없다 ④ overloaded: 서버가 동시에 처리하는 요청 수 상한에 닿음(모든 주소). 처리하지 않았으므로 "
          "Retry-After 초 뒤에 다시 보내도 된다 ⑤ feature-off: 운영자가 이 기능(결제 등록, 반납 알림 요청)을 잠시 껐음. "
          "처리하지 않았다. 다른 기능은 그대로 쓸 수 있다. Retry-After 가 없다 ⑥ db-slow: DB 문장이 제한 시간"
-         "(BOOKS_DB_STATEMENT_TIMEOUT)을 넘어 DB 가 취소함. 저장한 것이 없다. Retry-After 초 뒤에 다시 보낸다 ⑦ db-unavailable: 처리 중에 "
-         "DB 와의 연결이 끊김. 쓰기 요청은 저장됐는지 알 수 없으므로 다시 보내기 전에 상태를 다시 읽는다(결제 등록은 같은 Idempotency-Key 로 다시 보내면 된다)",
+         "(BOOKS_DB_STATEMENT_TIMEOUT)을 넘어 DB 가 취소함 ⑦ db-unavailable: 처리 중에 DB 와의 연결이 끊김. 읽기와 같은 반납(PATCH)은 "
+         "그대로 다시 보내도 된다. 대여 등록(POST /rentals)은 이미 저장됐을 수 있어 대여 목록을 확인한 뒤 보낸다(그대로 다시 보내면 두 번 빌릴 수 있다) "
+         "⑧ db-canceled: 문장 시간 제한이 아닌 이유로 DB 가 문장을 취소함(운영자의 취소 등). 결제 등록이 아니면 저장한 것이 없다",
     304: "바뀌지 않음(If-None-Match 의 ETag 가 지금 판과 같음, 또는 If-Modified-Since 이후로 고치지 않음). 본문 없음. 가진 응답을 그대로 쓴다",
     412: "조건이 맞지 않음. If-Match(또는 If-Unmodified-Since)가 가리킨 판이 아님. 다른 사람이 먼저 고쳤으니 다시 읽고 고친다",
     428: "조건이 필요함. If-Match 헤더에 GET 으로 받은 ETag 를 넣어 다시 보낸다",

@@ -257,9 +257,9 @@
 </tr>
 <tr>
 <td>17</td>
-<td>2부 마무리 과제</td>
-<td>새 서비스(예: 스터디룸 예약)를 설계 문서부터 써서 만들고 배포한다</td>
-<td>시작 전</td>
+<td><a href="17-capstone.html">2부 마무리 과제</a></td>
+<td>새 서비스(스터디룸 예약)를 설계 문서부터 써서 만들고 배포한다</td>
+<td>문제와 채점 기준 준비(풀이는 직접)</td>
 </tr>
 </tbody>
 </table>
@@ -1505,12 +1505,12 @@
 </tr>
 <tr>
 <td>16</td>
-<td>부하 시험과 장애 실험 모두 (books-load 묶음을 지우고 새로 만든다. 약 115분. 8444–8448, 5480번 포트를 쓴다. 결과는 <code>results.txt</code>)</td>
+<td>부하 시험과 장애 실험 모두 (books-load 묶음을 지우고 새로 만든다. 약 150분. 8444–8448, 5480번 포트를 쓴다. 결과는 <code>results.txt</code>)</td>
 <td><code>python experiment.py --reset</code></td>
 </tr>
 <tr>
 <td>16</td>
-<td>실험 하나만 다시 (이름: steady, ramp, pool, ratelimit, wide, diag, fix, fixsteady, loginsplit, spike, soak, db, payment, mail, mailretry. <code>results.txt</code>의 그 절만 바뀐다)</td>
+<td>실험 하나만 다시 (이름: steady, ramp, pool, ratelimit, wide, diag, fix, fixsteady, workers, loginsplit, recount, spike, soak, db, payment, mail, mailretry. <code>results.txt</code>의 그 절만 바뀐다. 묶음이 떠 있지 않으면 <code>--reset</code>을 붙인다)</td>
 <td><code>python experiment.py ramp</code></td>
 </tr>
 <tr>
@@ -1525,7 +1525,7 @@
 </tr>
 <tr>
 <td>16</td>
-<td>결제 기능 끄기와 다시 켜기 (서버를 다시 켜지 않는다. 1–2초 안에 반영)</td>
+<td>결제 기능 끄기와 다시 켜기 (서버를 다시 켜지 않는다. 바꾼 뒤 1초가 지나서 들어온 요청부터 반영)</td>
 <td><code>Set-Content load/flags/flags.json '{"payments": false}'</code> / <code>Set-Content load/flags/flags.json '{}'</code></td>
 </tr>
 <tr>
@@ -1565,7 +1565,7 @@
 <li>13단계부터 실습용 주소(<code>/_debug/reset</code>, <code>/_debug/stats</code>, <code>/_debug/reconcile</code>)는 <code>BOOKS_DEBUG_ROUTES=1</code>로 열어도 관리자 토큰(<code>Authorization: Bearer</code>)이 있어야 쓴다. 12단계까지의 실습 순서(로그인 없이 <code>/_debug/reset</code>으로 예제 데이터 넣기)는 13단계에서는 <code>python setup_db.py --seed</code>로 바꾼다.</li>
 <li>14단계는 13단계 서비스를 복사해 알림 작업(<code>layered/notifications.py</code>, <code>layered/notification_service.py</code>), 작업 표(마이그레이션 0010), 메일 보내기(<code>layered/smtp_mailer.py</code>), RabbitMQ 연결(<code>layered/rabbit_bus.py</code>), 작업자(<code>worker.py</code>), 스케줄러(<code>scheduler.py</code>), 가짜 메일 서버(<code>fake_smtp_server.py</code>)를 더했다. 서버용은 <code>library_s14</code>, 시험과 실험용은 <code>library_s14_test</code>다. 메일은 이 컴퓨터의 가짜 메일 서버로만 보낸다(<code>BOOKS_SMTP_HOST</code>가 이 컴퓨터가 아니면 서버와 작업자가 뜨지 않는다). 서버는 메일을 보내지 않고 작업 표에 넣기만 하므로(기본 <code>BOOKS_NOTIFY_MODE=queue</code>), 메일이 나가려면 <code>worker.py pg</code>를 함께 띄운다.</li>
 <li>15단계는 14단계 서비스를 복사해 상태 확인 주소와 지표(<code>layered/health.py</code>), 비밀 값 파일 읽기(<code>layered/env_secrets.py</code>), 컨테이너 이미지(<code>Dockerfile</code>, <code>.dockerignore</code>), 배포 도구(<code>deploy/</code>, <code>pipeline.py</code>)를 더했다. 컨테이너 없이 띄우는 서버용 DB는 <code>library_s15</code>, 시험용은 <code>library_s15_test</code>다. 운영 비슷한 묶음은 <code>deploy/compose.yml</code>로 자기 PostgreSQL을 따로 띄우고, <code>pipeline.py</code>가 띄우고 바꾼다. GitHub Actions 예시(<code>ci/github-actions.yml</code>)와 Fly.io 설정(<code>deploy/cloud/fly.toml</code>)은 만들기만 하고 실행하지 않았다.</li>
-<li>16단계는 15단계 서비스를 복사해 넘치는 요청 덜어 내기(<code>layered/load_shed.py</code>), 기능 끄기 스위치(<code>layered/flags.py</code>), DB 문장 시간 제한, 처리 중 DB 연결이 끊겼을 때의 503, 비밀번호 해시 동시 계산 묶기, 연결 묶음 지표를 더했다. 표 구조는 15단계와 같고, 서버용 DB는 <code>library_s16</code>, 시험용은 <code>library_s16_test</code>다. 부하 시험 묶음(<code>load/</code>)은 Caddy, 서버 두 대(또는 네 대), Toxiproxy, 자기 PostgreSQL, 가짜 결제 서비스와 메일 서버를 띄우고, k6(Docker 이미지)로 부하를 보낸다. 서버, 작업자, 가짜 서비스가 Toxiproxy 컨테이너의 네트워크 공간을 함께 써서, 서버 쪽 주소 검사(결제·메일은 이 컴퓨터만)를 풀지 않고도 모든 연결이 Toxiproxy를 거친다. 부하는 모두 이 컴퓨터의 Docker 네트워크 안에서만 보낸다.</li>
+<li>16단계는 15단계 서비스를 복사해 넘치는 요청 덜어 내기(<code>layered/load_shed.py</code>), 기능 끄기 스위치(<code>layered/flags.py</code>), DB 문장 시간 제한, DB 오류의 503(처리 여부와 요청 종류별 다시 보내는 법), 비밀번호 해시 동시 계산 묶기, 연결 묶음 지표를 더했다. 부하 시험 묶음의 서버 한 대는 uvicorn 작업 프로세스 하나가 기본이고 <code>APP_WORKERS</code>로 늘릴 수 있다. 표 구조는 15단계와 같고, 서버용 DB는 <code>library_s16</code>, 시험용은 <code>library_s16_test</code>다. 부하 시험 묶음(<code>load/</code>)은 Caddy, 서버 두 대(또는 네 대), Toxiproxy, 자기 PostgreSQL, 가짜 결제 서비스와 메일 서버를 띄우고, k6(Docker 이미지)로 부하를 보낸다. 서버, 작업자, 가짜 서비스가 Toxiproxy 컨테이너의 네트워크 공간을 함께 써서, 서버 쪽 주소 검사(결제·메일은 이 컴퓨터만)를 풀지 않고도 모든 연결이 Toxiproxy를 거친다. 부하는 모두 이 컴퓨터의 Docker 네트워크 안에서만 보낸다.</li>
 <li>결과를 파일로 남길 때는 셸의 <code>&gt;</code> 대신 <code>--out</code>을 쓴다. Windows PowerShell 5.1에서 <code>&gt;</code>로 저장하면 파일이 UTF-16으로 저장될 수 있다.</li>
 </ul>
 </section>
@@ -1585,7 +1585,7 @@
 <tr>
 <td>표현</td>
 <td><code>api.py</code>, <code>main.py</code>, 공통 <code>problems.py</code>, 12단계부터 <code>request_context.py</code>(요청 번호를 받는 규칙과 문맥), 13단계부터 <code>access.py</code>, <code>http_security.py</code>, 14단계부터 명령줄 <code>worker.py</code>, <code>scheduler.py</code>, 15단계부터 <code>health.py</code>, 배포 명령줄 <code>pipeline.py</code>, 16단계부터 <code>load_shed.py</code></td>
-<td>주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 <code>versions.py</code>(버전 헤더 해석, Deprecation·Sunset 값), <code>schemas.py</code>(문서에 적는 응답 모양과 오류, 예시). 9단계부터 <code>http_cache.py</code>(ETag, 조건부 요청, Cache-Control 값), <code>limits_http.py</code>(429 응답, RateLimit 헤더, 클라이언트 IP), <code>http_policy.py</code>(캐시와 제한 설정). 10단계부터 결제 주소, <code>Idempotency-Key</code> 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(<code>main.py</code>), 명령줄 대조 작업(<code>reconcile.py</code>). 11단계는 <code>rest_api.py</code>(리소스 주소와 홈 화면 묶음 주소), <code>graphql_api.py</code>(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), <code>grpc_api.py</code>(<code>library.proto</code>의 서비스 구현, 상태 코드 대응), <code>auth_header.py</code>(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 <code>request_id</code>. 13단계부터 주소마다 누가 쓸 수 있는지 적은 권한 표와 앱을 만들 때의 대조, 본문 크기 제한, 보안 헤더, CORS 출처와 문서 공개 설정. 14단계부터 202와 작업 주소(<code>Location</code>), 작업 상태 주소, 응답 뒤 백그라운드 보내기, 작업자·중계·소비자·스케줄러 명령줄. 15단계부터 상태 확인 주소(살아 있음, 준비됨)와 지표 주소(<code>/metrics</code>), 파이프라인 단계 순서. 16단계부터 동시 처리 수 상한과 503 <code>overloaded</code>, 꺼진 기능의 503 <code>feature-off</code>, DB 문장 시간 초과의 503 <code>db-slow</code>, 처리 중 DB 연결이 끊긴 503 <code>db-unavailable</code>, 연결 묶음 지표</td>
+<td>주소, 요청 모양 검사, 응답과 오류 응답 모양. 6단계부터 요청에서 토큰 꺼내기, 쿠키 속성, CSRF 헤더 확인. 7단계부터 목록의 조회 값 검사, Link 헤더. 8단계부터 <code>versions.py</code>(버전 헤더 해석, Deprecation·Sunset 값), <code>schemas.py</code>(문서에 적는 응답 모양과 오류, 예시). 9단계부터 <code>http_cache.py</code>(ETag, 조건부 요청, Cache-Control 값), <code>limits_http.py</code>(429 응답, RateLimit 헤더, 클라이언트 IP), <code>http_policy.py</code>(캐시와 제한 설정). 10단계부터 결제 주소, <code>Idempotency-Key</code> 헤더 읽기, 결제 상태에 따른 응답(201, 202, 502, 503), 결제 설정 검사(<code>main.py</code>), 명령줄 대조 작업(<code>reconcile.py</code>). 11단계는 <code>rest_api.py</code>(리소스 주소와 홈 화면 묶음 주소), <code>graphql_api.py</code>(스키마, 리졸버, DataLoader, 깊이·별칭·비용 제한), <code>grpc_api.py</code>(<code>library.proto</code>의 서비스 구현, 상태 코드 대응), <code>auth_header.py</code>(Bearer 토큰 꺼내기). 12단계부터 가장 바깥 미들웨어에서 요청 번호, 접근 로그, 놓친 예외를 500으로 바꾸기, 오류 응답의 <code>request_id</code>. 13단계부터 주소마다 누가 쓸 수 있는지 적은 권한 표와 앱을 만들 때의 대조, 본문 크기 제한, 보안 헤더, CORS 출처와 문서 공개 설정. 14단계부터 202와 작업 주소(<code>Location</code>), 작업 상태 주소, 응답 뒤 백그라운드 보내기, 작업자·중계·소비자·스케줄러 명령줄. 15단계부터 상태 확인 주소(살아 있음, 준비됨)와 지표 주소(<code>/metrics</code>), 파이프라인 단계 순서. 16단계부터 동시 처리 수 상한과 503 <code>overloaded</code>, 꺼진 기능의 503 <code>feature-off</code>, DB 문장 시간 초과의 503 <code>db-slow</code>, 그 밖의 문장 취소의 503 <code>db-canceled</code>, 처리 중 DB 연결이 끊긴 503 <code>db-unavailable</code>, DB 오류 503의 처리 여부(<code>outcome</code>)와 요청 종류별 다시 보내는 법, 연결 묶음 지표</td>
 <td>주소, 요청이나 응답 필드, 상태 코드, 토큰을 받는 방법, 페이지 크기 상한, 버전별 응답 모양, 폐지 예고 날짜, ETag 만드는 법, max-age, 요청 수 제한의 열쇠(회원, IP), 결제 상태마다 돌려줄 상태 코드, 시간 제한과 재시도 설정값, GraphQL 필드와 제한 값, protobuf 메시지</td>
 </tr>
 <tr>

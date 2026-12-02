@@ -195,6 +195,12 @@ class PgRepository:
             try:
                 with conn.transaction():  # BEGIN … 예외 없이 끝나면 COMMIT, 예외면 ROLLBACK
                     yield
+            except psycopg.OperationalError as e:
+                # 16단계: 소켓이 끊기면 DB 가 오류 코드를 보낼 수 없어 sqlstate 가 없다. 그때 psycopg 가 연결을 깨졌다고(broken)
+                # 표시했는지를 예외에 붙인다. main.connection_lost 는 오류 코드나 이 표시가 있을 때만 "연결 끊김"으로 본다
+                if conn.broken:
+                    e.connection_broken = True
+                raise
             finally:
                 self.local.conn = None
 

@@ -30,6 +30,8 @@ const TIMEOUT = __ENV.TIMEOUT || '10s';               // 클라이언트가 기�
 const LOGIN_SHARE = parseFloat(__ENV.LOGIN_SHARE || '0.02');  // 로그인 비율. 0 이면 그 몫을 목록으로 보낸다(병목 가려내기, 실험 3)
 
 const outcome = new Counter('outcome');
+const scenarioStart = new Counter('scenario_start');   // setup 이 끝난 시각(본 부하가 시작되는 시각). analyze.py 가 구간의 0초로 쓴다
+const arrival = new Counter('arrival');                 // 반복 하나가 시작된 시각(도착). 계단마다 실제로 보낸 반복 수를 센다
 
 function scenario() {
   const s = __ENV.SCENARIO || 'steady';
@@ -127,6 +129,7 @@ export function setup() {
       tokens.push(res.json('access_token'));
     }
   }
+  scenarioStart.add(1);
   return { tokens };
 }
 
@@ -142,6 +145,7 @@ function rentAndReturn(token, pay) {
 }
 
 export function mixed(data) {
+  arrival.add(1);
   const token = data.tokens[(exec.vu.idInTest - 1) % data.tokens.length];
   const x = Math.random();
   if (MIX === 'read') {
