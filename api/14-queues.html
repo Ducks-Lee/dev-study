@@ -1,0 +1,910 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14. 작업 큐와 메시지 큐 — 백엔드 API 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">백엔드 API 학습</a></nav>
+<h1>14. 작업 큐와 메시지 큐</h1>
+<p>2부(신입 실무)의 두 번째 단계다. 이 단계에서 맡은 일은 "알림 메일"이다. 메일 보내기는 우리 서버 밖의 메일 서버와 주고받는 일이라 느리고, 가끔 실패하고, 실패했는지조차 모를 때가 있다. 그런 일을 사용자 요청 안에서 하지 않고 "나중에, 하지만 반드시" 하도록 바꾸는 방법 네 가지를 같은 코드에 넣고, 서버와 작업자를 실제로 죽였다 살리며 무엇이 사라지고 무엇이 두 번 가는지 셌다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q19. 오래 걸리는 작업 때문에 사용자가 응답을 기다리고 있지 않은가?</li>
+<li>Q20. 큐에 넣은 작업이 실패하거나 두 번 처리되면 어떻게 되는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항</li>
+<li>"반납 기한 알림 메일을 보낸다." 반납 하루 전에 자동으로 한 통, 회원이 원하면 반납 기한 안내를 한 통 더 받을 수 있다.</li>
+<li>책을 빌리면 대여 확인 메일도 보낸다.</li>
+<li>"메일 발송 때문에 응답이 느려진다." 메일을 요청 안에서 보내 보니, 메일 서버가 늦으면 대여 요청도 그만큼 늦었다.</li>
+<li>지금 코드(13단계)에서 불편한 점</li>
+<li>반납 기한이 표에 없다. 대여 기록에는 반납했는지만 있다.</li>
+<li>서버 밖에서 따로 도는 작업은 결제 대조(10단계 <code>reconcile.py</code>) 하나뿐이고, "나중에 할 일"을 담아 둘 곳이 없다.</li>
+<li>메일을 보낼 곳이 없다. 이 실습은 실제 메일을 보내지 않으므로, 이 컴퓨터에서만 받는 가짜 메일 서버가 필요하다.</li>
+<li>이 단계에서 정하는 것</li>
+<li>메일을 요청 안에서 보낼지, 응답 뒤에 보낼지, 작업 표나 메시지 브로커에 맡길지</li>
+<li>작업이 실패하면 몇 번, 어떤 간격으로 다시 할지, 언제 포기하고 사람에게 넘길지</li>
+<li>같은 메일이 두 번 가는 것을 어디까지 막을 수 있는지, 막지 못하면 어떻게 줄일지</li>
+<li>"대여는 저장됐는데 메일 작업은 없음"과 "메일은 나갔는데 대여는 없음"을 어떻게 막을지</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>작업 큐와 메시지 큐</h3>
+<ul>
+<li>작업 큐(job queue): "할 일" 목록이다. 넣는 쪽(API 서버)과 하는 쪽(작업자, worker)을 나눈다. 넣는 쪽은 넣고 바로 응답하고, 작업자는 목록에서 하나씩 꺼내 처리한다. 이 단계의 ③ 방식은 PostgreSQL 표 하나를 작업 큐로 쓴다.</li>
+<li>메시지 큐(message queue)와 메시지 브로커(message broker): 메시지를 받아 보관했다가 받는 쪽(소비자, consumer)에게 넘겨 주는 별도 서버다. RabbitMQ, Kafka, Amazon SQS 같은 것이 있다. 이 단계의 ④ 방식은 RabbitMQ를 쓴다.</li>
+<li>둘의 경계는 흐리다. 작업 큐를 메시지 브로커 위에 만들기도 하고(Celery는 RabbitMQ나 Redis 위에서 돈다), DB 표로 만들기도 한다(이 단계의 ③). 이 단계에서는 "어디에 담는가"(내 DB 표인가, 별도 브로커인가)로 나눈다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>202 Accepted와 작업 주소</h3>
+<p>202는 "요청을 받았고, 처리는 아직 끝나지 않았다"는 뜻이다(RFC 9110 15.3.3절). 처리 결과를 나중에 알려 줄 방법은 서버가 정한다. 흔한 방법은 응답에 작업 번호를 담고 <code>Location</code> 헤더로 작업 상태 주소를 알려 주는 것이다. 이 단계의 반납 기한 안내 요청은 <code>202</code>와 <code>Location: /v2/jobs/12</code>를 돌려주고, 클라이언트는 그 주소로 <code>queued → running → done</code>(또는 <code>dead</code>)을 본다. 202는 약속이 아니다. 작업이 사라지지 않는다는 보장은 작업을 어디에 담았는가가 정한다(실험 2).</p>
+</section>
+<section class="card">
+<h3>최소 한 번, 최대 한 번, 정확히 한 번</h3>
+<table>
+<thead>
+<tr>
+<th>전달 보장</th>
+<th>뜻</th>
+<th>대가</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>최대 한 번(at-most-once)</td>
+<td>잃을 수는 있어도 두 번은 없다</td>
+<td>받는 쪽이 처리 전에 "받았음"을 알리면 이렇게 된다. 처리 중에 죽으면 작업이 사라진다</td>
+</tr>
+<tr>
+<td>최소 한 번(at-least-once)</td>
+<td>잃지는 않지만 두 번 갈 수 있다</td>
+<td>처리를 끝낸 뒤 "끝냄"을 알린다. 처리와 알림 사이에 죽으면 다시 처리한다</td>
+</tr>
+<tr>
+<td>정확히 한 번(exactly-once)</td>
+<td>한 번만</td>
+<td>처리와 "끝냄" 기록이 한 트랜잭션에 들어갈 때만 가능하다. 메일처럼 바깥 세상에 하는 일은 그 트랜잭션에 넣을 수 없다</td>
+</tr>
+</tbody>
+</table>
+<p>메일은 우리 DB와 한 트랜잭션에 넣을 수 없다. 그래서 작업을 표나 브로커에 남겨 다시 하는 방식(③, ④)은 최소 한 번이고, 중복을 "없애는" 대신 "줄이고, 받는 쪽이 거를 수 있게" 만든다. ①과 ②는 실패하거나 서버가 죽으면 다시 할 작업이 남지 않아, 잃을 수 있는 쪽(최대 한 번에 가까움)이다.</p>
+<ul>
+<li>중복 막기 열쇠(idempotency key, 이 코드의 <code>dedupe_key</code>): 같은 일에는 같은 이름을 붙인다. 대여 확인은 <code>rental-confirmation:{대여 번호}</code>, 하루 전 알림은 <code>due-reminder:{대여 번호}:{반납 기한 날짜}</code>, 회원이 누른 안내는 <code>due-notice:{대여 번호}:{반납 기한 날짜}</code>. 작업 표에 고유 제약조건을 걸어 같은 열쇠의 작업은 하나만 생긴다.</li>
+<li>보냄 기록(<code>sent_notifications</code>): 메일을 보낸 뒤 열쇠를 적는다. 다시 받은 작업은 보내기 전에 이 기록을 보고 건너뛴다(받는 쪽 중복 거르기, 이 코드의 소비자 쪽).</li>
+<li>Message-ID: 메일 머리에 붙는 고유 번호다(RFC 5322 3.6.4절). 열쇠에서 만들어, 같은 작업을 다시 보내면 같은 Message-ID가 붙는다. 보낸 뒤 기록 전에 죽어 두 번 나간 메일은 메일을 받는 쪽이 Message-ID로 거를 수 있다. 거를지는 받는 쪽에 달렸다(이 실험의 가짜 메일 서버는 <code>--dedupe</code>로 거르게 할 수 있다. 실제 메일 서버가 거르는지는 확인하지 않았다).</li>
+</ul>
+</section>
+<section class="card">
+<h3>트랜잭션 아웃박스</h3>
+<p>"대여 행을 DB에 넣기"와 "메시지를 브로커에 보내기"는 서로 다른 두 곳에 쓰는 일(dual write)이다. 둘을 한 번에 성공시키거나 한 번에 실패시킬 방법이 없어서, 둘 중 하나만 된 상태가 생긴다.</p>
+<ul>
+<li>커밋한 뒤 보낸다: 보내기 전에 죽거나 브로커가 죽어 있으면 "DB에는 저장됐는데 메시지는 못 보냄"</li>
+<li>보낸 뒤 커밋한다: 커밋이 실패하면 "메시지는 갔는데 DB는 되돌려짐"(없는 대여의 메일이 나간다)</li>
+</ul>
+<p>아웃박스(outbox)는 메시지를 브로커 대신 같은 DB의 표(보낼 편지함)에 대여 행과 같은 트랜잭션으로 넣는다. 둘이 함께 커밋되거나 함께 되돌려진다. 그 뒤 중계(relay)가 표에서 커밋된 것만 읽어 브로커로 넘긴다. 중계가 넘긴 뒤 "넘김"을 적기 전에 죽으면 같은 메시지를 한 번 더 넘기므로, 소비자 쪽은 여전히 중복을 걸러야 한다. 이 단계에서는 작업 표 하나가 ③의 작업 큐이자 ④의 아웃박스다.</p>
+</section>
+<section class="card">
+<h3>임대(visibility timeout)와 SKIP LOCKED</h3>
+<p>작업자가 작업을 잡으면 "이 시각까지는 내 것"이라고 적는다(임대, lease. Amazon SQS는 visibility timeout이라고 부른다). 그 시각까지 끝내지 못하면(작업자가 죽었거나 너무 느리면) 다른 작업자가 다시 잡는다. 늦게 깨어난 원래 작업자가 다른 작업자의 결과를 덮지 못하게, 끝낼 때 "내가 잡은 그 시도인가"(잡은 작업자 이름과 시도 번호)를 확인한다. 10단계 결제의 시도 번호와 같은 생각이다.</p>
+<p>PostgreSQL의 <code>SELECT ... FOR UPDATE SKIP LOCKED</code>는 다른 트랜잭션이 잠근 행을 기다리지 않고 건너뛴다. 작업자 여럿이 같은 표에서 꺼내도 서로 줄 서지 않고 각자 다른 작업을 잡는다. PostgreSQL 문서는 이것을 "여러 소비자가 큐 같은 표에 접근할 때 잠금 경합을 피하는" 용도로 소개한다.</p>
+</section>
+<section class="card">
+<h3>다시 하기, 실패 보관함, 독이 든 메시지</h3>
+<ul>
+<li>다시 할 만한 실패(일시적): 메일 서버의 4xx 응답(예: 451, 잠시 받을 수 없음), 연결 실패, 시간 초과. 간격을 늘려 가며 다시 한다. 간격은 10단계와 같은 "전체 지터"(0과 min(상한, 기본 × 2^(시도−1)) 사이의 무작위 값)다.</li>
+<li>다시 해도 같은 실패(영구적): 메일 서버의 5xx(예: 550, 받는 사람 없음), 이 코드가 모르는 작업 내용. 바로 실패 보관함(dead letter)으로 보낸다.</li>
+<li>독이 든 메시지(poison message): 처리할 때마다 실패하거나 작업자를 죽이는 메시지. 시도 수 상한이 없으면 영원히 다시 시도하며 다른 작업의 자리를 차지한다. 최대 시도 수(이 코드는 기본 5회)를 넘으면 실패 보관함으로 보내 사람이 확인하게 한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>브로커의 ack, 다시 받기, prefetch(RabbitMQ)</h3>
+<ul>
+<li>수동 ack: 소비자가 처리를 끝낸 뒤 "끝냄"(ack)을 보낸다. ack 전에 연결이 끊기면 브로커는 그 메시지를 다른 소비자에게 다시 준다(redelivered 표시가 붙는다). 최소 한 번이다.</li>
+<li>nack(requeue=false)와 dead letter exchange: 거절한 메시지를 미리 정한 다른 큐(이 코드는 <code>notify.dead</code>)로 보낸다.</li>
+<li>지연 다시 하기: RabbitMQ에는 "몇 초 뒤에 다시"가 기본으로 없다. 이 코드는 만료 시간(TTL)이 지나면 원래 큐로 돌아가게 설정한 대기 큐(<code>notify.retry</code>)에 넣는다. RabbitMQ는 큐 맨 앞 메시지만 만료를 확인하므로, 기다리는 시간이 서로 다르면 뒤의 짧은 것이 앞의 긴 것을 기다린다(이 실습은 감수했다).</li>
+<li>prefetch: 소비자 하나가 ack하지 않은 메시지를 한 번에 몇 개까지 들고 있을지. 크면 브로커와 주고받는 기다림이 줄 수 있지만(이 코드의 소비자는 한 번에 하나씩 처리하므로 빨라지는지는 재지 않았다), 그 소비자가 죽으면 들고 있던 메시지가 모두 다시 큐로 돌아간다(실험 8).</li>
+<li>publisher confirm: 보내는 쪽(중계)이 "브로커가 받았다"는 확인을 받을 때까지 기다린다. 확인 없이 보내면 브로커가 받기 전에 끊겨도 보낸 것으로 안다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>반납 하루 전 알림과 스케줄러</h3>
+<p>스케줄러는 몇 분마다 "반납 기한이 지금부터 하루 안인 반납 전 대여"를 골라 작업을 넣는다. 스케줄러가 두 번 돌거나, 두 대가 동시에 돌거나, 앞 실행이 늦게 끝나도 같은 대여에는 같은 열쇠가 붙어 작업이 하나만 생긴다. 그래서 "스케줄러를 한 대만 돌리게 하는 잠금"을 따로 두지 않았다(실험 7). 회원이 누른 안내(<code>due-notice</code>)는 하루 전 알림(<code>due-reminder</code>)과 열쇠를 나눴다. 같은 열쇠를 쓰면 대여 첫날 누른 안내 때문에 정작 하루 전 알림이 생기지 않는다.</p>
+</section>
+<h2>비교한 방식</h2>
+<section class="card">
+<h3>예제 코드의 구성</h3>
+<p>13단계 서비스(<code>lab/s13_security/</code>)를 복사해 <code>lab/s14_queues/</code>에서 키웠다. 표 구조에 마이그레이션 0010을 더했다(반납 기한, 알림 작업 표, 보냄 기록).</p>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>계층</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>layered/notifications.py</code></td>
+<td>도메인</td>
+<td>작업 모양과 상태, 중복 막기 열쇠, Message-ID 만들기, 메일 내용, 실패 뒤 다음 상태(다시 하기 간격, 실패 보관함), 하루 전 알림의 시간 창</td>
+</tr>
+<tr>
+<td><code>layered/notification_service.py</code></td>
+<td>응용</td>
+<td>반납 기한 안내 요청, 작업 상태 조회, 스케줄러 한 번, 작업자 한 번(잡기 → 보냄 기록 확인 → 보내기 → 끝내기), 브로커 소비자의 판단(ack, 다시, 실패 보관함), 아웃박스 중계 한 번</td>
+</tr>
+<tr>
+<td><code>layered/services.py</code></td>
+<td>응용</td>
+<td>대여(<code>rent</code>)할 때 같은 트랜잭션에서 대여 확인 작업도 넣는다(아웃박스, <code>BOOKS_NOTIFY_MODE=queue</code>일 때)</td>
+</tr>
+<tr>
+<td><code>layered/ports.py</code></td>
+<td>도메인(약속)</td>
+<td>저장소의 작업 표 약속, 메일 보내기 약속(<code>Mailer</code>), 메시지 브로커 약속(<code>MessageBus</code>), 메일 실패 두 종류</td>
+</tr>
+<tr>
+<td><code>layered/pg_repo.py</code>, <code>layered/memory_repo.py</code></td>
+<td>인프라</td>
+<td>작업 표: 넣기(같은 열쇠면 넣지 않음), 잡기(<code>SKIP LOCKED</code>, 임대), 끝내기와 실패 적기(잡은 작업자와 시도 번호 확인), 보냄 기록</td>
+</tr>
+<tr>
+<td><code>migrations/versions/0010_notification_jobs.py</code></td>
+<td>인프라</td>
+<td>대여의 빌린 시각과 반납 기한, <code>notification_jobs</code>(열쇠 고유, 상태, 시도 수, 임대), <code>sent_notifications</code></td>
+</tr>
+<tr>
+<td><code>layered/smtp_mailer.py</code>, <code>layered/memory_mailer.py</code></td>
+<td>인프라</td>
+<td>SMTP로 보내기(이 컴퓨터만 받는다. 4xx·시간 초과는 일시 실패, 5xx는 영구 실패), 시험용 가짜</td>
+</tr>
+<tr>
+<td><code>layered/rabbit_bus.py</code></td>
+<td>인프라</td>
+<td>RabbitMQ: 큐 세 개(<code>notify.jobs</code>, <code>notify.retry</code>, <code>notify.dead</code>), publisher confirm, 수동 ack, prefetch</td>
+</tr>
+<tr>
+<td><code>layered/api.py</code>, <code>layered/schemas.py</code>, <code>layered/access.py</code></td>
+<td>표현</td>
+<td><code>POST /rentals/{rental_id}/reminders</code>(202 + Location), <code>GET /jobs/{job_id}</code>, 두 주소의 권한(주인 또는 관리자), 대여 응답 뒤 백그라운드 보내기(② 방식)</td>
+</tr>
+<tr>
+<td><code>layered/main.py</code></td>
+<td>표현(조립)</td>
+<td>알림 설정(<code>BOOKS_NOTIFY_MODE</code>, 메일 서버, 시도 수, 임대, 간격)을 서버를 켤 때 검사하고 조립한다</td>
+</tr>
+<tr>
+<td><code>worker.py</code>, <code>scheduler.py</code></td>
+<td>표현(명령줄)</td>
+<td>작업자(<code>pg</code>, <code>relay</code>, <code>broker</code> 세 모드, 실험용으로 일부러 죽는 옵션), 하루 전 알림 스케줄러</td>
+</tr>
+<tr>
+<td><code>fake_smtp_server.py</code></td>
+<td>시험 도구</td>
+<td>이 컴퓨터에서만 받는 가짜 메일 서버(aiosmtpd). 늦게 답하기, 451, 550, Message-ID로 거르기, 받은 메일 기록</td>
+</tr>
+<tr>
+<td><code>test_notifications.py</code>, <code>test_notification_service.py</code>, <code>test_notification_api.py</code>, <code>test_smtp_mailer.py</code>, <code>test_pg_queue.py</code>, <code>test_broker.py</code></td>
+<td>시험</td>
+<td>이 단계에서 만든 것</td>
+</tr>
+<tr>
+<td><code>../docker-compose.yml</code>, <code>../requirements.txt</code></td>
+<td>설정</td>
+<td>RabbitMQ(<code>broker</code> 프로필, 127.0.0.1:5770, 필요할 때만 띄운다), aiosmtpd, pika</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>방식 ①: 요청 안에서 보낸다 (<code>BOOKS_NOTIFY_MODE=inline</code>)</h3>
+<pre><code class="language-python">def create_rental(...):
+    created = svc.rent(who, rental.book_id)      # 대여 커밋
+    notices.deliver_now(created.id)              # 메일 서버가 답할 때까지 기다린다
+    return created
+</code></pre>
+<ul>
+<li>가장 단순하다. 응답이 오기 전에 메일 보내기를 한 번 시도한다.</li>
+<li>메일 서버가 늦으면 응답도 그만큼 늦다(실험 1). 메일 보내기가 실패해도 대여는 이미 커밋돼 201로 응답하고, 다시 보내 줄 곳이 없다(로그만 남는다).</li>
+<li>커밋한 뒤 보내므로 "대여는 있는데 메일은 못 보냄"이 생긴다. 커밋 전에 보내면 "메일은 갔는데 대여는 없음"이 생긴다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 ②: 응답 뒤 같은 프로세스에서 보낸다 (<code>BOOKS_NOTIFY_MODE=background</code>)</h3>
+<pre><code class="language-python">def create_rental(..., background: BackgroundTasks):
+    created = svc.rent(who, rental.book_id)
+    background.add_task(notices.deliver_now, created.id)   # 응답을 보낸 뒤 이 프로세스에서 돈다
+    return created
+</code></pre>
+<ul>
+<li>FastAPI(Starlette)의 <code>BackgroundTasks</code>는 응답을 보낸 뒤 같은 서버 프로세스 안에서 함수를 부른다. 응답은 빠르다(실험 1).</li>
+<li>할 일은 서버 메모리에만 있다. 서버가 죽거나 다시 배포되면 아직 하지 않은 일은 흔적 없이 사라진다(실험 2). 다시 하기, 시도 수, 상태 조회도 없다.</li>
+<li>백그라운드 작업은 요청을 처리하는 것과 같은 스레드 묶음(AnyIO 기본 40개)에서 돈다. 메일 서버가 느려지면 그 묶음의 스레드를 메일 기다리기가 차지한다(실험 1에서 도착이 빠른 이유이자 위험).</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 ③: PostgreSQL 작업 표 + 작업자 (<code>BOOKS_NOTIFY_MODE=queue</code>, <code>worker.py pg</code>)</h3>
+<pre><code class="language-sql">-- 대여와 같은 트랜잭션에서
+INSERT INTO notification_jobs (kind, dedupe_key, member_id, rental_id, payload, max_attempts)
+VALUES (..., 'rental-confirmation:42', ...) ON CONFLICT (dedupe_key) DO NOTHING;
+
+-- 작업자: 잡기(임대)
+UPDATE notification_jobs j SET status = 'running', attempts = j.attempts + 1, locked_by = 'w1',
+       locked_until = clock_timestamp() + make_interval(secs =&gt; 30)
+WHERE j.id IN (SELECT id FROM notification_jobs
+               WHERE (status = 'queued' AND run_at &lt;= clock_timestamp())
+                  OR (status = 'running' AND locked_until &lt; clock_timestamp())   -- 임대가 끝난 것
+               ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING ...;
+
+-- 작업자: 끝내기(내가 잡은 그 시도일 때만). 위 UPDATE 가 한 행을 바꿨을 때만 같은 트랜잭션에서 보냄 기록도 남긴다
+UPDATE notification_jobs SET status = 'done', ... WHERE id = 7 AND status = 'running' AND locked_by = 'w1' AND attempts = 1;
+INSERT INTO sent_notifications (dedupe_key, message_id) VALUES (...) ON CONFLICT DO NOTHING;   -- 바꾼 행이 1개일 때만
+</code></pre>
+<ul>
+<li>작업자 한 번의 흐름: 잡기(트랜잭션 1) → 보냄 기록이 있으면 보내지 않고 끝냄 → 메일 보내기(트랜잭션 밖) → 끝내기와 보냄 기록(트랜잭션 2). 메일을 보내는 동안 DB 트랜잭션을 열어 두지 않는다.</li>
+<li>실패하면: 일시 실패는 다음 시도 시각(<code>run_at</code>)을 늦춰 기다림 상태(<code>queued</code>)로 되돌리고, 영구 실패나 시도 수 초과는 실패 보관함(<code>dead</code>)으로 보낸다. 임대가 끝난 작업도 시도 수를 다 썼으면 다시 잡지 않고 실패 보관함으로 보낸다(잡을 때마다 작업자를 죽이는 작업이 끝없이 다시 잡히지 않게).</li>
+<li>새로 들일 것이 없다. 이미 쓰는 PostgreSQL에 표 하나를 더했다. 아웃박스가 따로 필요 없다(작업 표가 대여와 같은 DB에 있다).</li>
+<li>작업 표를 계속 읽고 쓰므로 DB에 일이 늘어난다. 작업자는 0.05초마다 확인한다(이 코드의 기본. <code>LISTEN/NOTIFY</code>로 바꾸면 확인 횟수를 줄일 수 있지만 하지 않았다).</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 ④: 아웃박스 + 중계 + RabbitMQ + 소비자 (<code>worker.py relay</code>, <code>worker.py broker</code>)</h3>
+<pre><code>API 요청: 대여 행 + 작업 행(한 트랜잭션)          ← ③과 같다
+중계:     queued 작업을 읽어 브로커로 넘기고(확인 받음) published 로 적는다
+소비자:   notify.jobs 에서 받는다 → 보냄 기록 확인 → 보내기 → 보냄 기록 → ack
+          일시 실패: notify.retry(만료되면 notify.jobs 로 돌아옴)에 넣고 ack
+          영구 실패·시도 초과: nack(requeue=false) → notify.dead, 작업 표도 dead
+</code></pre>
+<ul>
+<li>API 쪽 일은 ③과 같다(대여 행과 작업 행을 한 트랜잭션에). 다른 점은 작업을 누가 어떻게 나눠 주는가다. ③은 작업자가 DB를 계속 들여다보고, ④는 브로커가 소비자에게 밀어 준다.</li>
+<li>브로커가 하나 더 생긴다(설치, 감시, 백업, 계정). 작업 상태는 여전히 작업 표에 적는다(상태 조회 주소가 그 표를 본다).</li>
+<li>소비자는 보냄 기록을 남긴 뒤 ack한다. 그 사이에 죽으면 브로커가 다시 주고, 보냄 기록이 있어 다시 보내지 않는다. ③에는 이 틈이 없다(보냄 기록과 끝냄을 한 트랜잭션에 적는다). 두 방식 모두 "보낸 뒤 기록 전"의 틈은 남는다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>반납 기한 안내 요청과 작업 상태</h3>
+<pre><code>POST /v2/rentals/3/reminders
+→ 202 Accepted
+  Location: /v2/jobs/12
+  {&quot;id&quot;: 12, &quot;kind&quot;: &quot;due_reminder&quot;, &quot;rental_id&quot;: 3, &quot;status&quot;: &quot;queued&quot;, &quot;attempts&quot;: 0, &quot;max_attempts&quot;: 5, ...}
+
+GET /v2/jobs/12
+→ 200 {&quot;id&quot;: 12, &quot;status&quot;: &quot;done&quot;, &quot;attempts&quot;: 1, &quot;finished_at&quot;: &quot;...&quot;, &quot;last_error&quot;: null, ...}
+</code></pre>
+<ul>
+<li>두 번 눌러도 작업은 하나다(같은 열쇠). 두 번째 요청도 같은 작업을 202로 돌려준다.</li>
+<li>대여 기록 주인과 관리자만 요청하고 본다. 남의 것은 404(13단계 정책과 같다). 두 주소를 13단계 권한 표에 더했고, 권한 행렬 시험이 네 사람으로 확인한다.</li>
+<li>반납한 대여에는 409(<code>rental-already-returned</code>).</li>
+<li>응답에는 받는 사람 주소, 메일 내용, 작업자 이름을 넣지 않는다. 실패 이유는 예외 종류 이름만 적는다(메일 서버 응답 원문에 주소가 들어 있을 수 있어서).</li>
+</ul>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에, 각 방식에서 어떤 결과가 나올지 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 메일 서버가 한 통에 0.5초 늦을 때, 네 방식의 대여 응답 시간은 각각 얼마일까. 메일이 도착하기까지는 어느 방식이 가장 늦을까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. 대여 5건 직후 서버를 강제로 끄면, 백그라운드 방식과 작업 표 방식에서 메일은 각각 몇 통 나갈까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 작업자를 1개에서 4개로 늘리면 처리량은 몇 배가 될까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. 작업자가 메일을 보낸 직후 죽으면 중복 메일이 몇 통 생길까. 잃는 작업은 있을까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 아웃박스 없이 대여와 메시지를 따로 쓰면 두 가지 어긋남이 각각 몇 건 생길까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6. 몇 번을 해도 실패하는 작업 2개가 섞이면 나머지 18개는 막힐까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7. 스케줄러 4개가 동시에 세 번씩 돌면 반납 알림 작업은 몇 개 생길까</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>8. 브로커 소비자를 처리 중에 끄면 prefetch 1과 10에서 다시 받는 메시지는 각각 몇 개일까</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Windows 11 PC 한 대, 파이썬 3.14.6, FastAPI 0.162.2, PostgreSQL 17.12(api-lab 컨테이너, 시험 전용 DB <code>library_s14_test</code>), RabbitMQ 4.1.8(<code>rabbitmq:4.1-alpine</code> 컨테이너), pika 1.5.0, aiosmtpd 1.4.6. 서버(uvicorn), 작업자, 소비자, 스케줄러, 가짜 메일 서버는 따로 프로세스로 띄웠다. 중계는 실험 1에서만 따로 프로세스이고, 실험 3, 5, 6, 8에서는 실험 프로세스 안에서 한 번 돌렸다. 실험과 브로커 시험은 RabbitMQ의 세 큐를 비우고 시작하므로, 직접 띄운 작업자의 메시지가 있으면 사라진다</li>
+<li>"강제로 끈다"는 Windows의 프로세스 강제 종료(<code>Popen.kill</code>, TerminateProcess)다. 종료 처리 코드가 돌지 않는다</li>
+<li>실행한 명령:</li>
+</ul>
+<pre><code>docker compose --profile broker up -d rabbitmq      (api/lab 폴더에서)
+python experiment.py --out results.txt              (api/lab/s14_queues 폴더에서)
+</code></pre>
+<p>결과 전체는 <code>lab/s14_queues/results.txt</code>에 있다. 아래는 그 숫자를 옮기고 해석한 것이다. 전체 실행에 622초가 걸렸다. 시간은 한 번씩 잰 값이라 실행할 때마다 조금씩 다르다(실험 3만 3회 중앙값). 기준은 커밋 <code>e57a4f0</code> 위에 이 단계의 변경을 커밋하지 않은 채 얹은 코드다.</p>
+<section class="card">
+<h3>실험 1. 응답 시간과 메일이 도착하기까지 걸린 시간</h3>
+<p>메일 서버가 한 통에 0.5초 늦게 답할 때, 대여 요청 20번(빌리고 바로 반납)의 응답 시간과 응답부터 메일이 도착하기까지의 시간이다. ③은 작업자 1개, ④는 중계 1개와 소비자 1개가 함께 돌았다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>응답 중앙값</th>
+<th>응답 p95</th>
+<th>도착까지 중앙값</th>
+<th>도착까지 최대</th>
+<th>받은 메일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 요청 안에서</td>
+<td>582ms</td>
+<td>615ms</td>
+<td>−24ms</td>
+<td>−7ms</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>② 백그라운드</td>
+<td>18ms</td>
+<td>37ms</td>
+<td>534ms</td>
+<td>578ms</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>③ 작업 표</td>
+<td>19ms</td>
+<td>34ms</td>
+<td>6,673ms</td>
+<td>12,362ms</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>④ 브로커</td>
+<td>16ms</td>
+<td>23ms</td>
+<td>5,431ms</td>
+<td>10,524ms</td>
+<td>20/20</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>①만 응답이 메일 서버만큼(0.5초 넘게) 늦었다. 도착 시간이 음수인 것은 메일이 응답보다 먼저 도착했다는 뜻이다(메일을 보낸 뒤 응답한다).</li>
+<li>②③④의 응답은 16–19ms로 메일 서버의 느림과 상관없었다.</li>
+<li>도착까지는 ③④가 훨씬 늦었다. 작업자가 하나라 한 통에 0.5초 넘게 걸려 차례로 보냈고, 요청 20개는 그보다 빨리 들어와 표에 쌓였다(요청 간격은 따로 재지 않았다). 뒤에 들어온 메일일수록 오래 기다려 최대 10–12초가 걸렸다. ②는 스레드 묶음의 여러 스레드가 동시에 메일 서버를 기다려 모두 0.5초 남짓에 도착했다.</li>
+<li>②가 빠른 이유가 ②의 위험이기도 하다. 메일 서버가 느려지면 요청을 처리할 스레드 묶음을 메일 기다리기가 차지한다. 작업 큐는 작업자 수만큼만 메일 서버를 붙잡고, 나머지는 표에 쌓인다. 도착 시간은 작업자 수로 조절한다(실험 3).</li>
+<li>③과 ④의 API 쪽 일은 같다(대여 행과 작업 행을 한 트랜잭션에 넣기). 응답 시간의 차이(19ms, 16ms)는 같은 일을 한 번씩 잰 차이다. 브로커를 요청 안에서 부를 때의 비용은 실험 5에 있다(확인을 받기까지 약 3–4ms).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2. 대여 직후 서버가 죽으면</h3>
+<p>메일 서버가 한 통에 2초 늦을 때, 대여 5건의 응답을 모두 받고 0.3초 뒤 서버를 강제로 껐다. 같은 방식으로 다시 띄운 뒤 ③은 작업자를 하나 돌렸다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>응답 받은 대여</th>
+<th>메일 서버가 받은 메일</th>
+<th>보냄 기록</th>
+<th>작업 표</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>② 백그라운드</td>
+<td>5</td>
+<td>0</td>
+<td>0</td>
+<td>없음</td>
+</tr>
+<tr>
+<td>③ 작업 표</td>
+<td>5</td>
+<td>5</td>
+<td>5</td>
+<td>done 5</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>②는 사용자가 "빌렸습니다" 응답을 받은 대여 5건의 메일이 한 통도 나가지 않았고, 흔적도 없다. 서버를 다시 띄워도 무엇을 보내야 했는지 알 방법이 없다. 할 일이 서버 메모리에만 있었기 때문이다.</li>
+<li>③은 서버가 죽어도 작업이 표에 남아 있어, 작업자가 다섯 통을 모두 보냈다. 202(또는 201) 응답이 "나중에 반드시"를 지키려면 응답 전에 할 일이 디스크에 있어야 한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3. 작업자 수와 처리량</h3>
+<p>작업 200개를 한 번에 넣고 마지막 메일이 도착할 때까지 걸린 시간이다. 메일 서버는 한 통에 0.02초. 3회 중앙값이다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>작업자 수</th>
+<th>걸린 시간</th>
+<th>초당 메일</th>
+<th>받은 메일</th>
+<th>서로 다른 메일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>③ 작업 표</td>
+<td>1</td>
+<td>12.93초</td>
+<td>15</td>
+<td>200</td>
+<td>200</td>
+</tr>
+<tr>
+<td>③ 작업 표</td>
+<td>2</td>
+<td>6.05초</td>
+<td>33</td>
+<td>200</td>
+<td>200</td>
+</tr>
+<tr>
+<td>③ 작업 표</td>
+<td>4</td>
+<td>2.97초</td>
+<td>67</td>
+<td>200</td>
+<td>200</td>
+</tr>
+<tr>
+<td>④ 브로커</td>
+<td>1</td>
+<td>13.80초</td>
+<td>14</td>
+<td>200</td>
+<td>200</td>
+</tr>
+<tr>
+<td>④ 브로커</td>
+<td>2</td>
+<td>6.51초</td>
+<td>31</td>
+<td>200</td>
+<td>200</td>
+</tr>
+<tr>
+<td>④ 브로커</td>
+<td>4</td>
+<td>3.43초</td>
+<td>58</td>
+<td>200</td>
+<td>200</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>작업자를 4개로 늘리자 처리량이 4배 남짓 늘었다(③ 15 → 67, ④ 14 → 58). 모든 경우에 메일은 작업마다 정확히 한 통이었다. ③에서는 <code>SKIP LOCKED</code> 덕에 작업자 넷이 같은 작업을 잡지 않았다.</li>
+<li>메일 서버가 0.02초에 답하는데 작업자 하나가 한 통에 약 65–70ms를 썼다. 메일마다 SMTP 연결을 새로 맺고, ③은 DB 트랜잭션 두 번(잡기, 끝내기), ④는 DB 조회 두 번과 ack를 한다. 이 가운데 무엇이 얼마나 걸리는지는 나눠 재지 않았다(아래 "아직 모르는 것").</li>
+<li>이 규모(초당 수십 통)에서 ③과 ④는 작업자 수가 같으면 처리량이 비슷했다(③이 조금 빨랐지만 1.2배 안쪽이고, 앞선 실행에서는 작업자 1개일 때 ④가 빨랐다). 반복 측정의 흩어짐은 재지 않았으므로 "차이가 없다"고까지는 말하지 않는다. 브로커를 고를 이유는 처리량이 아니라 다른 데서 찾아야 한다(아래 "얻는 것과 포기하는 것").</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 작업자가 죽고 다시 뜰 때</h3>
+<p>작업 60개, 작업자 2개, 임대 1초. 죽은 작업자는 바로 다시 띄웠다. "중복"은 메일 서버가 같은 Message-ID를 두 번째 이상 받은 수, "받는 쪽이 거른 메일"은 가짜 메일 서버가 <code>--dedupe</code> 옵션으로 Message-ID를 보고 버린 수다. "끝나지 않은 작업"은 관측을 끝낸 시점(모든 작업이 끝났거나 2분이 지남)에 끝나지 않은 작업 수이고, "시도 합계"는 작업자가 작업을 잡은 횟수(작업 표의 <code>attempts</code> 합)다.</p>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>받는 쪽 거르기</th>
+<th>작업자 재시작</th>
+<th>강제 종료</th>
+<th>받은 메일</th>
+<th>서로 다른 메일</th>
+<th>중복</th>
+<th>받는 쪽이 거른 메일</th>
+<th>끝나지 않은 작업</th>
+<th>시도 합계</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(가) 10번째 보낸 직후 죽음</td>
+<td>아니오</td>
+<td>6</td>
+<td>0</td>
+<td>66</td>
+<td>60</td>
+<td>6</td>
+<td>0</td>
+<td>0</td>
+<td>66</td>
+</tr>
+<tr>
+<td>(가) 10번째 보낸 직후 죽음</td>
+<td>예</td>
+<td>6</td>
+<td>0</td>
+<td>60</td>
+<td>60</td>
+<td>0</td>
+<td>6</td>
+<td>0</td>
+<td>66</td>
+</tr>
+<tr>
+<td>(나) 0.4초마다 하나를 강제 종료</td>
+<td>아니오</td>
+<td>64</td>
+<td>65</td>
+<td>61</td>
+<td>60</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>66</td>
+</tr>
+<tr>
+<td>(나) 0.4초마다 하나를 강제 종료</td>
+<td>예</td>
+<td>87</td>
+<td>87</td>
+<td>60</td>
+<td>60</td>
+<td>0</td>
+<td>1</td>
+<td>0</td>
+<td>67</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>끝나지 않은 작업은 네 경우 모두 0이었다(잃은 작업 없음). 죽은 작업자가 잡고 있던 작업은 임대(1초)가 끝난 뒤 다른 작업자가 다시 잡았다.</li>
+<li>(가) 메일을 보낸 직후, 끝냄을 적기 전에 죽은 6번이 그대로 중복 메일 6통이 됐다. 보냄 기록은 끝냄과 같은 트랜잭션에 적으므로, 이 틈에서 죽으면 기록도 없다. 작업 표만으로는 이 중복을 막을 수 없다(최소 한 번 전달).</li>
+<li>받는 쪽이 Message-ID로 거르면 받은 메일은 60통으로 줄었다. 작업자는 여전히 66번 잡았고, 가짜 메일 서버가 6통을 버렸다. 실제 메일 서버나 받는 사람의 메일 프로그램이 이렇게 거르는지는 확인하지 않았다. 거르지 않는다면 이 틈을 짧게 하는 것(보내고 바로 기록) 외에는 방법이 없다.</li>
+<li>이 실험이 다루지 않은 중복도 있다. 메일 서버가 메일을 받아 저장했는데 250 응답이 오기 전에 연결이 끊기면, 보내는 쪽은 실패로 알고 다시 보낸다. 가짜 메일 서버는 답하기 전에 끊긴 메일을 받지 않은 것으로 치므로 이 경우를 재현하지 않는다. 또 임대가 끝난 뒤 늦게 깨어난 작업자와 새로 잡은 작업자가 거의 동시에 보내면, 둘 다 보냄 기록을 보기 전이라 둘 다 보낸다(끝냄을 적는 것은 한쪽만 된다).</li>
+<li>(나) 아무 때나 끄면 65번과 87번 중 1번씩만 중복이 됐다. "보낸 뒤 기록 전"의 틈이 작업자 수명에 비해 짧기 때문으로 보인다(작업자가 어디에 시간을 쓰는지는 재지 않았다). 틈이 짧다고 0은 아니다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 두 곳에 따로 쓰기와 트랜잭션 아웃박스</h3>
+<p>대여 20건 가운데 10건은 브로커가 죽은 동안 들어오고(아무도 받지 않는 포트 5779로 보냄), 다른 5건은 메시지를 보낸 뒤 같은 트랜잭션의 뒤 단계가 실패하게 했다(A는 커밋 뒤에 보내므로 이 실패를 넣지 않았다). A는 대여 응용 서비스를, B와 아웃박스는 저장소를 직접 불렀다. 메시지는 RabbitMQ 큐에 쌓인 것을 꺼내 가리키는 대여 번호를 세었다. 이 실험이 보이는 것은 "커밋된 대여 번호와 큐에 들어간 대여 번호가 맞는가"까지다. 소비자를 돌리지 않아 메일까지는 보지 않았다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>커밋된 대여</th>
+<th>큐의 메시지</th>
+<th>대여는 있는데 메시지 없음</th>
+<th>메시지는 있는데 대여 없음</th>
+<th>메시지 보내기 시간(중앙값)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>따로 쓰기 A: 커밋한 뒤 보냄</td>
+<td>20</td>
+<td>10</td>
+<td>10</td>
+<td>0</td>
+<td>3.7ms</td>
+</tr>
+<tr>
+<td>따로 쓰기 B: 트랜잭션 안에서 보낸 뒤 커밋</td>
+<td>5</td>
+<td>10</td>
+<td>0</td>
+<td>5</td>
+<td>2.8ms</td>
+</tr>
+<tr>
+<td>아웃박스</td>
+<td>15</td>
+<td>15</td>
+<td>0</td>
+<td>0</td>
+<td>3.5ms</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>A는 "DB에는 저장됐는데 메시지는 못 보냄"을 10건 만들었다. 대여 확인 메일이 영영 나가지 않는다.</li>
+<li>B는 "메시지는 갔는데 DB는 되돌려짐"을 5건 만들었다. 큐에는 있지만 DB에는 없는 대여를 가리키는 메시지다. 소비자가 받으면 없는 대여의 메일을 보내려 한다(이 실험은 소비자를 돌리지 않아 그다음은 재지 않았다). 또 B는 브로커가 죽은 동안 들어온 10건의 대여 자체가 실패했다(커밋된 대여 5건). 브로커 장애가 대여 장애가 된다.</li>
+<li>아웃박스는 두 어긋남이 모두 0이었다. 뒤 단계가 실패한 5건은 대여와 작업이 함께 되돌려졌고, 브로커가 죽은 동안 들어온 10건은 대여가 정상으로 커밋됐다. 그동안 중계는 실패했지만 작업은 표에 남아 있다가, 브로커가 살아난 뒤 15건이 모두 넘어갔다.</li>
+<li>보내기 시간: 따로 쓰기는 성공한 보내기 하나가 브로커의 확인을 기다린 시간의 중앙값이고(약 3–4ms, 이 컴퓨터 안이라 짧다), 아웃박스는 중계가 15건을 한 번에 넘긴 전체 시간을 건수로 나눈 평균이다. 아웃박스의 요청은 브로커를 부르지 않는다. 대신 메시지가 브로커에 닿기까지 중계 주기만큼 늦어진다.</li>
+<li>중계에도 틈이 있다. 중계는 여러 작업을 한 트랜잭션에서 넘기고 마지막에 "넘김"을 커밋한다. 중간에 실패하면 이미 넘긴 앞쪽 메시지는 브로커에 남고 작업은 기다림 상태로 돌아가, 다음 중계가 한 번 더 넘긴다. 같은 작업이 큐에 두 번 들어가고, 소비자 둘이 동시에 받으면 둘 다 보낼 수 있다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 6. 독이 든 메시지</h3>
+<p>작업 20개 가운데 2개는 몇 번을 해도 실패한다. 하나는 이 코드가 모르는 서식, 하나는 메일 서버가 550(받는 사람 없음)으로 거절하는 주소다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>보냄</th>
+<th>실패 보관함</th>
+<th>남은 작업</th>
+<th>걸린 시간(프로세스 시작 포함)</th>
+<th>실패 보관함의 이유</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>③ 작업 표</td>
+<td>18</td>
+<td>2</td>
+<td>0</td>
+<td>3.53초</td>
+<td>모르는 서식(<code>InvalidPayload</code>), 메일 서버가 받는 사람을 거절함(<code>MailPermanentError</code>)</td>
+</tr>
+<tr>
+<td>④ 브로커</td>
+<td>18</td>
+<td>2(브로커의 <code>notify.dead</code> 큐에도 2)</td>
+<td>0</td>
+<td>3.37초</td>
+<td>위와 같음</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>두 작업은 다시 하지 않고 첫 시도에 실패 보관함으로 갔다(영구 실패로 나눴기 때문이다). 나머지 18개는 막히지 않았다.</li>
+<li>실패 이유는 예외 종류 이름만 남는다. 메일 서버의 응답 원문(받는 사람 주소가 들어 있다)은 표와 로그에 남기지 않는다.</li>
+<li>일시 실패가 계속되는 경우(시도 5회를 다 쓰고 실패 보관함)는 시험(<code>test_notification_service</code>, <code>test_pg_queue</code>, <code>test_broker</code>)에서 확인했다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 7. 스케줄러가 동시에 여러 번 돌 때</h3>
+<p>반납 기한이 12시간 뒤인 대여 30건, 3일 뒤 10건, 12시간 뒤지만 이미 반납한 5건을 두고 스케줄러 프로세스 4개를 동시에, 각각 세 번씩 돌렸다.</p>
+<ul>
+<li>스케줄러 실행 12번이 모두 같은 30건을 골랐고, 새로 넣었다고 답한 작업 수의 합은 30이었다.</li>
+<li>작업 표의 반납 알림 작업은 30개(서로 다른 대여 30건)였다. 3일 뒤인 대여와 반납한 대여는 고르지 않았다.</li>
+<li>같은 열쇠의 작업은 하나만 생기므로(고유 제약조건과 <code>ON CONFLICT DO NOTHING</code>), 스케줄러를 한 대만 돌리게 하는 잠금 없이도 중복 작업이 생기지 않았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 8. 브로커: 처리 중에 소비자가 죽으면</h3>
+<p>작업 40개를 브로커로 넘긴 뒤 소비자 1이 받다가 죽고, 소비자 2가 이어받았다. 메일 서버는 한 통에 0.1초. "소비자 1이 끝낸 작업"은 소비자 1이 죽었을 때 작업 표에서 끝남(<code>done</code>)인 작업 수다.</p>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>prefetch</th>
+<th>소비자 1이 끝낸 작업</th>
+<th>다시 받은 메시지</th>
+<th>받은 메일</th>
+<th>서로 다른 메일</th>
+<th>중복</th>
+<th>끝나지 않은 작업</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10건 끝낸 뒤 강제 종료</td>
+<td>1</td>
+<td>10</td>
+<td>1</td>
+<td>40</td>
+<td>40</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>10건 끝낸 뒤 강제 종료</td>
+<td>10</td>
+<td>10</td>
+<td>10</td>
+<td>40</td>
+<td>40</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr>
+<td>10번째 보낸 직후·기록 전에 죽음</td>
+<td>1</td>
+<td>9</td>
+<td>1</td>
+<td>41</td>
+<td>40</td>
+<td>1</td>
+<td>0</td>
+</tr>
+<tr>
+<td>10번째 보냄 기록 뒤·ack 전에 죽음</td>
+<td>1</td>
+<td>10</td>
+<td>1</td>
+<td>40</td>
+<td>40</td>
+<td>0</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>ack하지 않은 메시지는 소비자의 연결이 끊기자 브로커가 다시 줬다(redelivered). 끝나지 않은 작업은 네 경우 모두 0이었다.</li>
+<li>prefetch 1이면 소비자가 들고 있던 메시지가 1개라 다시 받은 것도 1개, prefetch 10이면 10개였다. 다시 받은 메시지가 많아도 중복 메일은 0이었다. 이미 보낸 것은 보냄 기록이 있어 건너뛰었고, 아직 시작하지 않은 것은 처음 보내는 것이기 때문이다.</li>
+<li>보낸 직후·기록 전에 죽으면 실험 4와 같이 한 통이 중복됐다. 보냄 기록을 남긴 뒤·ack 전에 죽으면 다시 받았지만 보내지 않았다. 브로커 방식에만 있는 이 틈(기록과 ack 사이)은 보냄 기록이 막는다.</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 요청 안에서 보내기</td>
+<td>가장 단순. 응답이 오면 메일도 갔다</td>
+<td>응답이 메일 서버만큼 늦다(0.5초 늦으면 582ms). 실패를 다시 해 줄 곳이 없다. 대여와 메일이 어긋날 수 있다</td>
+<td>아주 빠르고 믿을 만한 내부 호출, 결과를 응답에 꼭 담아야 할 때</td>
+<td>직접 확인(실험 1)</td>
+</tr>
+<tr>
+<td>② 같은 프로세스 백그라운드</td>
+<td>코드 한 줄로 응답이 빨라진다(18ms)</td>
+<td>서버가 죽으면 할 일이 흔적 없이 사라진다(5건 중 0통). 다시 하기, 상태 조회가 없다. 느린 메일 서버가 서버의 스레드를 차지한다</td>
+<td>잃어도 되는 일(통계 보내기, 캐시 데우기)</td>
+<td>직접 확인(실험 1, 2)</td>
+</tr>
+<tr>
+<td>③ PostgreSQL 작업 표</td>
+<td>새 서버가 없다. 대여와 같은 트랜잭션에 넣어 어긋남이 없다. 작업 상태와 실패 이유를 SQL로 본다</td>
+<td>작업자가 DB를 계속 들여다본다. 작업이 많아지면 표와 인덱스가 커지고 DB가 그 일을 떠안는다</td>
+<td>이미 PostgreSQL을 쓰고, 작업이 초당 수십–수백 개 정도일 때</td>
+<td>직접 확인(실험 2–4, 6, 7). 큰 규모의 한계는 확인하지 않음</td>
+</tr>
+<tr>
+<td>④ 아웃박스 + 브로커</td>
+<td>작업을 밀어 주고, 여러 종류의 소비자가 같은 메시지를 따로 받는 구성(이 단계에서는 하지 않음)으로 넓히기 쉽다. DB가 작업 분배를 떠안지 않는다</td>
+<td>브로커를 설치, 감시, 백업해야 한다. 중계가 하나 더 돈다. 다시 하기 지연 큐는 맨 앞만 만료를 본다</td>
+<td>여러 서비스가 같은 사건을 받아야 하거나, 작업량이 DB가 감당하기 어려울 때</td>
+<td>직접 확인(실험 3, 5, 6, 8). 처리량 차이는 이 규모에서 보이지 않음</td>
+</tr>
+<tr>
+<td>트랜잭션 아웃박스</td>
+<td>"저장됐는데 안 보냄", "보냈는데 저장 안 됨"이 0. 브로커 장애가 요청 장애가 되지 않는다</td>
+<td>메시지가 중계 주기만큼 늦게 나간다. 중계가 다시 넘기면 중복이 생겨 소비자가 걸러야 한다</td>
+<td>브로커를 쓰면서 DB 변경과 메시지가 맞아야 할 때</td>
+<td>직접 확인(실험 5)</td>
+</tr>
+<tr>
+<td>중복 막기 열쇠 + 보냄 기록 + Message-ID</td>
+<td>같은 일을 두 번 넣어도 작업 하나(실험 7). 기록 뒤 죽음, 브로커의 다시 주기는 중복 0</td>
+<td>보낸 뒤 기록 전에 죽으면 중복이 남는다(실험 4의 6통). 받는 쪽이 Message-ID로 걸러야 0이 된다</td>
+<td>메일, 푸시 알림처럼 바깥에 하는 모든 일</td>
+<td>직접 확인(실험 4, 8)</td>
+</tr>
+<tr>
+<td>임대 30초(기본)</td>
+<td>죽은 작업자의 작업을 30초 뒤에 다른 작업자가 이어받는다</td>
+<td>짧으면 느린 메일 서버 때문에 살아 있는 작업자의 작업도 다시 잡혀 중복이 늘고, 길면 죽은 작업자의 작업이 그만큼 늦다</td>
+<td>메일 한 통이 임대보다 훨씬 짧게 끝날 때. SMTP 시간 제한(5초)보다 길게 둔다</td>
+<td>직접 확인(실험 4는 1초), 판단</td>
+</tr>
+<tr>
+<td>첫 시도를 포함해 최대 5회, 1초부터 두 배(상한 60초, 전체 지터)</td>
+<td>잠깐의 메일 서버 장애를 넘긴다. 작업자들이 한꺼번에 다시 몰리지 않는다</td>
+<td>시도 사이의 기다림은 합해서 최대 15초(1+2+4+8. 지터 때문에 보통 그보다 짧고, 메일 서버를 기다린 시간과 작업자가 확인하는 간격은 따로 더해진다). 더 긴 장애에는 실패 보관함으로 가서 사람이 다시 넣어야 한다</td>
+<td>메일처럼 늦어도 되는 일</td>
+<td>시험, 판단</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 API는 어떻게 했나</h2>
+<p>이번에는 실제 서비스의 문서를 다시 열어 확인하지 못했다. 아래는 확인할 거리로만 남긴다(미조사).</p>
+<table>
+<thead>
+<tr>
+<th>서비스</th>
+<th>확인할 것</th>
+<th>내 결론과 같은가</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GitHub REST API</td>
+<td>오래 걸리는 작업(예: 통계 계산)에 202를 주고 다시 요청하게 하는 방식</td>
+<td>미조사</td>
+</tr>
+<tr>
+<td>Amazon SQS</td>
+<td>visibility timeout, 최대 받기 횟수와 dead-letter queue, FIFO 큐의 중복 제거 시간 창</td>
+<td>미조사</td>
+</tr>
+<tr>
+<td>Stripe 웹훅</td>
+<td>같은 사건을 여러 번 보낼 수 있으니 받는 쪽이 사건 번호로 거르라는 안내</td>
+<td>미조사</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 사례</h2>
+<p>미조사. 백그라운드 작업이 배포 중에 사라지거나, 최소 한 번 전달 때문에 알림이 두 번 간 사고 보고서는 찾아 대조하지 않았다.</p>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>질문 목록의 "2부를 마치면 할 수 있어야 하는 일" 가운데 이 단계와 이어지는 항목이다.</p>
+<ul>
+<li>[ ] 오래 걸리는 일을 요청에서 떼어 내고, 작업이 사라지거나 두 번 처리될 때의 영향을 측정해 보일 수 있다.</li>
+</ul>
+<p>이 단계의 내용으로 정리한 확인 항목:</p>
+<ul>
+<li>[ ] 202 응답과 작업 주소를 설계하고, "202가 보장하지 않는 것"을 말할 수 있다.</li>
+<li>[ ] <code>BackgroundTasks</code>(같은 프로세스)와 작업 큐의 차이를 "서버가 죽으면"으로 설명할 수 있다.</li>
+<li>[ ] 두 곳에 따로 쓰기의 두 가지 어긋남과, 아웃박스가 그것을 막는 방법을 그림 없이 말할 수 있다.</li>
+<li>[ ] 최소 한 번 전달에서 중복이 생기는 틈을 짚고, 열쇠, 보냄 기록, Message-ID가 각각 어느 틈을 막는지 말할 수 있다.</li>
+<li>[ ] <code>SKIP LOCKED</code>와 임대가 각각 무엇을 막는지 말할 수 있다.</li>
+<li>[ ] 일시 실패와 영구 실패를 나누고, 실패 보관함으로 보낼 기준을 정할 수 있다.</li>
+<li>[ ] RabbitMQ의 ack, 다시 받기, prefetch가 작업자가 죽을 때 어떻게 동작하는지 말할 수 있다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>④에서 브로커로 넘긴 뒤 메시지가 브로커에서 사라지면(큐를 지움, 다시 하기 큐에서 돌아오지 못함) 작업 표에는 넘김(<code>published</code>)으로 남고, 중계는 기다림 상태만 읽으므로 다시 넘기지 않는다. 오래 넘김 상태에 머문 작업을 되돌리는 회수 작업은 만들지 않았다.</li>
+<li>중계와 소비자는 브로커 연결이 끊기면 멈추고 다시 연결하지 않는다. 운영에서는 프로세스 관리자가 다시 띄워야 한다.</li>
+<li>작업 상태 응답의 <code>attempts</code>는 방식마다 뜻이 다르다. ③은 작업자가 잡은 횟수, ④는 중계가 넘긴 횟수다. ④의 소비자는 메시지 머리의 시도 수(<code>x-attempt</code>)로 판단하는데, 소비자가 죽어 브로커가 다시 준 메시지는 이 값이 오르지 않는다. 그래서 ④의 실제 보내기 시도 수는 두 값과 다를 수 있다.</li>
+<li>실패 보관함에 간 작업을 다시 넣는 관리자 기능. 지금은 SQL로 상태를 <code>queued</code>로 바꿔야 한다. 다시 넣을 때 시도 수를 어떻게 할지 정하지 않았다.</li>
+<li>끝난 작업과 보냄 기록을 언제 지울지. 지금은 쌓이기만 한다. 오래 두면 작업 표와 인덱스가 커진다.</li>
+<li>작업자 한 통에 약 70ms가 드는 이유를 나눠 재지 않았다. SMTP 연결 다시 쓰기, 여러 개를 한 번에 잡기, <code>LISTEN/NOTIFY</code>로 확인 횟수 줄이기를 해 보지 않았다.</li>
+<li>작업이 수십만 개 쌓일 때 작업 표의 잡기 성능과 DB 부하. 16단계(부하 시험)에서 본다.</li>
+<li>작업자를 정상적으로 멈출 때(배포 중 SIGTERM) 잡고 있던 작업을 끝내고 멈추는지. 작업자에 신호 처리를 넣었지만 Windows에서는 강제 종료만 실험했다. 15단계(배포)에서 본다.</li>
+<li>반납 기한이 바뀌거나(연장) 대여를 반납한 뒤에 이미 넣은 알림 작업을 어떻게 할지. 지금은 보낼 때 반납 여부를 다시 보지 않는다.</li>
+<li>실제 메일 서버와 메일 프로그램이 같은 Message-ID의 두 번째 메일을 거르는지. 확인하지 않았다.</li>
+<li>RabbitMQ의 quorum queue, 브로커가 죽을 때의 메시지 보존, 브로커 여러 대 구성. 단일 컨테이너 하나로만 실험했다.</li>
+<li>실제 서비스(GitHub, Amazon SQS, Stripe)의 선택과 실제 사고 사례(위 미조사 표시).</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>사용자를 메일 서버 앞에서 기다리게 하지 않으려면 응답을 먼저 보내야 하지만, 응답을 먼저 보내는 방법마다 "나중에 반드시"를 지키는 정도가 달랐다. 메일 서버가 한 통에 0.5초 늦을 때 요청 안에서 보내면 대여 응답이 582ms였고, 같은 프로세스의 백그라운드 작업(FastAPI <code>BackgroundTasks</code>)은 18ms, PostgreSQL 작업 표와 브로커는 16–19ms였다. 그러나 대여 직후 서버를 강제로 끄자 백그라운드 방식은 응답을 받은 대여 5건의 메일을 한 통도 보내지 못했고 흔적도 남지 않았다. 작업 표 방식은 대여 행과 작업 행을 한 트랜잭션에 넣었기 때문에 서버가 죽어도 작업이 남아 5통을 모두 보냈다. 작업은 응답 전에 디스크에 둔다. 반납 기한 안내처럼 요청한 일 자체가 나중에 끝나면 202와 작업 상태 주소(<code>Location: /v2/jobs/12</code>)를 준다. 202는 "받았다"는 뜻일 뿐이다. 큐의 작업은 최소 한 번 처리된다. 작업자가 죽으면 임대가 끝난 뒤 다른 작업자가 다시 잡아 잃은 작업은 0이었지만, 메일을 보낸 직후 기록 전에 죽은 6번은 그대로 중복 메일 6통이 됐다. 메일은 DB 트랜잭션에 넣을 수 없어서 이 틈은 없앨 수 없다. 그래서 같은 일에 같은 열쇠를 붙여 작업이 하나만 생기게 하고(스케줄러 4개가 세 번씩 돌아도 작업 30개), 보냄 기록으로 다시 받은 작업을 건너뛰고(보냄 기록 뒤 ack 전에 죽어 브로커가 다시 준 메시지는 다시 보내지 않았다), 열쇠에서 만든 Message-ID를 붙여 받는 쪽이 거를 수 있게 했다(가짜 메일 서버가 거르게 하자 받은 메일 60통). 몇 번을 해도 실패할 작업은 다시 하지 않고 실패 보관함으로 보내, 나머지 작업이 막히지 않았다. 메시지 브로커를 쓸 때는 대여와 메시지를 따로 쓰면 "저장됐는데 안 보냄" 10건과 "보냈는데 저장 안 됨" 5건이 생겼고, 아웃박스로 바꾸자 둘 다 0이었다. 이 규모(초당 수십 통)에서는 작업자 수가 같으면 작업 표와 브로커의 처리량이 비슷했으므로, 이미 PostgreSQL을 쓰는 이 서비스에는 작업 표가 맞다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li>RFC 9110 HTTP Semantics, 15.3.3 202 Accepted: <a href="https://www.rfc-editor.org/rfc/rfc9110#section-15.3.3">https://www.rfc-editor.org/rfc/rfc9110#section-15.3.3</a></li>
+<li>RFC 5322 Internet Message Format, 3.6.4 Identification Fields(Message-ID): <a href="https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4">https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4</a></li>
+<li>RFC 5321 SMTP, 4.2 SMTP Replies(4xx, 5xx): <a href="https://www.rfc-editor.org/rfc/rfc5321#section-4.2">https://www.rfc-editor.org/rfc/rfc5321#section-4.2</a></li>
+<li>PostgreSQL 17, SELECT의 The Locking Clause(<code>SKIP LOCKED</code>): <a href="https://www.postgresql.org/docs/17/sql-select.html">https://www.postgresql.org/docs/17/sql-select.html</a></li>
+<li>PostgreSQL 17, INSERT의 ON CONFLICT: <a href="https://www.postgresql.org/docs/17/sql-insert.html">https://www.postgresql.org/docs/17/sql-insert.html</a></li>
+<li>FastAPI, Background Tasks: <a href="https://fastapi.tiangolo.com/tutorial/background-tasks/">https://fastapi.tiangolo.com/tutorial/background-tasks/</a></li>
+<li>RabbitMQ, Consumer Acknowledgements and Publisher Confirms: <a href="https://www.rabbitmq.com/docs/confirms">https://www.rabbitmq.com/docs/confirms</a></li>
+<li>RabbitMQ, Dead Letter Exchanges: <a href="https://www.rabbitmq.com/docs/dlx">https://www.rabbitmq.com/docs/dlx</a></li>
+<li>RabbitMQ, Time-To-Live and Expiration: <a href="https://www.rabbitmq.com/docs/ttl">https://www.rabbitmq.com/docs/ttl</a></li>
+<li>RabbitMQ, Consumer Prefetch: <a href="https://www.rabbitmq.com/docs/consumer-prefetch">https://www.rabbitmq.com/docs/consumer-prefetch</a></li>
+<li>Amazon SQS, Visibility timeout: <a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html">https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html</a></li>
+<li>Transactional outbox 패턴(microservices.io): <a href="https://microservices.io/patterns/data/transactional-outbox.html">https://microservices.io/patterns/data/transactional-outbox.html</a></li>
+<li>aiosmtpd: <a href="https://aiosmtpd.aio-libs.org/">https://aiosmtpd.aio-libs.org/</a></li>
+<li>pika: <a href="https://pika.readthedocs.io/">https://pika.readthedocs.io/</a></li>
+</ul>
+</main>
+</body>
+</html>

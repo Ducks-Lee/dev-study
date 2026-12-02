@@ -35,3 +35,7 @@ coverage==7.18.0
 # 13단계(보안 점검 도구. 의존 패키지는 pip 가 고른다)
 bandit==1.9.4
 pip-audit==2.10.1
+# 14단계(작업 큐와 메시지 큐: 가짜 메일 서버, RabbitMQ 클라이언트)
+aiosmtpd==1.4.6
+atpublic==9.0.0
+pika==1.5.0

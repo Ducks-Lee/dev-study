@@ -1,0 +1,943 @@
+"""구조 B의 시작점: 계층들을 조립해 앱을 만든다. 표현 계층에 속한다.
+
+14단계: 작업 큐와 메시지 큐(대여 확인 메일, 반납 알림)
+- 알림 응용 서비스(NotificationService)와 메일(SmtpMailer, 이 컴퓨터의 가짜 SMTP 서버만)을 여기서 조립한다
+- POST /rentals/{rental_id}/reminders(202 + Location: /jobs/{job_id}), GET /jobs/{job_id}(작업 상태)
+- 대여 확인 메일을 보내는 방식(BOOKS_NOTIFY_MODE): queue(기본. 대여와 같은 트랜잭션에서 작업 표에 넣는다, 아웃박스),
+  inline(요청 안에서 보낸다), background(응답 뒤 같은 프로세스에서 보낸다. 서버가 죽으면 사라진다). 비교 실험용이다
+- 메일은 서버가 아니라 작업자(worker.py)가 보낸다. 반납 하루 전 알림은 스케줄러(scheduler.py)가 작업 표에 넣는다
+
+14단계 환경 변수
+- BOOKS_NOTIFY_MODE:      queue(기본) / inline / background
+- BOOKS_SMTP_HOST, BOOKS_SMTP_PORT, BOOKS_SMTP_TIMEOUT: 메일 서버(기본 127.0.0.1:8279, 5초). 이 컴퓨터가 아니면 서버가 뜨지 않는다
+- BOOKS_JOB_MAX_ATTEMPTS: 작업 하나의 최대 시도 수(기본 5, 1–20). 넘으면 실패 보관함(dead)
+- BOOKS_JOB_LEASE:        작업자가 잡은 작업의 임대 시간(초, 기본 30). 이 안에 끝내지 못하면 다른 작업자가 다시 잡는다
+- BOOKS_JOB_BACKOFF_BASE, BOOKS_JOB_BACKOFF_CAP: 다시 넣는 간격(초, 기본 1과 60. 1, 2, 4… 에 전체 지터)
+
+13단계: API 보안 전체 점검(OWASP API Security Top 10 2023 기준)
+- 권한 표(access.py): 앱을 만들 때 모든 주소가 표에 있는지 확인하고(없으면 멈춤), OpenAPI 에 x-access 로 적는다
+- 본문 크기 제한(http_security.BodyLimit, 413), 보안 헤더(X-Content-Type-Options, CSP frame-ancestors, HSTS)
+- CORS 는 BOOKS_CORS_ORIGINS 에 적은 출처만 허용한다(기본: 없음). 문서 주소는 BOOKS_DOCS=off 로 끌 수 있다
+- 결제 서비스 주소는 https 여야 한다(이 컴퓨터 안의 주소 127.0.0.1, localhost, ::1 만 http 를 받는다)
+- 실습용 주소(/_debug/*)는 BOOKS_DEBUG_ROUTES=1 이어도 관리자만 쓴다. 켜면 서버를 켤 때 WARNING 로그를 남긴다(표를 비우는 주소가 열리므로)
+
+13단계 환경 변수
+- BOOKS_MAX_BODY_BYTES: 요청 본문 상한(바이트, 기본 65536). off 면 제한 없음(실험용)
+- BOOKS_CORS_ORIGINS:   다른 출처의 브라우저 페이지에 허용할 출처 목록(쉼표로 나눔, 예: https://app.example.com). 기본은 빈 값
+- BOOKS_DOCS:           public(기본) / off. off 면 /docs, /redoc, /openapi.json 이 없다
+
+12단계: 시험 정리와 로그
+- request_id_and_access_log 미들웨어(가장 바깥): 요청 추적 번호(X-Request-ID)를 받거나 만들어 응답 헤더와 오류 응답에 싣고,
+  요청마다 접근 로그 한 줄(library.access)을 남기고, 놓친 예외를 500 으로 바꾼다(스택은 로그에만)
+- 로그 설정은 앱 코드가 하지 않는다. 서버는 uvicorn 의 --log-config log_config.json 으로 JSON 로그를 쓴다(logging_setup.py)
+- uvicorn 의 자체 접근 로그는 끈다(--no-access-log). 주소 틀과 요청 번호가 있는 이 앱의 접근 로그와 겹치기 때문이다
+
+10단계: 시간 제한, 재시도, 중복 요청 막기
+- 결제 응용 서비스(PaymentService)를 만든다. 결제 서비스 호출(HttpPaymentGateway, 인프라)과 재시도 정책, 회로 차단기를 여기서 고른다
+- 결제 설정(아래 10단계 환경 변수)도 서버를 켤 때 검사한다. 틀리면(빈 문자열, 0, 음수 포함) 서버가 뜨지 않는다
+- 실습용 주소 POST /_debug/reconcile: 대조 작업을 한 번 돌린다(운영이라면 따로 도는 작업이다. reconcile.py)
+
+10단계 환경 변수
+- BOOKS_PAYMENT_URL:              결제 서비스 주소(기본 http://127.0.0.1:8179, 이 컴퓨터의 가짜 결제 서비스). ASCII 호스트와 포트, 쿼리·조각 없음을 켤 때 검사한다
+- BOOKS_PAYMENT_CONNECT_TIMEOUT:  연결을 맺을 때까지 기다리는 최대 초(기본 1). off 면 끝없이 기다린다(실험용)
+- BOOKS_PAYMENT_READ_TIMEOUT:     응답 데이터 한 덩어리를 기다리는 최대 초(기본 2). off 가능
+- BOOKS_PAYMENT_WRITE_TIMEOUT:    요청 데이터 한 덩어리를 보내는 최대 초(기본 2). off 가능
+- BOOKS_PAYMENT_POOL_TIMEOUT:     결제 서비스 연결 묶음에서 연결을 빌릴 때까지 기다리는 최대 초(기본 1). off 가능
+- BOOKS_PAYMENT_DEADLINE:         결제 한 번에 쓸 전체 시간(재시도와 기다림 포함, 기본 5초). off 가능
+- BOOKS_PAYMENT_RETRY:            "방식:최대 시도 수". 방식은 none, immediate, exponential, full_jitter. 기본 full_jitter:3
+- BOOKS_PAYMENT_GATEWAY_KEYS:     1(기본): 결제 서비스에 멱등 키를 보낸다 / 0(실험용): 보내지 않는다. 0 이면 "결과를 모름"은 재시도하지 않는다
+- BOOKS_PAYMENT_BREAKER:          "연속 실패 수/쉬는 초"(기본 5/10) 또는 off
+- BOOKS_PAYMENT_CALL_IN_TX:       1(잠금 비교 실험 전용)이면 결제 서비스를 부르는 동안 DB 트랜잭션을 열어 둔다. 기본 0.
+                                  결제가 두 번 될 수 있어 BOOKS_DEBUG_ROUTES=1 일 때만 받는다(아니면 서버가 뜨지 않음)
+- BOOKS_RECONCILE_MIN_AGE:        대조 작업이 볼 결제의 최소 나이(초, 기본 30). 전체 마감(BOOKS_PAYMENT_DEADLINE)보다 길고 30일(2592000) 이하
+- BOOKS_IDEMPOTENCY_TTL:          멱등 키 보관 시간(초, 기본 86400 = 24시간, 최대 2592000 = 30일). 대조 작업이 지난 키를 지운다
+
+9단계: HTTP 캐시와 요청 수 제한
+- HTTP 설정(http_policy.HttpPolicy)을 환경 변수로 만든다(아래 9단계 환경 변수). 잘못된 값이면 서버를 켤 때 멈춘다
+- rate_limit 미들웨어: 가장 바깥에서 요청마다 열쇠(회원 또는 IP)로 한도를 확인한다. 넘으면 처리 함수까지 가지 않고 429.
+  허용한 응답에도 RateLimit, RateLimit-Policy 헤더(IETF 초안)를 붙인다. 실습용 주소(/_debug)는 세지 않는다
+- 문서: 모든 주소에 429 를, 500 을 뺀 모든 응답에 RateLimit 헤더를 적는다
+
+8단계: 앱을 create_app(버전 방식)으로 만든다. 버전 방식마다 라우터를 붙이는 법(mount_versions)과
+응답에 붙는 버전 헤더(version_headers 미들웨어)가 다르다. 실험과 시험은 create_app 으로 네 방식을 모두 만든다.
+
+조립 순서: 인프라(저장소, 비밀번호 해시, JWT) → 응용(LibraryService, AuthService) → 표현(라우터와 오류 처리기).
+어떤 구현을 쓸지는 이 파일 한 곳에서만 정한다.
+
+환경 변수로 구성을 고른다.
+- BOOKS_VERSIONING:     path(기본) / header / date / none   (8단계, versions.py 머리말 참고)
+- BOOKS_STORE:          pg(기본) / memory
+- BOOKS_LOCK_MODE:      none / for_update(기본)   (pg 일 때만)
+- BOOKS_DATABASE_URL:   PostgreSQL 주소(기본: api-lab 의 5470번 포트, DB library_s14)
+- BOOKS_POOL_SIZE:      연결 묶음의 최대 연결 수(기본 10)
+- BOOKS_POOL_TIMEOUT:   연결을 빌리려고 기다리는 최대 초(기본 30). 넘으면 503 + Retry-After
+- BOOKS_AUTH_MODE:      session(기본) / jwt / jwt_denylist   (auth_service.py 머리말 참고)
+- BOOKS_ACCESS_TTL:     JWT 접근 토큰 수명(초, 기본 900)
+- BOOKS_SESSION_TTL:    세션 수명(초, 기본 28800)
+- BOOKS_JWT_SECRET:     JWT 서명 키(32바이트 이상). 없으면 서버를 켤 때마다 무작위로 만든다
+- BOOKS_CSRF_SECRET:    CSRF 토큰을 만드는 키. 없으면 서버를 켤 때마다 무작위로 만든다(다시 켜면 쿠키 로그인은 다시 해야 한다)
+- BOOKS_CURSOR_SECRET:  목록 커서에 서명하는 키(32바이트 이상). 없으면 서버를 켤 때마다 무작위로 만든다
+                        (다시 켜면 예전 커서는 모두 422. 서버를 여러 대 띄우면 모두 같은 키를 줘야 한다)
+- BOOKS_HIDE_FOREIGN:   1(기본): 남의 대여 기록에 404 / 0: 403
+- BOOKS_TRUST_REQUEST_ID: 12단계. 1 이면 클라이언트가 보낸 X-Request-ID 를 그대로 쓴다(형식이 맞을 때). 0(기본)이면 늘 서버가 만든다.
+                        번호를 붙여 주는 믿는 프록시 뒤에서만 켠다(비밀 값이 이 헤더로 들어오면 로그와 결제 서비스까지 가기 때문)
+- BOOKS_DEBUG_ROUTES:   1 이면 실습용 주소(POST /_debug/reset, GET /_debug/stats, POST /_debug/reconcile)를 연다. 없으면 404 다.
+                        13단계부터 켜도 관리자 토큰(Authorization: Bearer)이 있어야 한다. 처음 예제 데이터는 setup_db.py --seed 로 넣는다
+                        표를 비우고 예제 회원을 다시 만드는 주소라 실습할 때만 켠다
+- BOOKS_SEED_PASSWORD:  POST /_debug/reset 이 예제 회원 세 명(관리자 포함)에게 똑같이 줄 비밀번호. 없으면 예제 회원은 로그인할 수 없다.
+                        실제 비밀번호를 쓰지 말고, 이 실습에서만 쓰는 값을 직접 정한다
+
+9단계 환경 변수(값이 틀리면, 빈 문자열을 포함해, 서버를 켤 때 멈춘다)
+- BOOKS_CACHE_MAX_AGE:    로그인하지 않은 책 읽기 응답의 max-age 초(0–86400, 기본 0). 0 이면 Cache-Control: no-cache
+- BOOKS_LIST_ETAG:        hash(기본, 본문 해시) / summary(실험용, 목록 요약)
+- BOOKS_REQUIRE_IF_MATCH: 1 이면 책 고치기(PUT, PATCH)에 ETag 를 담은 If-Match 가 없을 때 428("*" 나 날짜 조건만으로는 안 된다).
+                          0(기본)이면 조건 없이도 고친다
+- BOOKS_RATE_LIMIT:       모든 요청의 제한. "방식:한도/초" 또는 off. 기본 token_bucket:120/60(120개까지 몰아 보낼 수 있고 초당 2개씩 찬다).
+                          방식은 fixed, sliding_log, sliding_counter, token_bucket
+- BOOKS_LOGIN_LIMIT:      로그인 시도 제한(이메일마다). 기본 fixed:10/300(5분에 10번). off 면 끔
+- BOOKS_RATE_STORE:       memory(기본, 서버마다 따로 셈) / pg(서버 여러 대가 PostgreSQL 카운터를 함께 씀, fixed 방식만) /
+                          pg_naive(실험용, 읽고 쓰기를 따로 해서 경쟁 상태가 있다)
+- BOOKS_CLIENT_IP:        peer(기본, 연결 상대 주소) / trusted(BOOKS_TRUSTED_PROXIES 의 프록시가 보낸 X-Forwarded-For 만 믿음) /
+                          leftmost(실험용, X-Forwarded-For 맨 왼쪽 값을 믿음. 위조로 제한을 피할 수 있다)
+- BOOKS_TRUSTED_PROXIES:  믿는 프록시 IP 를 쉼표로 나열(BOOKS_CLIENT_IP=trusted 일 때 필요)
+
+실행 (s14_queues 폴더에서, PostgreSQL 을 먼저 띄우고 마이그레이션한 뒤, 가짜 결제 서비스를 먼저 띄운다):
+    python fake_payment_server.py --port 8179
+    python -m uvicorn layered.main:app --port 8079 --http h11 --no-proxy-headers --no-access-log --log-config log_config.json
+--no-proxy-headers: uvicorn 은 기본으로 127.0.0.1 을 믿는 프록시로 보고, 앱에 넘기기 전에 X-Forwarded-For 로 연결 상대 주소를 바꾼다.
+그러면 같은 컴퓨터의 클라이언트가 이 헤더를 써 넣어 요청 수 제한의 열쇠(ip:…)를 바꿀 수 있다(실험 8). 그래서 끈다.
+프록시 뒤에 둘 때는 uvicorn 이 아니라 앱의 trusted 방식(BOOKS_CLIENT_IP=trusted, BOOKS_TRUSTED_PROXIES) 하나로만 X-Forwarded-For 를 믿는다(두 곳에서 따로 믿으면 어느 값이 열쇠가 되는지 헷갈린다).
+"""
+
+import ipaddress
+import logging
+import math
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Annotated, Callable
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import FastAPI, Header, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
+from psycopg_pool import PoolTimeout
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+import problems
+
+from . import access, http_cache, http_security, limits_http, logging_setup, ratelimit, request_context, schemas, versions
+from .api import MAX_TOKEN_LENGTH, SESSION_COOKIE, build_router
+from .auth_service import AuthService
+from .cursor_codec import HmacCursorCodec
+from .domain import DomainError, Principal, Unauthenticated, ensure_admin
+from .http_policy import LIST_ETAG_MODES, HttpPolicy
+from .jwt_codec import JwtCodec
+from .passwords import Argon2Hasher
+from .payment_service import PaymentService
+from .notification_service import MODES as NOTIFY_MODES, NotificationService
+from .ports import PasswordHasher, StorageNotReady
+from .resilience import STRATEGIES, CircuitBreaker, RetryPolicy
+from .services import LibraryService
+
+access_log = logging.getLogger("library.access")  # 12단계: 접근 로그(요청 한 줄)
+usage_log = logging.getLogger("library.versions")  # 버전별 사용량 기록. 폐지하기 전에 예전 버전을 누가 얼마나 쓰는지 센다
+
+
+@dataclass
+class Services:
+    library: LibraryService
+    auth: AuthService
+    hasher: PasswordHasher
+    seed_password: str | None = None
+    debug_routes: bool = False
+    http: HttpPolicy = field(default_factory=HttpPolicy)  # 9단계: 캐시, 고치기 조건, 요청 수 제한 설정
+    payments: PaymentService | None = None  # 10단계: 연체료 결제
+    reconcile_min_age: float = 30.0         # 10단계: 대조 작업이 볼 결제의 최소 나이(초)
+    idempotency_ttl: float = 86400.0        # 10단계: 멱등 키 보관 시간(초)
+    notifications: NotificationService | None = None  # 14단계: 알림 메일(작업 표, 메일 서버)
+    _seed_hashes: dict[str, str] | None = field(default=None, repr=False)
+
+    def seed_hashes(self) -> dict[str, str]:
+        """예제 회원의 비밀번호 해시. argon2 계산은 느리므로 처음 한 번만 만들고 다시 쓴다."""
+        if self._seed_hashes is None:
+            from .seed import INITIAL_MEMBERS
+            if self.seed_password is None:
+                self._seed_hashes = {}
+            else:
+                # 회원마다 따로 해시하므로 소금도 회원마다 다르다(같은 비밀번호여도 저장값이 다르다)
+                self._seed_hashes = {email: self.hasher.hash(self.seed_password) for _, _, email, _ in INITIAL_MEMBERS}
+        return self._seed_hashes
+
+
+def cursor_key_from_env() -> bytes:
+    """커서 서명 키. 환경 변수가 없으면 무작위로 만들고, 있는데 32바이트보다 짧으면 멈춘다.
+    서버를 켤 때(lifespan) 한 번 불러서, 잘못된 설정이 첫 요청의 500 이 아니라 시작 실패로 드러나게 한다."""
+    value = os.environ.get("BOOKS_CURSOR_SECRET")
+    if value is None:  # 빈 문자열은 "없음"이 아니라 짧은 키로 보고 아래 길이 검사에서 멈춘다
+        return secrets.token_bytes(32)
+    key = value.encode()
+    if len(key) < 32:
+        raise RuntimeError(f"BOOKS_CURSOR_SECRET 는 32바이트 이상이어야 한다(지금 {len(key)}바이트)")
+    return key
+
+
+@dataclass(frozen=True)
+class HttpSettings:
+    """9단계 환경 변수를 읽고 검사한 값. 저장소(카운터)는 아직 만들지 않는다(서버를 켤 때 검사만 하려고)."""
+    max_age: int
+    list_etag: str
+    require_if_match: bool
+    rate: tuple[str, int, int] | None
+    login: tuple[str, int, int] | None
+    store: str
+    client_ip_mode: str
+    trusted_proxies: frozenset[str]
+
+
+_RATE_SPEC = re.compile(r"^([a-z_]+):(\d{1,9})/(\d{1,9})$")
+RATE_STORES = ("memory", "pg", "pg_naive")
+
+
+def _rate_spec(name: str, default: str) -> tuple[str, int, int] | None:
+    value = os.environ.get(name, default)
+    if value == "off":
+        return None
+    m = _RATE_SPEC.match(value)
+    if m is None or m.group(1) not in ratelimit.ALGORITHMS:
+        raise RuntimeError(f"{name} 는 off 또는 '방식:한도/초'(방식: {', '.join(ratelimit.ALGORITHMS)})여야 한다(지금 {value!r})")
+    spec = (m.group(1), int(m.group(2)), int(m.group(3)))
+    if spec[1] < 1 or spec[2] < 1:
+        raise RuntimeError(f"{name} 의 한도와 초는 1 이상이어야 한다(지금 {value!r})")
+    return spec
+
+
+def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
+    value = os.environ.get(name, default)
+    if value not in allowed:
+        raise RuntimeError(f"{name} 는 {', '.join(allowed)} 중 하나여야 한다(지금 {value!r})")
+    return value
+
+
+def http_settings_from_env() -> HttpSettings:
+    """9단계 환경 변수를 읽는다. 값이 틀리면(빈 문자열 포함) RuntimeError. 서버를 켤 때(lifespan) 한 번 불러 시작을 멈춘다."""
+    raw_age = os.environ.get("BOOKS_CACHE_MAX_AGE", "0")
+    if not re.fullmatch(r"\d{1,6}", raw_age) or int(raw_age) > 86400:
+        raise RuntimeError(f"BOOKS_CACHE_MAX_AGE 는 0–86400 사이 정수여야 한다(지금 {raw_age!r})")
+    store = _choice("BOOKS_RATE_STORE", "memory", RATE_STORES)
+    rate = _rate_spec("BOOKS_RATE_LIMIT", "token_bucket:120/60")
+    login = _rate_spec("BOOKS_LOGIN_LIMIT", "fixed:10/300")
+    for name, spec in (("BOOKS_RATE_LIMIT", rate), ("BOOKS_LOGIN_LIMIT", login)):
+        if spec is not None and store != "memory" and spec[0] != "fixed":
+            raise RuntimeError(f"BOOKS_RATE_STORE={store} 는 fixed 방식만 된다({name}={spec[0]})")
+    mode = _choice("BOOKS_CLIENT_IP", "peer", limits_http.CLIENT_IP_MODES)
+    proxies = set()
+    raw_proxies = os.environ.get("BOOKS_TRUSTED_PROXIES")
+    for part in (raw_proxies or "").split(","):
+        if part.strip():
+            try:
+                proxies.add(str(ipaddress.ip_address(part.strip())))
+            except ValueError as e:
+                raise RuntimeError(f"BOOKS_TRUSTED_PROXIES 에 IP 가 아닌 값이 있다: {part.strip()!r}") from e
+    if raw_proxies is not None and not proxies:
+        raise RuntimeError("BOOKS_TRUSTED_PROXIES 에 IP 가 하나도 없다(빈 값). 믿는 프록시가 없으면 이 변수를 지운다")
+    if mode == "trusted" and not proxies:
+        raise RuntimeError("BOOKS_CLIENT_IP=trusted 면 BOOKS_TRUSTED_PROXIES 에 믿는 프록시 IP 를 적어야 한다")
+    require = _choice("BOOKS_REQUIRE_IF_MATCH", "0", ("0", "1")) == "1"
+    return HttpSettings(int(raw_age), _choice("BOOKS_LIST_ETAG", "hash", LIST_ETAG_MODES), require, rate, login, store, mode,
+                        frozenset(proxies))
+
+
+def build_http_policy(settings: HttpSettings) -> HttpPolicy:
+    """검사한 설정으로 HttpPolicy 를 만든다. 카운터 저장소(인프라)를 고르는 곳은 이 함수 하나다."""
+    from .counter_store import MemoryCounterStore, NaivePgCounterStore, PgCounterStore
+    store_class = {"memory": MemoryCounterStore, "pg": PgCounterStore, "pg_naive": NaivePgCounterStore}[settings.store]
+
+    def limiter(spec):
+        if spec is None:
+            return None
+        algorithm, limit, window = spec
+        return ratelimit.make_limiter(algorithm, limit, window, store_class() if algorithm == "fixed" else None)
+
+    return HttpPolicy(settings.max_age, settings.list_etag, settings.require_if_match, limiter(settings.rate),
+                      limiter(settings.login), settings.client_ip_mode, settings.trusted_proxies)
+
+
+def _positive_number(name: str, default: str, integer: bool = False) -> float:
+    raw = os.environ.get(name, default)
+    try:
+        value = int(raw) if integer else float(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} 는 {'정수' if integer else '숫자'}여야 한다(지금 {raw!r})") from None
+    if not math.isfinite(value) or value <= 0:
+        raise RuntimeError(f"{name} 는 0보다 큰 유한한 값이어야 한다(지금 {raw!r})")
+    return value
+
+
+def server_settings_from_env() -> None:
+    """5–6단계 환경 변수를 서버를 켤 때 검사한다(9단계 교차검토에서 더함). 예전에는 첫 요청 때 구성을 만들며 읽어서,
+    빈 문자열이나 nan 같은 값이 첫 요청의 500 이 됐다. 값이 틀리면 RuntimeError 로 서버가 뜨지 않는다."""
+    from .auth_service import MODES
+    from .pg_repo import LOCK_MODES
+    _choice("BOOKS_STORE", "pg", ("pg", "memory"))
+    _choice("BOOKS_TRUST_REQUEST_ID", "0", ("0", "1"))
+    if os.environ.get("BOOKS_STORE", "pg") == "pg":
+        from .pg_repo import database_url
+        database_url()  # DB 주소가 비었거나 postgresql:// 가 아니면 RuntimeError(빈 문자열이면 libpq 기본값으로 접속하기 때문)
+    _choice("BOOKS_LOCK_MODE", "for_update", LOCK_MODES)
+    _choice("BOOKS_AUTH_MODE", "session", MODES)
+    _positive_number("BOOKS_POOL_SIZE", "10", integer=True)
+    for name, default in (("BOOKS_POOL_TIMEOUT", "30"), ("BOOKS_ACCESS_TTL", "900"), ("BOOKS_SESSION_TTL", str(8 * 3600))):
+        _positive_number(name, default)
+
+
+@dataclass(frozen=True)
+class PaymentSettings:
+    """10단계 환경 변수를 읽고 검사한 값. None 인 시간 제한은 "끝없이 기다림"(실험용 off)이다."""
+    url: str
+    connect: float | None
+    read: float | None
+    write: float | None
+    pool: float | None
+    deadline: float          # math.inf 면 마감 없음
+    strategy: str
+    max_attempts: int
+    send_keys: bool
+    breaker: tuple[int, float] | None
+    call_in_transaction: bool
+    reconcile_min_age: float
+    idempotency_ttl: float
+
+
+def _seconds_or_off(name: str, default: str) -> float | None:
+    raw = os.environ.get(name, default)
+    if raw == "off":
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} 는 0보다 큰 초 또는 off 여야 한다(지금 {raw!r})") from None
+    if not math.isfinite(value) or value <= 0 or value > 3600:
+        raise RuntimeError(f"{name} 는 0보다 크고 3600 이하인 초 또는 off 여야 한다(지금 {raw!r})")
+    return value
+
+
+MAX_RECONCILE_MIN_AGE = 30 * 86400.0  # 대조 작업 최소 나이의 상한(초)
+MAX_IDEMPOTENCY_TTL = 30 * 86400  # 30일. 이보다 길게 키를 들고 있을 이유가 없고, DB 의 시간 계산(make_interval)이 넘치지 않는 범위다
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+CORS_EXPOSE_HEADERS = ["X-Request-ID", "ETag", "Last-Modified", "Link", "Location", "Retry-After", "RateLimit", "RateLimit-Policy",
+                       "Deprecation", "Sunset", "Idempotent-Replayed", versions.HEADER]
+
+
+def _check_payment_url(url: str) -> None:
+    """주소 모양뿐 아니라 호스트와 포트까지 서버를 켤 때 확인한다. 예전에는 http://127.0.0.1:nope 가 통과해,
+    첫 요청에서 결제 서비스 클라이언트를 만들다 500 이 났다(10단계 교차검토).
+    오류 문장에는 환경 변수 이름과 거절 이유만 넣고 받은 주소는 넣지 않는다. 주소에 계정과 비밀번호(user:pw@)가 들어 있으면
+    서버 시작 실패 로그에 그대로 남았다(13단계 2회차 교차검토)."""
+    bad = RuntimeError("BOOKS_PAYMENT_URL 은 http:// 또는 https:// 로 시작하고 ASCII 호스트(와 1–65535 의 포트)가 있으며 "
+                       "쿼리(?)와 조각(#)이 없는 주소여야 한다(받은 값은 비밀 값이 섞였을 수 있어 적지 않는다)")
+    # ASCII 만 받는다. 비 ASCII 호스트(예: http://☃.invalid)는 예전에 여기를 통과하고 httpx 클라이언트를 만들 때 InvalidURL(500)이 났다.
+    # 쿼리가 붙은 기본 주소는 /v1/charges 가 쿼리 값 뒤에 붙는다(2회차 교차검토)
+    if not url.isascii() or not re.fullmatch(r"https?://[^\s/?#]+(/[^\s?#]*)?", url):
+        raise bad
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # 숫자가 아니거나 범위 밖이면 ValueError
+        httpx.URL(url)     # httpx 가 받지 않는 주소도 여기서 걸러 낸다(클라이언트를 만드는 곳과 같은 해석)
+    except (ValueError, httpx.InvalidURL):
+        raise bad from None
+    if parts.username is not None or parts.password is not None:
+        raise RuntimeError("BOOKS_PAYMENT_URL 에 계정이나 비밀번호(user:pw@)를 넣지 않는다. 결제 서비스 인증 값은 주소가 아닌 곳으로 받는다"
+                           "(받은 값은 적지 않는다)")
+    if not parts.hostname or port == 0:
+        raise bad
+    # 13단계(OWASP API10:2023 "외부 API 와는 암호화된 통로로만"): 이 컴퓨터 밖의 결제 서비스는 https 만 받는다.
+    # http 로 보내면 결제 요청(금액, 멱등 키)과 응답을 중간에서 읽거나 바꿀 수 있다
+    if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
+        raise RuntimeError(f"BOOKS_PAYMENT_URL 이 이 컴퓨터 밖을 가리키면 https 여야 한다. "
+                           f"http 는 {', '.join(sorted(LOOPBACK_HOSTS))} 만 받는다(받은 값은 적지 않는다)")
+
+
+def payment_settings_from_env() -> PaymentSettings:
+    """10단계 환경 변수를 읽는다. 값이 틀리면(빈 문자열, 0, 음수, nan 포함) RuntimeError. 서버를 켤 때(lifespan) 불러 시작을 멈춘다."""
+    url = os.environ.get("BOOKS_PAYMENT_URL", "http://127.0.0.1:8179")
+    _check_payment_url(url)
+    timeouts = [_seconds_or_off(f"BOOKS_PAYMENT_{kind}_TIMEOUT", default)
+                for kind, default in (("CONNECT", "1"), ("READ", "2"), ("WRITE", "2"), ("POOL", "1"))]
+    deadline = _seconds_or_off("BOOKS_PAYMENT_DEADLINE", "5")
+    raw_retry = os.environ.get("BOOKS_PAYMENT_RETRY", "full_jitter:3")
+    m = re.fullmatch(r"([a-z_]+):(\d{1,2})", raw_retry)
+    if m is None or m.group(1) not in STRATEGIES or not 1 <= int(m.group(2)) <= 10:
+        raise RuntimeError(f"BOOKS_PAYMENT_RETRY 는 '방식:최대 시도 수'(방식: {', '.join(STRATEGIES)}, 시도 수 1–10)여야 한다"
+                           f"(지금 {raw_retry!r})")
+    raw_breaker = os.environ.get("BOOKS_PAYMENT_BREAKER", "5/10")
+    breaker = None
+    if raw_breaker != "off":
+        b = re.fullmatch(r"(\d{1,3})/(\d{1,4}(?:\.\d+)?)", raw_breaker)
+        if b is None or int(b.group(1)) < 1 or float(b.group(2)) <= 0:
+            raise RuntimeError(f"BOOKS_PAYMENT_BREAKER 는 '연속 실패 수/쉬는 초'(예: 5/10) 또는 off 여야 한다(지금 {raw_breaker!r})")
+        breaker = (int(b.group(1)), float(b.group(2)))
+    min_age = _positive_number("BOOKS_RECONCILE_MIN_AGE", "30")
+    if min_age > MAX_RECONCILE_MIN_AGE:  # 아주 큰 값은 DB 의 시각 계산(make_interval) 범위를 넘어 대조 작업이 500 이 된다
+        raise RuntimeError(f"BOOKS_RECONCILE_MIN_AGE({min_age})는 {MAX_RECONCILE_MIN_AGE:.0f}초(30일) 이하여야 한다")
+    if deadline is not None and min_age <= deadline:
+        raise RuntimeError(f"BOOKS_RECONCILE_MIN_AGE({min_age})는 BOOKS_PAYMENT_DEADLINE({deadline})보다 커야 한다. "
+                           "같거나 작으면 아직 진행 중인 결제를 대조 작업이 '도착하지 않음'으로 볼 수 있다")
+    call_in_tx = _choice("BOOKS_PAYMENT_CALL_IN_TX", "0", ("0", "1")) == "1"
+    if call_in_tx and os.environ.get("BOOKS_DEBUG_ROUTES") != "1":
+        raise RuntimeError("BOOKS_PAYMENT_CALL_IN_TX=1 은 잠금 비교 실험 전용이다. 결제 서비스가 결제한 뒤 트랜잭션이 롤백되면 "
+                           "결제가 두 번 될 수 있다. 실습용 주소(BOOKS_DEBUG_ROUTES=1)를 켰을 때만 쓸 수 있다")
+    ttl = _positive_number("BOOKS_IDEMPOTENCY_TTL", "86400")
+    if ttl > MAX_IDEMPOTENCY_TTL:
+        raise RuntimeError(f"BOOKS_IDEMPOTENCY_TTL 은 {MAX_IDEMPOTENCY_TTL}초(30일) 이하여야 한다(지금 {ttl})")
+    return PaymentSettings(url, *timeouts, math.inf if deadline is None else deadline, m.group(1), int(m.group(2)),
+                           _choice("BOOKS_PAYMENT_GATEWAY_KEYS", "1", ("0", "1")) == "1", breaker, call_in_tx, min_age, ttl)
+
+
+def build_payment_service(settings: PaymentSettings, repo, hide_foreign: bool) -> PaymentService:
+    """결제 서비스 호출(인프라)과 정책(재시도, 회로 차단기)을 골라 응용 서비스를 만든다. 고르는 곳은 이 함수 하나다."""
+    from .payment_gateway import HttpPaymentGateway
+    gateway = HttpPaymentGateway(settings.url, settings.connect, settings.read, settings.write, settings.pool)
+    retry = RetryPolicy(settings.strategy, settings.max_attempts, retry_ambiguous=settings.send_keys)
+    breaker = CircuitBreaker(*settings.breaker) if settings.breaker else None
+    return PaymentService(repo, gateway, retry, breaker, deadline=settings.deadline, send_keys=settings.send_keys,
+                          hide_foreign=hide_foreign, call_in_transaction=settings.call_in_transaction)
+
+
+@dataclass(frozen=True)
+class NotifySettings:
+    """14단계: 알림 메일 설정."""
+    mode: str
+    smtp_host: str
+    smtp_port: int
+    smtp_timeout: float
+    max_attempts: int
+    lease: float
+    backoff_base: float
+    backoff_cap: float
+
+
+def notify_settings_from_env() -> NotifySettings:
+    mode = _choice("BOOKS_NOTIFY_MODE", "queue", NOTIFY_MODES)
+    host = os.environ.get("BOOKS_SMTP_HOST", "127.0.0.1")
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise RuntimeError("BOOKS_SMTP_HOST 는 이 컴퓨터(127.0.0.1, ::1, localhost)만 받는다. 이 실습은 실제 메일을 보내지 않는다")
+    port = int(_positive_number("BOOKS_SMTP_PORT", "8279", integer=True))
+    if port > 65535:
+        raise RuntimeError("BOOKS_SMTP_PORT 는 1–65535 여야 한다")
+    attempts = int(_positive_number("BOOKS_JOB_MAX_ATTEMPTS", "5", integer=True))
+    if attempts > 20:
+        raise RuntimeError("BOOKS_JOB_MAX_ATTEMPTS 는 1–20 이어야 한다")
+    return NotifySettings(mode, host, port, _positive_number("BOOKS_SMTP_TIMEOUT", "5"), attempts,
+                          _positive_number("BOOKS_JOB_LEASE", "30"), _positive_number("BOOKS_JOB_BACKOFF_BASE", "1"),
+                          _positive_number("BOOKS_JOB_BACKOFF_CAP", "60"))
+
+
+def build_notification_service(settings: NotifySettings, repo, hide_foreign: bool) -> NotificationService:
+    from .smtp_mailer import SmtpMailer
+    return NotificationService(repo, SmtpMailer(settings.smtp_host, settings.smtp_port, settings.smtp_timeout),
+                               hide_foreign=hide_foreign, max_attempts=settings.max_attempts, lease_seconds=settings.lease,
+                               backoff_base=settings.backoff_base, backoff_cap=settings.backoff_cap, mode=settings.mode)
+
+
+def build_services_from_env() -> Services:
+    server_settings_from_env()
+    store = os.environ.get("BOOKS_STORE", "pg")
+    if store == "memory":
+        from .memory_repo import MemoryRepository
+        repo = MemoryRepository()
+    else:
+        from .pg_repo import PgRepository
+        repo = PgRepository(lock_mode=os.environ.get("BOOKS_LOCK_MODE", "for_update"),
+                            pool_size=int(os.environ.get("BOOKS_POOL_SIZE", "10")),
+                            pool_timeout=float(os.environ.get("BOOKS_POOL_TIMEOUT", "30")))
+        try:
+            repo.require_payment_schema()  # 서버를 켤 때 확인했어도, with 없이 만든 시험 도구는 여기서 처음 확인한다
+        except Exception:
+            repo.close()
+            raise
+    hasher = Argon2Hasher()
+    secret = os.environ.get("BOOKS_JWT_SECRET") or secrets.token_urlsafe(48)
+    auth = AuthService(repo, hasher, mode=os.environ.get("BOOKS_AUTH_MODE", "session"), codec=JwtCodec(secret),
+                       access_ttl=float(os.environ.get("BOOKS_ACCESS_TTL", "900")),
+                       session_ttl=float(os.environ.get("BOOKS_SESSION_TTL", str(8 * 3600))),
+                       csrf_key=os.environ["BOOKS_CSRF_SECRET"].encode() if os.environ.get("BOOKS_CSRF_SECRET") else None)
+    cursor_key = cursor_key_from_env()
+    hide_foreign = os.environ.get("BOOKS_HIDE_FOREIGN", "1") != "0"
+    notify = notify_settings_from_env()
+    library = LibraryService(repo, hide_foreign=hide_foreign, cursors=HmacCursorCodec(cursor_key),
+                             outbox=notify.mode == "queue", job_max_attempts=notify.max_attempts)
+    pay = payment_settings_from_env()
+    return Services(library, auth, hasher, os.environ.get("BOOKS_SEED_PASSWORD"),
+                    debug_routes=os.environ.get("BOOKS_DEBUG_ROUTES") == "1",
+                    http=build_http_policy(http_settings_from_env()),
+                    payments=build_payment_service(pay, repo, hide_foreign),
+                    reconcile_min_age=pay.reconcile_min_age, idempotency_ttl=pay.idempotency_ttl,
+                    notifications=build_notification_service(notify, repo, hide_foreign))
+
+
+_services: Services | None = None
+_build_lock = threading.Lock()
+
+
+def get_services() -> Services:
+    """첫 요청 때 만든다. 모듈을 불러오기만 해서는 DB에 접속하지 않게 하려는 것이다."""
+    global _services
+    if _services is None:
+        with _build_lock:
+            if _services is None:
+                _services = build_services_from_env()
+    return _services
+
+
+def set_services(services: Services | None) -> None:
+    """시험에서 다른 구성을 끼워 넣을 때 쓴다."""
+    global _services
+    _services = services
+
+
+def get_library() -> LibraryService:
+    return get_services().library
+
+
+def get_auth() -> AuthService:
+    return get_services().auth
+
+
+def get_http() -> HttpPolicy:
+    return get_services().http
+
+
+def get_notifications():
+    """14단계: 알림 응용 서비스. 시험이 끼워 넣은 구성에 없으면 None(대여 확인 메일을 보내지 않고, 알림 주소는 500)."""
+    return get_services().notifications
+
+
+def get_payments() -> PaymentService:
+    payments = get_services().payments
+    if payments is None:
+        raise RuntimeError("결제 서비스가 구성되지 않았다(Services.payments)")
+    return payments
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """서버를 켤 때 설정을 확인하고, 끌 때 연결 묶음을 닫고 만들어 둔 구성도 비운다."""
+    global _services
+    cursor_key_from_env()  # 7단계: 커서 서명 키가 짧으면 여기서 멈춘다(서버가 뜨지 않는다)
+    if _services is None:
+        server_settings_from_env()  # 5–6단계 설정(저장소, 잠금, 연결 수, 토큰 시간)
+        http_security.max_body_bytes_from_env()  # 13단계: 본문 상한, CORS 출처, 문서 공개 설정이 틀리면 여기서 멈춘다
+        http_security.cors_origins_from_env()
+        http_security.docs_mode_from_env()
+        http_settings_from_env()  # 9단계: 캐시·요청 수 제한 설정이 틀려도 여기서 멈춘다(시험이 구성을 끼워 넣었으면 건너뛴다)
+        payment_settings_from_env()  # 10단계: 결제 서비스 주소, 시간 제한, 재시도 설정
+        notify_settings_from_env()   # 14단계: 알림 방식, 메일 서버(이 컴퓨터만), 작업 시도 수와 임대 시간
+        if os.environ.get("BOOKS_DEBUG_ROUTES") == "1":
+            logging.getLogger("library.startup").warning(
+                "실습용 주소(/_debug/reset 등)가 열려 있다(관리자 토큰으로 표를 비울 수 있다). 인터넷에 공개하는 서버에서는 BOOKS_DEBUG_ROUTES 를 지운다")
+        check_storage_schema()  # 10단계: 표 구조가 오래됐으면(0008 인덱스 없음) 여기서 멈춘다
+    try:
+        yield
+    finally:
+        with _build_lock:
+            repo = getattr(getattr(_services, "library", None), "repo", None)
+            if hasattr(repo, "close"):
+                repo.close()
+            policy = getattr(_services, "http", None)
+            for limiter in (getattr(policy, "limiter", None), getattr(policy, "login_limiter", None)):
+                store = getattr(limiter, "store", None)
+                if hasattr(store, "close"):
+                    store.close()
+            gateway = getattr(getattr(_services, "payments", None), "gateway", None)
+            if hasattr(gateway, "close"):
+                gateway.close()
+            _services = None
+
+
+def _fixed(shape: int, label: str) -> Callable:
+    """주소로 버전을 정하는 방식(path, none): 라우터마다 버전이 하나로 정해져 있다."""
+    selected = versions.Selected(shape, label, "path" if label.startswith("v") or label == "legacy" else "fixed")
+
+    def dep(request: Request) -> None:
+        request.state.api = selected
+    return dep
+
+
+VersionHeader = Annotated[str | None, Header(alias=versions.HEADER, description="API 버전. 없으면 기본값")]
+
+
+def _by_number(request: Request, api_version: VersionHeader = None) -> None:
+    """header 방식: Api-Version: 1 또는 2. 없으면 1. 헤더를 인자로 받아 문서에 매개변수로 드러낸다."""
+    request.state.api = versions.parse_number(api_version)
+
+
+def _caller(request: Request) -> Principal | None:
+    """날짜 방식에서 계정에 고정된 버전을 찾으려고, 토큰이 있으면 누구인지 확인한다. 토큰이 틀리면 로그인하지 않은 요청으로 본다.
+    (로그인이 꼭 필요한 주소는 그 주소의 인증 단계가 401 로 막는다. 여기서는 버전만 고른다)"""
+    auth = get_auth()
+    header = request.headers.get("authorization")
+    token = None
+    if header is not None:
+        scheme, _, value = header.partition(" ")
+        token = value.strip() if scheme.lower() == "bearer" and len(value) <= MAX_TOKEN_LENGTH else None
+    elif auth.mode == "session":
+        token = request.cookies.get(SESSION_COOKIE)
+        token = token if token is not None and len(token) <= MAX_TOKEN_LENGTH else None
+    if not token:
+        return None
+    try:
+        return auth.authenticate(token)
+    except DomainError:
+        return None
+
+
+def _by_date(request: Request, api_version: VersionHeader = None) -> None:
+    """date 방식: Api-Version: <출시 날짜>. 없으면 로그인한 회원은 계정에 고정된 날짜, 아니면 가장 오래된 날짜."""
+    value = api_version
+    if value is not None:
+        request.state.api = versions.parse_date(value)
+        return
+    who = _caller(request)
+    if who is None:
+        request.state.api = versions.from_release(versions.OLDEST_RELEASE, "default")
+    else:
+        request.state.api = versions.from_release(get_library().pinned_api_version(who, versions.LATEST_RELEASE), "pinned")
+
+
+def _replace_default_422(operation: dict) -> None:
+    """FastAPI 는 매개변수가 있는 주소에 422(HTTPValidationError, application/json)를 저절로 적는다.
+    이 서비스에서 주소 값(경로 매개변수)이 틀리면 404 이고, 나머지 검증 오류는 problem+json 이다. 그 차이를 문서에 맞춘다.
+    - 경로 매개변수만 있는 주소: 422 가 나올 수 없으므로 지운다(헤더 매개변수는 버전 헤더라서 틀리면 400 이다)
+    - 그 밖: problem+json 의 ValidationProblem 으로 바꾼다"""
+    found = operation.get("responses", {}).get("422")
+    if not found or "application/json" not in found.get("content", {}):
+        return
+    params = operation.get("parameters", [])
+    if "requestBody" not in operation and all(p.get("in") in ("path", "header") for p in params):
+        del operation["responses"]["422"]
+    else:
+        operation["responses"]["422"] = schemas.errors(422)[422]
+
+
+def _add_server_errors(operation: dict) -> None:
+    """모든 주소에서 날 수 있는 서버 쪽 오류를 적는다.
+    - 500: 예상하지 못한 오류. 미들웨어 바깥에서 만들어져 헤더가 없다
+    - 503: 모든 주소가 DB 를 쓰므로 DB 연결이 부족하면 어디서나 날 수 있다. 그 주소의 다른 오류 응답에 적힌 헤더(버전 헤더 등)도 함께 적는다"""
+    responses = operation["responses"]
+    responses.setdefault("500", schemas.errors(500)[500])
+    if "503" in responses:
+        return
+    entry = schemas.errors(503)[503]
+    others = [v for k, v in responses.items() if k.startswith("4")]
+    if others:
+        entry = {**entry, "headers": {**others[0].get("headers", {}), **entry["headers"]}}
+    responses["503"] = entry
+
+
+def _add_rate_limit_docs(operation: dict) -> None:
+    """9단계: 모든 주소에 429 를 적고, 500 을 뺀 모든 응답에 RateLimit, RateLimit-Policy 를 적는다(가장 바깥 미들웨어가 붙인다).
+    500 은 미들웨어 바깥에서 만들어져 이 헤더가 없다. 429 는 가장 바깥 미들웨어가 만들어 버전 헤더가 없다."""
+    responses = operation["responses"]
+    responses.setdefault("429", schemas.errors(429)[429])
+    for code, entry in list(responses.items()):
+        if code in ("500", "429"):
+            continue
+        responses[code] = {**entry, "headers": {**entry.get("headers", {}), **schemas.headers("RateLimit", "RateLimit-Policy")}}
+
+
+def rate_key(request: Request, policy: HttpPolicy) -> str:
+    """요청 수 제한의 열쇠. 토큰이 맞으면 회원 번호, 아니면 클라이언트 IP(limits_http.client_ip 의 규칙).
+    토큰 값 자체를 열쇠로 쓰지 않는다. 그러면 틀린 토큰을 바꿔 가며 보내 제한을 피할 수 있다."""
+    who = _caller(request)
+    if who is not None:
+        return f"member:{who.member_id}"
+    peer = request.client.host if request.client else None
+    # 같은 이름의 헤더가 여러 줄이면 받은 순서대로 쉼표로 이은 한 값이다(RFC 9110 5.3). 프록시가 줄을 새로 덧붙이는 경우
+    # 첫 줄만 읽으면 프록시가 적은 값을 놓치고 클라이언트가 쓴 값을 믿게 된다. 길이 상한은 이은 값에 건다(client_ip)
+    forwarded = ", ".join(request.headers.getlist("x-forwarded-for")) or None
+    return "ip:" + limits_http.client_ip(peer, forwarded, policy.client_ip_mode, policy.trusted_proxies)
+
+
+def _merge(existing: str | None, value: str) -> str:
+    """RateLimit, RateLimit-Policy 는 목록 헤더다. 처리 함수가 이미 붙인 정책(로그인 제한)이 있으면 뒤에 잇는다."""
+    return value if not existing else f"{existing}, {value}"
+
+
+def check_storage_schema() -> None:
+    """PostgreSQL 저장소이면 서버를 켤 때 표 구조를 확인한다. "연체료 하나에 결제 하나" 인덱스가 없으면 StorageNotReady 로
+    시작을 멈춘다(그대로 뜨면 새 키로 다시 보낸 결제가 두 번 결제된다). DB에 접속하지 못하는 것은 앞 단계처럼 시작을 막지 않는다.
+    DB가 나중에 뜨면 첫 요청에서 같은 확인을 하고, 그때 인덱스가 없으면 503 이다."""
+    if os.environ.get("BOOKS_STORE", "pg") == "memory":
+        return
+    import psycopg
+    from .pg_repo import require_payment_schema_at
+    try:
+        require_payment_schema_at()
+    except psycopg.OperationalError as e:
+        logging.getLogger("library.startup").warning("서버를 켤 때 DB에 접속하지 못해 표 구조를 확인하지 못했다: %s", e)
+
+
+def storage_not_ready(exc: Exception) -> Response:
+    """표 구조가 오래돼 처리할 수 없다. 운영자가 마이그레이션을 올리기 전에는 다시 보내도 같으므로 Retry-After 를 붙이지 않는다."""
+    return problems.problem(503, f"서버의 DB 표 구조가 최신이 아니라 처리하지 못했습니다({exc})",
+                            type_slug="storage-not-ready", title="DB 표 구조가 최신이 아닙니다")
+
+
+def db_busy() -> Response:
+    return problems.problem(503, "DB 연결이 모두 쓰이는 중이라 처리하지 못했습니다. 잠시 뒤 다시 보내세요",
+                            type_slug="db-busy", title="DB 연결이 부족합니다", headers={"Retry-After": "1"})
+
+
+def mount_versions(app: FastAPI, mode: str) -> None:
+    """버전 방식에 따라 라우터를 붙인다. 규칙(응용·도메인)과 저장소는 모든 버전이 함께 쓴다. 다른 것은 응답 모양뿐이다."""
+    deprecated = ("Deprecation", "Sunset", "Link")  # Link: 폐지 안내 링크(rel="deprecation")
+    if mode == "path":
+        # 버전 없는 주소는 6단계 클라이언트가 쓰던 주소다. 모양 1로 남기고 문서에서는 숨긴다(/v1 과 같다)
+        app.include_router(build_router(get_library, get_auth, get_http, 1, _fixed(1, "legacy"), deprecated, get_payments=get_payments, get_notifications=get_notifications), include_in_schema=False)
+        app.include_router(build_router(get_library, get_auth, get_http, 1, _fixed(1, "v1"), deprecated, get_payments=get_payments, get_notifications=get_notifications), prefix="/v1", tags=["v1"])
+        app.include_router(build_router(get_library, get_auth, get_http, 2, _fixed(2, "v2"), get_payments=get_payments, get_notifications=get_notifications), prefix="/v2", tags=["v2"])
+    elif mode == "header":
+        app.include_router(build_router(get_library, get_auth, get_http, None, _by_number, (versions.HEADER, *deprecated), version_errors=True,
+                                       get_payments=get_payments, get_notifications=get_notifications))
+    elif mode == "date":
+        app.include_router(build_router(get_library, get_auth, get_http, None, _by_date, (versions.HEADER, *deprecated), version_errors=True,
+                                       get_payments=get_payments, get_notifications=get_notifications))
+    elif mode == "none":
+        app.include_router(build_router(get_library, get_auth, get_http, 2, _fixed(2, "none"), get_payments=get_payments, get_notifications=get_notifications))
+    else:
+        raise RuntimeError(f"BOOKS_VERSIONING 은 {', '.join(versions.MODES)} 중 하나여야 한다(지금 {mode!r})")
+
+
+def create_app(mode: str = "path", trust_request_id: bool | None = None) -> FastAPI:
+    """trust_request_id: 클라이언트가 보낸 X-Request-ID 를 그대로 쓸지. None 이면 환경 변수 BOOKS_TRUST_REQUEST_ID(1 이면 씀, 기본 0)."""
+    if trust_request_id is None:
+        trust_request_id = os.environ.get("BOOKS_TRUST_REQUEST_ID", "0") == "1"
+    logging_setup.ensure_redaction()  # 12단계: 이 서비스의 로거 처리기에 가리는 필터가 없으면 붙인다(실행 설정을 빠뜨려도)
+    docs = http_security.docs_mode_from_env()
+    hidden = {"openapi_url": None, "docs_url": None, "redoc_url": None} if docs == "off" else {}
+    app = FastAPI(title="도서 대여 서비스 (14단계: 작업 큐와 메시지 큐)", version=f"versioning={mode}", lifespan=lifespan, **hidden,
+                  description=f"버전 방식: {mode}. 응답의 모르는 필드는 무시하고, 값 목록(등급 등)에 모르는 값이 와도 받아 주세요. "
+                              "이 두 가지를 지키면 필드 추가와 값 추가는 버전을 올리지 않고 내보냅니다.")
+    app.state.versioning = mode
+    problems.install(app)
+    mount_versions(app, mode)
+    vary = {"header": [versions.HEADER], "date": [versions.HEADER, "Authorization", "Cookie"]}.get(mode, [])
+
+    @app.middleware("http")
+    async def version_headers(request: Request, call_next):
+        """고른 버전을 응답에 알리고(헤더 방식, 날짜 방식), 폐지 예정 버전이면 Deprecation, Sunset, 안내 Link 를 붙이고, 사용량을 기록한다.
+        Vary: 같은 주소라도 버전 헤더(날짜 방식은 계정도)에 따라 응답이 달라지므로, 캐시가 그 값까지 구분하게 한다(RFC 9110 12.5.5절)."""
+        response = await call_next(request)
+        if vary:
+            response.headers["Vary"] = versions.add_vary(response.headers.get("Vary"), vary)
+        selected = getattr(request.state, "api", None)
+        if selected is not None:
+            if mode in ("header", "date"):
+                response.headers[versions.HEADER] = selected.label
+            policy = versions.DEPRECATIONS.get(selected.shape) if mode != "none" else None
+            if policy is not None:
+                response.headers.update(policy.headers())
+                # 304 의 헤더는 캐시가 저장한 응답의 같은 이름 헤더를 바꾼다(RFC 9111 4.3.4). 쪽 이동 Link 가 없는 304 에
+                # 폐지 안내 Link 만 붙이면 저장한 쪽 이동 링크가 지워지므로, 그때는 Link 를 붙이지 않는다(저장한 Link 가 그대로 남는다)
+                if response.status_code != 304 or "link" in response.headers:
+                    response.headers["Link"] = versions.add_link(response.headers.get("Link"), policy.link())
+            # 12단계: 값은 extra 로 넘긴다(JSON 로그에서 api_version 으로 바로 찾고 셀 수 있게)
+            usage_log.info("API 버전 사용", extra={"api_version": selected.label, "how": selected.how, "method": request.method,
+                                                "route": problems.route_template(request), "status": response.status_code})
+        return response
+
+    @app.middleware("http")
+    async def no_store_private_responses(request: Request, call_next):
+        """인증 정보(Authorization 헤더나 세션 쿠키)를 실은 요청의 응답과, 401·403 응답은 캐시에 저장하지 못하게 한다.
+
+        쿠키로 인증한 요청에는 Authorization 헤더가 없어서, HTTP 캐시 규칙(RFC 9111 3.5절)의 "Authorization 이 있으면
+        공유 캐시에 저장하지 않는다"가 적용되지 않는다. 그러면 중간 캐시가 한 회원의 응답(GET /me, 대여 기록)을 저장해
+        다른 사람에게 줄 수 있다. 인증이 필요 없는 조회(책 목록 등)는 인증 정보 없이 오면 그대로 둔다.
+        """
+        response = await call_next(request)
+        has_credentials = "authorization" in request.headers or SESSION_COOKIE in request.cookies
+        if has_credentials or response.status_code in (401, 403):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.middleware("http")
+    async def rate_limit(request: Request, call_next):
+        """9단계에는 가장 바깥 미들웨어였다(13단계에는 본문 크기 제한 안쪽). 처리 함수, 인증, 요청 값 검사보다 먼저 한도를 확인한다.
+        DB를 쓸 수 있는 일(구성 만들기, 토큰 확인, PostgreSQL 카운터)은 스레드에서 돌려 이벤트 루프를 막지 않는다."""
+        if request.url.path.startswith("/_debug/"):
+            return await call_next(request)
+        try:
+            services = await run_in_threadpool(get_services)
+        except StorageNotReady as e:
+            return storage_not_ready(e)  # 미들웨어의 예외는 예외 처리기까지 가지 않아 직접 만든다
+        policy = services.http
+        limiter = policy.limiter
+        if limiter is None:
+            return await call_next(request)
+        try:
+            key = await run_in_threadpool(rate_key, request, policy)
+            decision = await run_in_threadpool(limiter.hit, key, policy.clock())
+        except PoolTimeout:
+            # 미들웨어에서 난 예외는 아래 예외 처리기(@app.exception_handler)까지 가지 않아 500 이 된다. 같은 503 을 직접 만든다
+            return db_busy()
+        if not decision.allowed:
+            return limits_http.too_many_requests("default", limiter, decision,
+                                                 "요청이 너무 많습니다. Retry-After 초 뒤에 다시 보내세요")
+        response = await call_next(request)
+        for name, value in limits_http.rate_headers("default", limiter, decision).items():
+            response.headers[name] = _merge(response.headers.get(name), value)
+        return response
+
+    # 13단계: CORS → 본문 크기 제한 순서로 등록한다(나중에 등록한 것이 바깥). 본문 크기 제한이 CORS 바깥이라, CORS 미들웨어가
+    # 곧바로 답하는 사전 요청(OPTIONS)도 본문 크기 제한을 거친다. 처음에는 순서가 반대라 허용한 출처의 사전 요청에 65,537바이트를
+    # 붙여도 413 이 아니라 200 이었다(13단계 2회차 교차검토). 413 응답에는 BodyLimit 이 허용한 출처의 CORS 헤더를 직접 붙인다.
+    # 둘 다 요청 번호 미들웨어 안쪽이라 413 응답과 CORS 거절에도 요청 번호와 접근 로그가 붙는다.
+    # 보안 헤더는 미들웨어가 아니라 앱 전체(Starlette 의 바깥 오류 처리기 포함)를 감싸는 ASGI 계층에서 붙인다(맨 아래)
+    origins = http_security.cors_origins_from_env()
+    if origins:
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
+                           allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+                           allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "Idempotency-Key", "If-Match",
+                                          "If-None-Match", "If-Unmodified-Since", "If-Modified-Since", versions.HEADER],
+                           expose_headers=CORS_EXPOSE_HEADERS, max_age=600)
+    app.add_middleware(http_security.BodyLimit, max_bytes=http_security.max_body_bytes_from_env(), cors_origins=origins,
+                       cors_expose=CORS_EXPOSE_HEADERS)
+
+    @app.middleware("http")
+    async def request_id_and_access_log(request: Request, call_next):
+        """12단계: 가장 바깥 미들웨어(13단계의 보안 헤더는 미들웨어가 아니라 앱 전체를 감싸는 계층이라 그보다 바깥에 있다). 요청 추적 번호를 정하고, 접근 로그를 한 줄 남기고, 놓친 예외를 500 으로 바꾼다.
+
+        - 번호: X-Request-ID 헤더가 형식에 맞으면 그 값, 아니면 새로 만든다(request_context.accept). 응답 헤더에 돌려준다
+        - 접근 로그(library.access): 메서드, 주소 틀(/books/{book_id}. 실제 번호가 아니라 틀이라 같은 주소끼리 묶인다),
+          상태 코드, 걸린 시간. 5xx 는 ERROR, 나머지는 INFO. 주소 뒤 ?쿼리, 헤더, 본문은 남기지 않는다(토큰, 개인 정보가 들어갈 수 있다)
+        - 예외: 안쪽에서 처리하지 못한 예외는 Starlette 의 바깥 오류 처리기로 가면 이 미들웨어를 거치지 않아 번호 헤더와 접근 로그가
+          빠진다. 그래서 여기서 잡아 problems.internal_error() 로 500 을 만든다(스택은 로그에만)."""
+        values = request.headers.getlist(request_context.HEADER)
+        request_id, replaced = request_context.accept(values, trust=trust_request_id)
+        request.state.request_id = request_id  # 이 미들웨어 바깥의 오류 처리기가 번호를 되살릴 수 있게 scope 에도 둔다
+        started = time.perf_counter()
+        with request_context.bound(request_id):
+            if replaced is not None:
+                # 받은 값은 남기지 않는다(비밀 값, 줄바꿈, 아주 긴 값이 로그에 들어오지 않게). 이유, 길이, 해시 앞부분만 남긴다.
+                # 믿지 않아서 버린 경우는 흔한 일이라 INFO, 믿는 설정인데 형식이 틀린 경우는 WARNING
+                access_log.log(logging.INFO if replaced == "not_trusted" else logging.WARNING,
+                               "받은 X-Request-ID 를 쓰지 않고 새로 만들었다",
+                               extra={"reason": replaced, "received_length": sum(len(v) for v in values),
+                                      "received_hash": request_context.fingerprint(values)})
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                response = problems.internal_error(request, exc)
+            response.headers[request_context.HEADER] = request_id
+            route = problems.route_template(request)
+            status = response.status_code
+            access_log.log(logging.ERROR if status >= 500 else logging.INFO, "요청 처리",
+                           extra={"method": request.method, "route": route, "status": status,
+                                  "duration_ms": round((time.perf_counter() - started) * 1000, 2)})
+            return response
+
+    def _debug_services(request: Request) -> Services:
+        """실습용 주소를 쓸 수 있는지. 꺼져 있으면 누구에게나 404(주소가 없는 것처럼). 켜져 있어도 관리자만 쓴다.
+        13단계 2회차 교차검토 전에는 켜면 로그인 없이 열려, BOOKS_DEBUG_ROUTES=1 하나로 누구나 PostgreSQL 의 회원, 대여, 결제,
+        세션 표를 비울 수 있었다. 토큰은 Authorization 헤더로만 받는다(쿠키 로그인과 CSRF 확인은 이 주소에 두지 않았다)."""
+        services = get_services()
+        if not services.debug_routes:
+            raise StarletteHTTPException(404)  # 주소가 없는 것처럼 답한다(problems.py 의 404 처리기를 탄다)
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token.strip() or len(token) > MAX_TOKEN_LENGTH:
+            raise Unauthenticated("실습용 주소는 관리자 로그인이 필요합니다. Authorization: Bearer <토큰> 헤더를 붙여 보내세요")
+        ensure_admin(services.auth.authenticate(token.strip()))
+        return services
+
+    @app.post("/_debug/reset", status_code=204, include_in_schema=False)
+    def debug_reset(request: Request) -> Response:
+        """실습용: 표를 비우고 예제 데이터를 넣는다. BOOKS_DEBUG_ROUTES=1 일 때만 연다.
+        JWT 서명 키도 새로 만든다. 차단 목록이 비워져도 초기화 전에 로그아웃한 JWT 가 다시 통하지 않게 하려는 것이다."""
+        services = _debug_services(request)
+        services.library.repo.reset(services.seed_hashes())
+        services.auth.forget_issued_tokens()
+        return Response(status_code=204)
+
+    @app.get("/_debug/stats", include_in_schema=False)
+    def debug_stats(request: Request) -> dict:
+        """실습용: 지금 구성과, 서버가 시작된 뒤 저장소에 보낸 SQL 문장 수. BOOKS_DEBUG_ROUTES=1 일 때만 연다."""
+        services = _debug_services(request)
+        repo = services.library.repo
+        return {"store": type(repo).__name__, "auth_mode": services.auth.mode, "versioning": mode,
+                "hide_foreign": services.library.hide_foreign, "queries": getattr(repo, "query_count", None)}
+
+    @app.post("/_debug/reconcile", include_in_schema=False)
+    def debug_reconcile(request: Request, min_age: float | None = None) -> dict:
+        """실습용: 대조 작업을 한 번 돌린다. min_age 를 주면 그 나이(초)보다 오래된 결제만 본다(없으면 설정값).
+        BOOKS_DEBUG_ROUTES=1 일 때만 연다. 보관 시간이 지난 멱등 키도 지운다."""
+        services = _debug_services(request)
+        if min_age is not None and not (math.isfinite(min_age) and 0 <= min_age <= 86400):
+            raise StarletteHTTPException(400, "min_age 는 0–86400 초여야 한다")
+        report = services.payments.reconcile(services.reconcile_min_age if min_age is None else min_age)
+        purged = services.payments.purge_keys(services.idempotency_ttl)
+        return {"checked": report.checked, "succeeded": report.succeeded, "not_found": report.not_found,
+                "mismatched": report.mismatched, "errors": report.errors, "review": report.review, "purged_keys": purged}
+
+    @app.exception_handler(DomainError)
+    async def domain_error(request: Request, exc: DomainError):
+        return problems.business_problem(type(exc).__name__, exc.message, exc.info)
+
+    @app.exception_handler(versions.UnsupportedVersion)
+    async def unsupported_version(request: Request, exc: versions.UnsupportedVersion):
+        return problems.problem(400, f"{versions.HEADER} 헤더 값 {exc.value!r} 은 받지 않는 버전입니다. supported 의 값 중 하나를 보내세요",
+                                type_slug="unsupported-version", title="받지 않는 버전입니다", supported=exc.supported)
+
+    @app.exception_handler(limits_http.RateLimited)
+    async def rate_limited(request: Request, exc: limits_http.RateLimited):
+        return limits_http.too_many_requests(exc.name, exc.limiter, exc.decision, exc.detail)
+
+    @app.exception_handler(http_cache.ConditionTooLong)
+    async def condition_too_long(request: Request, exc: http_cache.ConditionTooLong):
+        return problems.problem(431, f"{exc}. 조건 헤더(If-Match, If-None-Match)를 줄여 다시 보내세요",
+                                type_slug="header-too-large", title="요청 헤더가 너무 깁니다")
+
+    @app.exception_handler(PoolTimeout)
+    async def pool_timeout(request: Request, exc: PoolTimeout):
+        return db_busy()
+
+    @app.exception_handler(StorageNotReady)
+    async def storage_not_ready_handler(request: Request, exc: StorageNotReady):
+        return storage_not_ready(exc)  # 미들웨어를 거치지 않는 /_debug/ 주소
+
+    def openapi() -> dict:
+        """FastAPI 가 만든 문서에 오류 응답 모양(Problem, ValidationProblem)을 더한다. errors() 가 이 이름으로 가리킨다.
+        FastAPI 기본 문서에 들어가는 HTTPValidationError(422 기본 모양)는 이 서비스가 쓰지 않으므로 뺀다."""
+        if app.openapi_schema is None:
+            doc = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
+            found = doc.setdefault("components", {}).setdefault("schemas", {})
+            for unused in ("HTTPValidationError", "ValidationError"):
+                found.pop(unused, None)
+            found.update(schemas.component_schemas())
+            for item in doc.get("paths", {}).values():
+                for operation in item.values():
+                    _replace_default_422(operation)
+                    _add_server_errors(operation)
+                    _add_rate_limit_docs(operation)
+            app.openapi_schema = doc
+        return app.openapi_schema
+
+    app.openapi = openapi
+    access.annotate(app)  # 13단계: 권한 표에 없는 주소가 있으면 여기서 멈춘다
+    # 13단계: 보안 헤더는 앱 전체를 감싸는 가장 바깥 ASGI 계층에서 붙인다. 미들웨어(@app.middleware)로 두면 Starlette 가 그보다
+    # 바깥에 두는 오류 처리기(ServerErrorMiddleware)가 만든 500 에는 붙지 않았다. 요청 번호 미들웨어 자체가 예외를 내는 경우가
+    # 그렇다(13단계 2회차 교차검토). Starlette 는 첫 요청 때 build_middleware_stack() 으로 미들웨어 묶음을 만든다. 그 결과를 감싼다
+    build_stack = app.build_middleware_stack
+    app.build_middleware_stack = lambda: http_security.SecurityHeaders(build_stack())
+    return app
+
+
+app = create_app(os.environ.get("BOOKS_VERSIONING", "path"))

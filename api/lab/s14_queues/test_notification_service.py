@@ -1,0 +1,297 @@
+"""14단계 응용 계층 시험: 알림 작업의 흐름(NotificationService, LibraryService 의 아웃박스). 메모리 저장소와 가짜 메일을 쓴다.
+
+확인하는 것
+- 아웃박스: 대여가 롤백되면 작업도 없다. 대여가 커밋되면 작업이 있다
+- 같은 열쇠는 작업 하나(반납 알림을 두 번 눌러도, 스케줄러가 두 번 돌아도)
+- 작업자: 보내고 끝냄, 일시 실패는 늘어나는 간격 뒤 다시, 시도를 다 쓰거나 영구 실패면 실패 보관함
+- 독이 든 메시지(모르는 서식)는 바로 실패 보관함. 다른 작업은 계속 나간다
+- 임대: 끝내기 전에 임대가 끝나 다른 작업자가 잡으면 늦은 작업자는 상태를 덮지 못한다
+- 보낸 뒤 기록 전에 죽으면 중복(최소 한 번). 기록 뒤 끝냄 전에 죽으면 보냄 기록이 중복을 막는다
+
+실행 (s14_queues 폴더에서): python -m unittest test_notification_service -v
+"""
+
+import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+from layered import notifications as n
+from layered.domain import NotFound, Principal
+from layered.memory_mailer import MemoryMailer
+from layered.memory_repo import MemoryRepository
+from layered.notification_service import NotificationService, RentalAlreadyReturned
+from layered.services import LibraryService
+
+A = Principal(1, "member")
+B = Principal(2, "member")
+ADMIN = Principal(3, "admin")
+
+
+class Clock:
+    def __init__(self):
+        self.t = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        self.t += timedelta(seconds=seconds)
+
+
+class Crash(BaseException):
+    """작업자가 이 자리에서 죽었다(시험용). 프로세스가 죽으면 except Exception 도 돌지 않으므로 BaseException 으로 흉내 낸다."""
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.repo = MemoryRepository(now=self.clock)
+        self.repo.reset()
+        self.mailer = MemoryMailer()
+        self.library = LibraryService(self.repo, outbox=True)
+        self.svc = NotificationService(self.repo, self.mailer, clock=self.clock, rng=lambda: 1.0, lease_seconds=30,
+                                       backoff_base=1, backoff_cap=60)
+
+    def rent(self, who=A, book=1):
+        return self.library.rent(who, book)
+
+    def job_of(self, key):
+        return next(j for j in self.repo.jobs.values() if j.dedupe_key == key)
+
+
+class Outbox(Base):
+    def test_rent_adds_confirmation_job_in_same_transaction(self):
+        rental = self.rent()
+        job = self.job_of(n.confirmation_key(rental.id))
+        self.assertEqual((job.status, job.member_id, job.rental_id), (n.QUEUED, 1, rental.id))
+
+    def test_rollback_leaves_no_job(self):
+        def broken_enqueue(*args, **kwargs):
+            raise RuntimeError("작업을 넣다가 실패")
+        self.repo.enqueue_job = broken_enqueue
+        with self.assertRaises(RuntimeError):
+            self.rent()
+        self.assertEqual((self.repo.rentals, self.repo.jobs), ({}, {}))  # 대여도 작업도 없다(둘 다 같이 되돌림)
+
+    def test_without_outbox_no_job(self):
+        LibraryService(self.repo, outbox=False).rent(A, 1)
+        self.assertEqual(self.repo.jobs, {})
+
+
+class Reminder(Base):
+    def test_request_twice_same_job(self):
+        rental = self.rent()
+        first, created = self.svc.request_reminder(A, rental.id)
+        again, created2 = self.svc.request_reminder(A, rental.id)
+        self.assertEqual((first.id, created, created2), (again.id, True, False))
+
+    def test_foreign_and_returned(self):
+        rental = self.rent()
+        with self.assertRaises(NotFound):
+            self.svc.request_reminder(B, rental.id)
+        job, _ = self.svc.request_reminder(ADMIN, rental.id)
+        with self.assertRaises(NotFound):
+            self.svc.get_job(B, job.id)
+        self.assertEqual(self.svc.get_job(A, job.id).id, job.id)
+        self.library.return_rental(A, rental.id)
+        with self.assertRaises(RentalAlreadyReturned):
+            self.svc.request_reminder(A, rental.id + 0)
+
+    def test_scheduler_enqueues_once(self):
+        rental = self.rent()
+        self.assertEqual(self.svc.schedule_due_reminders(), (0, 0))  # 기한이 아직 14일 뒤
+        self.clock.advance(timedelta(days=13, hours=1).total_seconds())
+        self.assertEqual(self.svc.schedule_due_reminders(), (1, 1))
+        self.assertEqual(self.svc.schedule_due_reminders(), (1, 0))  # 다시 돌아도 새 작업 없음
+        self.assertEqual(sum(j.kind == "due_reminder" for j in self.repo.jobs.values()), 1)
+
+    def test_manual_notice_does_not_block_scheduled_reminder(self):
+        rental = self.rent()
+        self.svc.request_reminder(A, rental.id)                     # 첫날 회원이 누른 안내
+        self.svc.request_reminder(A, rental.id)                     # 두 번 눌러도 한 통
+        self.clock.advance(timedelta(days=13, hours=1).total_seconds())
+        self.assertEqual(self.svc.schedule_due_reminders(), (1, 1))  # 하루 전 알림은 따로 들어간다
+        keys = sorted(j.dedupe_key.split(":")[0] for j in self.repo.jobs.values() if j.kind == "due_reminder")
+        self.assertEqual(keys, ["due-notice", "due-reminder"])
+        self.svc.run_once("w1", limit=10)
+        subjects = sorted(e.subject for e in self.mailer.sent)
+        self.assertTrue(any("안내" in s for s in subjects) and any("내일" in s for s in subjects), subjects)
+
+
+class Worker(Base):
+    def test_send_and_finish(self):
+        rental = self.rent()
+        self.assertEqual([r for _, r in self.svc.run_once("w1")], ["sent"])
+        job = self.job_of(n.confirmation_key(rental.id))
+        self.assertEqual((job.status, job.attempts, job.locked_by), (n.DONE, 1, None))
+        self.assertEqual(self.mailer.count(n.message_id(job.dedupe_key)), 1)
+        self.assertEqual(self.svc.run_once("w1"), [])  # 끝난 작업은 다시 잡지 않는다
+
+    def test_temporary_failure_retries_with_backoff(self):
+        self.mailer.temporary_failures = 2
+        rental = self.rent()
+        key = n.confirmation_key(rental.id)
+        self.assertEqual([r for _, r in self.svc.run_once("w1")], ["retry"])
+        self.assertEqual(self.job_of(key).run_at, self.clock.t + timedelta(seconds=1))  # 첫 실패: 1초(rng=1)
+        self.assertEqual(self.svc.run_once("w1"), [])  # 아직 기다리는 중
+        self.clock.advance(1)
+        self.assertEqual([r for _, r in self.svc.run_once("w1")], ["retry"])
+        self.assertEqual(self.job_of(key).run_at, self.clock.t + timedelta(seconds=2))
+        self.clock.advance(2)
+        self.assertEqual([r for _, r in self.svc.run_once("w1")], ["sent"])
+        self.assertEqual(self.job_of(key).attempts, 3)
+
+    def test_max_attempts_goes_dead(self):
+        self.mailer.temporary_failures = 99
+        self.svc.max_attempts = 2
+        self.library.job_max_attempts = 2
+        rental = self.rent()
+        results = []
+        for _ in range(5):
+            results += [r for _, r in self.svc.run_once("w1")]
+            self.clock.advance(60)
+        self.assertEqual(results, ["retry", "dead"])
+        job = self.job_of(n.confirmation_key(rental.id))
+        self.assertEqual((job.status, job.last_error), (n.DEAD, "MailTemporaryError"))
+
+    def test_permanent_failure_dead_at_once(self):
+        self.mailer.permanent_to = {"minjun@example.com"}
+        self.rent()
+        self.assertEqual([r for _, r in self.svc.run_once("w1")], ["dead"])
+
+    def test_poison_message_does_not_block_others(self):
+        r1, r2 = self.rent(book=1), self.rent(book=2)
+        poison = self.job_of(n.confirmation_key(r1.id))
+        self.repo.jobs[poison.id] = replace(poison, payload={"template": "모르는 서식"})
+        results = dict(self.svc.run_once("w1", limit=10))
+        self.assertEqual(results[poison.id], "dead")
+        self.assertEqual(results[self.job_of(n.confirmation_key(r2.id)).id], "sent")
+        self.assertEqual(self.job_of(n.confirmation_key(r1.id)).last_error, "InvalidPayload")
+
+    def test_unexpected_error_retried_then_dead(self):
+        self.svc.max_attempts = self.library.job_max_attempts = 2
+        self.mailer.send = lambda email: (_ for _ in ()).throw(KeyError("버그"))
+        self.rent()
+        results = []
+        for _ in range(3):
+            results += [r for _, r in self.svc.run_once("w1")]
+            self.clock.advance(60)
+        self.assertEqual(results, ["retry", "dead"])
+
+
+class Lease(Base):
+    def test_expired_lease_is_reclaimed_and_late_finish_is_fenced(self):
+        rental = self.rent()
+        key = n.confirmation_key(rental.id)
+        with self.repo.transaction():
+            [stale] = self.repo.claim_jobs("w1", 30, 1)   # w1 이 잡고 멈춘다
+        self.assertEqual(self.svc.run_once("w2"), [])     # 임대 중에는 다른 작업자가 못 잡는다
+        self.clock.advance(31)
+        self.assertEqual([r for _, r in self.svc.run_once("w2")], ["sent"])  # 임대가 끝나 w2 가 잡아 보냄
+        with self.repo.transaction():
+            late = self.repo.finish_job(stale.id, "w1", stale.attempts, key, n.message_id(key))
+        self.assertFalse(late)                            # 늦은 w1 은 끝냄을 적지 못한다
+        self.assertEqual(self.job_of(key).locked_by, None)
+
+    def test_expired_lease_after_max_attempts_goes_dead(self):
+        """잡을 때마다 작업자가 죽는 작업: 시도 수를 다 쓰면 임대가 끝나도 다시 잡지 않고 실패 보관함으로 간다."""
+        self.library.job_max_attempts = 2
+        rental = self.rent()
+        for name in ("w1", "w2"):
+            with self.repo.transaction():
+                self.assertEqual(len(self.repo.claim_jobs(name, 30, 1)), 1)
+            self.clock.advance(31)
+        with self.repo.transaction():
+            self.assertEqual(self.repo.claim_jobs("w3", 30, 1), [])
+        job = self.job_of(n.confirmation_key(rental.id))
+        self.assertEqual((job.status, job.attempts, job.last_error), (n.DEAD, 2, "LeaseExpired"))
+
+    def test_crash_after_send_duplicates(self):
+        """보낸 뒤 기록 전에 죽으면, 임대가 끝난 뒤 다시 잡아 한 번 더 보낸다(최소 한 번 전달). Message-ID 는 같다."""
+        rental = self.rent()
+        key = n.confirmation_key(rental.id)
+
+        def crash(job):
+            raise Crash()
+        self.svc.hooks["after_send"] = crash
+        with self.assertRaises(Crash):
+            self.svc.run_once("w1")
+        del self.svc.hooks["after_send"]
+        self.clock.advance(31)
+        self.assertEqual([r for _, r in self.svc.run_once("w2")], ["sent"])
+        self.assertEqual(self.mailer.count(n.message_id(key)), 2)
+
+    def test_receiver_dedupe_by_message_id(self):
+        self.mailer.dedupe = True
+        rental = self.rent()
+        key = n.confirmation_key(rental.id)
+        self.svc.hooks["after_send"] = lambda job: (_ for _ in ()).throw(Crash())
+        with self.assertRaises(Crash):
+            self.svc.run_once("w1")
+        del self.svc.hooks["after_send"]
+        self.clock.advance(31)
+        self.svc.run_once("w2")
+        self.assertEqual((self.mailer.calls, self.mailer.count(n.message_id(key))), (2, 1))  # 두 번 보냈지만 받은 것은 한 통
+
+    def test_sent_record_prevents_resend(self):
+        """보냄 기록까지 남긴 뒤 끝냄이 안 된 경우(예: 기록은 있는데 상태가 running): 다시 잡아도 보내지 않는다."""
+        rental = self.rent()
+        key = n.confirmation_key(rental.id)
+        self.repo.sent[key] = n.message_id(key)
+        self.assertEqual([r for _, r in self.svc.run_once("w1")], ["duplicate"])
+        self.assertEqual(self.mailer.calls, 0)
+        self.assertEqual(self.job_of(key).status, n.DONE)
+
+
+class Inline(Base):
+    def test_deliver_now_once(self):
+        rental = LibraryService(self.repo).rent(A, 1)
+        self.assertEqual(self.svc.deliver_now(rental.id), "sent")
+        self.assertEqual(self.svc.deliver_now(rental.id), "duplicate")
+        self.mailer.temporary_failures = 1
+        rental2 = LibraryService(self.repo).rent(A, 2)
+        self.assertEqual(self.svc.deliver_now(rental2.id), "failed")  # 다시 보내 줄 작업이 없다
+
+
+class Broker(Base):
+    """④ 소비자의 판단(브로커 없이). 실제 RabbitMQ 는 test_broker 가 본다."""
+
+    def test_on_delivery_actions(self):
+        rental = self.rent()
+        job = self.job_of(n.confirmation_key(rental.id))
+        self.mailer.temporary_failures = 1
+        self.assertEqual(self.svc.on_delivery(job.id, 1), ("retry", 1.0))
+        self.assertEqual(self.svc.on_delivery(job.id, 2), ("ack", 0.0))
+        self.assertEqual(self.svc.on_delivery(job.id, 3), ("ack", 0.0))  # 다시 받아도 보냄 기록이 있어 보내지 않는다
+        self.assertEqual(self.mailer.calls, 2)
+        self.assertEqual(self.job_of(job.dedupe_key).status, n.DONE)
+
+    def test_copy_of_dead_job_is_not_sent(self):
+        rental = self.rent()
+        job = self.job_of(n.confirmation_key(rental.id))
+        self.repo.jobs[job.id] = replace(job, status=n.DEAD)
+        self.assertEqual(self.svc.on_delivery(job.id, 1), ("ack", 0.0))
+        self.assertEqual(self.mailer.calls, 0)
+
+    def test_on_delivery_dead(self):
+        rental = self.rent()
+        job = self.job_of(n.confirmation_key(rental.id))
+        self.mailer.temporary_failures = 99
+        self.assertEqual(self.svc.on_delivery(job.id, job.max_attempts)[0], "dead")
+        self.assertEqual(self.job_of(job.dedupe_key).status, n.DEAD)
+
+    def test_relay_marks_published(self):
+        published = []
+
+        class Bus:
+            def publish(self, job):
+                published.append(job.id)
+        self.rent()
+        self.rent(book=2)
+        self.assertEqual(self.svc.relay_once(Bus()), 2)
+        self.assertEqual(self.svc.relay_once(Bus()), 0)
+        self.assertEqual(sorted(self.repo.job_counts().items()), [("published", 2)])
+
+
+if __name__ == "__main__":
+    unittest.main()

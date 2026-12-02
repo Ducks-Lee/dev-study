@@ -11,6 +11,11 @@
 #   접속:   docker compose exec postgres psql -U api -d library
 #   종료:   docker compose down      (데이터 유지)
 #   초기화: docker compose down -v   (데이터까지 삭제)
+#
+# 14단계 메시지 브로커(RabbitMQ)는 필요할 때만 띄운다(profile 을 주지 않으면 뜨지 않는다).
+#   시작:   docker compose --profile broker up -d rabbitmq
+#   종료:   docker compose --profile broker stop rabbitmq
+#   포트:   127.0.0.1:5770 (AMQP). 관리 화면은 쓰지 않는다
 
 name: api-lab
 
@@ -30,6 +35,20 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  rabbitmq:
+    profiles: ["broker"]
+    image: rabbitmq:4.1-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: api      # 이 컴퓨터에서만 여는 실습용 계정
+      RABBITMQ_DEFAULT_PASS: api
+    ports:
+      - "127.0.0.1:5770:5672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
 
 volumes:
   apipgdata:
