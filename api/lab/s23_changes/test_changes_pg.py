@@ -101,6 +101,17 @@ class Schema(unittest.TestCase):
         with client("v1") as c:
             self.assertEqual(c.patch("/members/1", json={"name": "새 이름"}).status_code, 200)
         self.assertEqual(schema.mismatches(self.conn), 1)
+        # 2회차 교차검토 3: 다시 채우면 이미 찼지만 낡은 행도 고친다(전에는 빈 행만 골라 낡은 행이 남았다)
+        total, _, _ = schema.backfill(self.conn)
+        self.assertEqual((total, schema.mismatches(self.conn)), (1, 0))
+
+    def test_contract_refuses_rows_without_new_name(self):
+        # 2회차 교차검토 3: 좁히기 직전 새 칸이 빈 행이 있으면 name 을 지우지 않는다(지우면 그 이름을 잃는다)
+        schema.expand(self.conn)
+        schema.relax_name(self.conn)
+        with self.assertRaises(schema.NotReady):
+            schema.contract(self.conn)
+        self.assertIn("name", schema.columns(self.conn))
 
     def test_ddl_gives_up_on_lock_and_retries(self):
         holder = connect()
@@ -150,7 +161,12 @@ class Versions(unittest.TestCase):
         schema.backfill(self.conn)      # 옛 행은 채우고, 새 행은 v2 가 두 곳에 쓴다
         with client("v2") as c:
             body = c.post("/members", json={"family_name": "선우", "given_name": "서준"}).json()
-            self.assertEqual((body["name"], body["family_name"], body["given_name"]), ("선우 서준", "선우", "서준"))
+            # 2회차 교차검토 2: v2 는 v1 과 섞여 도는 판이라 응답은 옛 모양(name)만. v1 이 고친 행의 새 칸은 낡았을 수 있다
+            self.assertEqual(body, {"id": body["id"], "name": "선우 서준"})
+            # 2회차 교차검토 4: 이었다가 다시 나누면 경계가 바뀌는 두 칸은 받지 않는다
+            self.assertEqual(c.post("/members", json={"family_name": "de la Cruz", "given_name": "Ana"}).status_code, 422)
+        self.assertEqual(self.conn.execute("SELECT family_name, given_name FROM members23 WHERE id = %s",
+                                           (body["id"],)).fetchone(), ("선우", "서준"))
         self.assertEqual(schema.mismatches(self.conn), 0)
 
     def test_v3_reads_new_columns_with_fallback(self):

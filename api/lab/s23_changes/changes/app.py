@@ -106,7 +106,11 @@ def _parts(body: NameIn) -> tuple[str, str | None, str | None]:
         return body.name.strip(plan.BLANKS), family, given
     if VERSION == "v1" or not body.given_name:
         raise HTTPException(422, "name 이 필요하다" if VERSION == "v1" else "name 이나 given_name 이 필요하다")
-    return plan.join_name(body.family_name, body.given_name), body.family_name, body.given_name
+    try:
+        family, given = plan.check_parts(body.family_name, body.given_name)   # 이었다 나눠도 같은 두 칸만(2회차 교차검토 4)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return plan.join_name(family, given), family, given
 
 
 def _fault() -> None:
@@ -118,7 +122,8 @@ def _show(row: tuple) -> dict:
     if VERSION == "v1":
         return {"id": row[0], "name": row[1]}
     if VERSION == "v2":
-        return {"id": row[0], "name": row[1], "family_name": row[2], "given_name": row[3]}
+        # v1 과 섞여 도는 판이라 응답은 옛 모양 그대로(2회차 교차검토 2). v1 이 name 만 고친 행의 새 칸은 낡았을 수 있다
+        return {"id": row[0], "name": row[1]}
     if VERSION == "v3":
         family, given = (row[2], row[3]) if row[3] is not None else plan.split_name(row[1])
         return {"id": row[0], "name": plan.join_name(family, given), "family_name": family, "given_name": given}

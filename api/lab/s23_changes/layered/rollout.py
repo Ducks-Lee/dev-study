@@ -14,6 +14,7 @@ sha256("플래그 이름:회원 번호")의 앞 8바이트를 10000 으로 나�
 """
 
 import hashlib
+from decimal import Decimal
 from dataclasses import dataclass, field
 
 BUCKETS = 10000
@@ -59,7 +60,7 @@ def parse_rule(raw) -> Rule:
         raise ValueError("enabled 는 true/false")
     if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
         raise ValueError("percent 는 0–100 의 수")
-    if abs(percent * 100 - round(percent * 100)) > 1e-6:
+    if (Decimal(str(percent)) * 100) % 1 != 0:      # 2회차 교차검토 10: 허용 오차로 보면 1.000000001 이 통과했다
         # 교차검토 7: 칸이 1만 개라 0.01% 단위만 나타낼 수 있다. 0.005 는 칸 0개, 99.999 는 칸 1만 개로 몰래 반올림됐다
         raise ValueError("percent 는 소수 둘째 자리까지")
 

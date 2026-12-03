@@ -94,41 +94,75 @@ BIG_BANG = (
 
 
 KINDS = ("schema", "deploy", "backfill")
+# 표 구조 바꾸기(DDL)가 갈 수 있는 길: 목표 단계 → 지금 있을 수 있는 단계. P2 는 DDL 이 아니라 채우기로만 간다
+DDL_FROM = {"P1": ("P0",), "P3": ("P1", "P2"), "P4": ("P3",)}
 
 
 def walk(plan: tuple[Step, ...], start_app: str = "v1", start_phase: str = "P0") -> list[str]:
     """계획을 처음부터 따라가며 걸음마다 같이 도는 판과 표 구조를 검사한다. 문제를 모두 돌려준다(빈 목록이면 안전한 계획).
-    같이 도는 판(problems) 말고도 채우기를 본다(교차검토 1).
-    - 채우기는 지금 도는 판이 새 칸에 쓸 때만 한다. 아니면 채운 뒤 옛 판이 고친 행이 다시 낡는다
-    - name 에 쓰지 않는 판(v4)을 배포하거나 name 을 지우기(P4) 전에 채우기가 끝나 있어야 한다. 아니면 옛 행의 새 칸이 비어 있다"""
+    같이 도는 판(problems) 말고도 다음을 본다(교차검토 1회차 1, 2회차 1).
+    - 표 구조 바꾸기는 DDL_FROM 의 길만 간다. 채우기는 P1 이나 P2 에서 P2 로만 간다(표 구조를 바꾸지 않는다)
+    - 채우기는 name 이 기준인 동안(name 에 쓰는 판만 돌 때), 그리고 새 칸에 쓰는 판만 돌 때 한다
+    - 채운 뒤 새 칸에 쓰지 않는 판(v1)이 다시 돌면 채움이 낡는다. 낡은 동안 새 칸을 읽는 판을 배포하면 문제
+    - name 에 쓰지 않는 판(v4)을 배포하거나 name 을 지우기(P4) 전에 채움이 끝나 있고 낡지 않아야 한다"""
     app, phase = start_app, start_phase
-    filled = False
+    fill = "none"            # "none"(아직 안 채움), "done"(채움), "stale"(채운 뒤 옛 판이 다시 씀)
     out = []
     for n, step in enumerate(plan, 1):
         where = f"{n}번째 걸음({step.kind} {step.target})"
         if step.kind not in KINDS:
             raise ValueError(f"모르는 걸음 종류: {step.kind!r}")
         if step.kind == "schema":
+            if phase not in DDL_FROM.get(step.target, ()):
+                out.append(f"{where}: 표 구조를 {phase} 에서 {step.target} 로 바꿀 수 없다")
             phase = step.target
             together = (app,)
         elif step.kind == "backfill":
-            phase = step.target
             together = (app,)
-            if not NEEDS[app].writes_new:
+            if step.target != "P2" or phase not in ("P1", "P2"):
+                out.append(f"{where}: 채우기는 P2 로만, P1 이나 P2 에서 한다(지금 {phase})")
+            else:
+                phase = "P2"
+            if not NEEDS[app].writes_name:
+                out.append(f"{where}: name 에 쓰지 않는 판({app})이 도는 동안 name 에서 채움(최신 새 칸을 옛 name 으로 덮는다)")
+            elif not NEEDS[app].writes_new:
                 out.append(f"{where}: 새 칸에 쓰지 않는 판이 도는 동안 채움({app})")
             else:
-                filled = True
+                fill = "done"
         else:
             together = (app, step.target)      # 배포 중에는 둘이 같이 돈다
-            if not NEEDS[step.target].writes_name and not filled:
-                out.append(f"{where}: 채우기 전에 name 에 쓰지 않는 판을 배포함")
-        if step.kind == "schema" and step.target == "P4" and not filled:
-            out.append(f"{where}: 채우기 전에 name 을 지움")
+            if not NEEDS[step.target].writes_name and fill != "done":
+                out.append(f"{where}: 채우기 전에(또는 채움이 낡은 채) name 에 쓰지 않는 판을 배포함")
+            if NEEDS[step.target].reads_new and fill == "stale":
+                out.append(f"{where}: 채운 뒤 옛 판이 다시 써서 낡은 새 칸을 읽는 판을 배포함(다시 채워야 한다)")
+        if step.kind == "schema" and step.target == "P4" and fill != "done":
+            out.append(f"{where}: 채우기 전에(또는 채움이 낡은 채) name 을 지움")
         for p in problems(together, phase):
             out.append(f"{where}: {p}")
+        if fill == "done" and any(not NEEDS[a].writes_new for a in together):
+            fill = "stale"
         if step.kind == "deploy":
             app = step.target
     return out
+
+
+def check_parts(family: str | None, given: str | None) -> tuple[str | None, str]:
+    """두 칸으로 온 이름을 받기 전에 검사한다(2회차 교차검토 4). 받은 두 칸을 join_name 으로 이었다가 split_name 으로
+    다시 나누면 같은 두 칸이 나와야 한다. 그래야 name 과 새 칸을 견줄 때(mismatches) 정상 입력이 '다르다'로 세지지 않는다.
+    - 앞뒤 빈칸은 지운다. 이름(given)은 비어 있으면 안 된다
+    - 성(family)에는 빈칸 글자가 없어야 한다('de la Cruz' 는 받지 않는다. 이 예제의 규칙. 받으려면 나누는 규칙을 바꿔야 한다)
+    - 성이 없으면 이름에 빈칸이 없어야 한다(있으면 첫 단어가 성으로 나뉜다)
+    틀리면 ValueError. 돌려주는 값은 앞뒤 빈칸을 지운 두 칸."""
+    given = (given or "").strip(BLANKS)
+    if not given:
+        raise ValueError("given_name 이 비어 있다")
+    if family is not None:
+        family = family.strip(BLANKS)
+        if not family or any(c in family for c in BLANKS):
+            raise ValueError("family_name 은 빈칸 없는 한 단어여야 한다")
+    elif " " in given:
+        raise ValueError("family_name 없이 빈칸이 든 given_name 은 받지 않는다")
+    return family, given
 
 
 def split_name(name: str | None) -> tuple[str | None, str | None]:

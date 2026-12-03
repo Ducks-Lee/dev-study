@@ -38,13 +38,26 @@ class Decision:
     reason: str
 
 
-def next_step(state: State, ok: bool, judged: bool, reason: str, max_extends: int = 2) -> Decision:
-    """한 구간을 지켜본 결과(gate.judge 의 ok, judged, reason)로 다음 걸음을 정한다."""
+VERDICTS = ("ok", "bad", "too_few")
+
+
+def verdict_of(ok: bool, judged: bool) -> str:
+    """gate.judge 의 두 값(ok, judged)을 값 하나로. 판단하지 못했으면 ok 와 상관없이 too_few(2회차 교차검토 8:
+    두 값을 따로 받던 때는 (ok=False, judged=False) 가 표본 부족인데도 되돌림이 됐다)."""
+    if not judged:
+        return "too_few"
+    return "ok" if ok else "bad"
+
+
+def next_step(state: State, verdict: str, reason: str, max_extends: int = 2) -> Decision:
+    """한 구간을 지켜본 판정(VERDICTS 중 하나)으로 다음 걸음을 정한다."""
+    if verdict not in VERDICTS:
+        raise ValueError(f"모르는 판정: {verdict!r}")
     if state.done:
         return Decision(state, "hold", f"이미 끝남({state.done})")
-    if not ok:
+    if verdict == "bad":
         return Decision(State(state.step, state.extends, "rolled_back"), "rollback", reason)
-    if not judged:
+    if verdict == "too_few":
         if state.extends < max_extends:
             return Decision(State(state.step, state.extends + 1), "extend", reason)
         return Decision(State(state.step, state.extends, "held"), "hold",

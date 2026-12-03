@@ -7,6 +7,7 @@
 """
 
 import random
+from collections.abc import Callable
 import time
 
 import psycopg
@@ -36,17 +37,23 @@ def create_p0(conn: psycopg.Connection, rows: int) -> None:
     conn.execute("ANALYZE members23")
 
 
-def ddl(conn: psycopg.Connection, sql: str, lock_timeout_ms: int | None = 500, attempts: int = 20,
+def ddl(conn: psycopg.Connection, sql: str | Callable[[psycopg.Connection], None], lock_timeout_ms: int | None = 500, attempts: int = 20,
         pause: float = 0.5) -> int:
     """표 구조 바꾸기 한 번. 자동 커밋 연결에서 부른다(트랜잭션 안에서 부르면 savepoint 가 되어 잠금이 바깥 트랜잭션 끝까지 남는다).
-    attempts 는 첫 시도를 포함한 횟수다(다시 하기는 최대 attempts - 1 번). 돌려주는 값은 잠금을 못 얻어 다시 한 횟수."""
+    attempts 는 첫 시도를 포함한 횟수다(다시 하기는 최대 attempts - 1 번). 다시 하기 사이에 pause 의 0.5–1.5배를 쉰다.
+    lock_timeout 은 문장마다, 잠금을 하나 얻을 때마다 따로 걸린다. 한 트랜잭션에 문장을 여럿 넣으면 앞 문장이 얻은 잠금은
+    트랜잭션 끝까지 남는다. 그래서 짧은 잠금이 목적인 걸음(예: CHECK NOT VALID 와 VALIDATE)은 ddl 을 따로 부른다.
+    포기한 시도는 롤백되고, 앞서 따로 커밋한 걸음은 그대로 남는다. 돌려주는 값은 잠금을 못 얻어 다시 한 횟수."""
     retries = 0
     while True:
         try:
             with conn.transaction():
                 if lock_timeout_ms is not None:
                     conn.execute(f"SET LOCAL lock_timeout = '{int(lock_timeout_ms)}ms'")
-                conn.execute(sql)
+                if callable(sql):
+                    sql(conn)          # 잠금 뒤 검사가 필요한 바꾸기(contract)는 함수로 넘긴다
+                else:
+                    conn.execute(sql)
             return retries
         except psycopg.errors.LockNotAvailable:
             retries += 1
@@ -61,12 +68,18 @@ def expand(conn: psycopg.Connection, **kw) -> int:
                      "ADD COLUMN IF NOT EXISTS given_name text", **kw)
 
 
+STALE = f"name IS NOT NULL AND (family_name IS DISTINCT FROM {FAMILY_SQL} OR given_name IS DISTINCT FROM {GIVEN_SQL})"
+
+
 def backfill(conn: psycopg.Connection, batch: int = 1000, pause: float = 0.0,
              max_wait: float = 30.0) -> tuple[int, int, float]:
-    """P2: 새 칸이 빈 행을 name 에서 채운다. batch 개씩 따로 커밋한다(한 묶음의 행 잠금은 그 묶음 동안만).
-    다른 요청이 쥔 행은 건너뛰고(SKIP LOCKED) 다음 바퀴에 다시 본다. 남은 행이 모두 잠겨 max_wait 초 동안 하나도 못 채우면
-    TimeoutError(교차검토 3: 전에는 끝없이 기다렸다). 돌려주는 값: (채운 행 수, 묶음 수, 가장 오래 걸린 묶음 초).
-    새 칸이 이미 찬 행은 다시 보지 않는다. 채운 뒤 옛 판이 name 만 고친 행은 mismatches() 로 찾는다(이 함수로는 고쳐지지 않는다)."""
+    """P2: 새 칸이 name 을 나눈 값과 다른 행(비어 있거나, 채운 뒤 옛 판이 name 만 고쳐 낡은 행)을 name 에서 다시 채운다
+    (2회차 교차검토 3: 전에는 빈 행만 골라 낡은 행이 남았다). name 이 기준인 동안(v4 를 배포하기 전)에만 부른다.
+    v4 뒤에 부르면 새 칸의 최신 이름을 옛 name 으로 덮는다(계획 검사 plan.walk 가 막는다).
+    자동 커밋 연결에서 부른다. batch 개씩 따로 커밋해 한 묶음의 행 잠금은 그 묶음 동안만 쥔다.
+    다른 요청이 쥔 행은 건너뛰고(SKIP LOCKED) 다음 바퀴에 다시 본다. max_wait 는 "한 행도 채우지 못한 채 흐른 시간"의 상한이다
+    (전체 실행 시간이나 SQL 한 문장의 대기 시간 상한이 아니다. 다른 세션이 표 잠금을 쥐면 문장 자체가 기다린다).
+    돌려주는 값: (채운 행 수, 묶음 수, 가장 오래 걸린 묶음 초)."""
     if batch < 1:
         raise ValueError("batch 는 1 이상")
     total = batches = 0
@@ -77,11 +90,11 @@ def backfill(conn: psycopg.Connection, batch: int = 1000, pause: float = 0.0,
         with conn.transaction():
             n = conn.execute(
                 f"UPDATE members23 SET family_name = {FAMILY_SQL}, given_name = {GIVEN_SQL} WHERE id IN ("
-                "SELECT id FROM members23 WHERE given_name IS NULL AND name IS NOT NULL ORDER BY id LIMIT %s "
+                f"SELECT id FROM members23 WHERE {STALE} ORDER BY id LIMIT %s "
                 "FOR UPDATE SKIP LOCKED)", (batch,)).rowcount
         longest = max(longest, time.perf_counter() - start)
         if n == 0:
-            left = conn.execute("SELECT count(*) FROM members23 WHERE given_name IS NULL AND name IS NOT NULL").fetchone()[0]
+            left = mismatches(conn)
             if left == 0:
                 return total, batches, longest
             idle_since = idle_since or time.monotonic()
@@ -98,9 +111,7 @@ def backfill(conn: psycopg.Connection, batch: int = 1000, pause: float = 0.0,
 
 def mismatches(conn: psycopg.Connection) -> int:
     """name 이 있는데 새 칸이 name 을 나눈 값과 다른 행 수. 0 이어야 name 을 지워도 잃는 것이 없다."""
-    return conn.execute(
-        f"SELECT count(*) FROM members23 WHERE name IS NOT NULL AND "
-        f"(family_name IS DISTINCT FROM {FAMILY_SQL} OR given_name IS DISTINCT FROM {GIVEN_SQL})").fetchone()[0]
+    return conn.execute(f"SELECT count(*) FROM members23 WHERE {STALE}").fetchone()[0]
 
 
 def relax_name(conn: psycopg.Connection, **kw) -> int:
@@ -108,9 +119,26 @@ def relax_name(conn: psycopg.Connection, **kw) -> int:
     return ddl(conn, "ALTER TABLE members23 ALTER COLUMN name DROP NOT NULL", **kw)
 
 
+class NotReady(Exception):
+    """좁히기 전 검사에 걸렸다. name 을 지우면 잃는 이름이 있다."""
+
+
+def _drop_name_if_safe(conn: psycopg.Connection) -> None:
+    # 표 잠금을 먼저 잡고(그동안 새 쓰기가 끼어들지 못함) 새 칸이 빈 행이 없는지 본 뒤 지운다. 같은 트랜잭션이라
+    # 검사와 지우기 사이에 행이 바뀌지 않는다(2회차 교차검토 3)
+    conn.execute("LOCK TABLE members23 IN ACCESS EXCLUSIVE MODE")
+    if "name" not in columns(conn):
+        return
+    empty = conn.execute("SELECT count(*) FROM members23 WHERE given_name IS NULL").fetchone()[0]
+    if empty:
+        raise NotReady(f"새 이름 칸(given_name)이 빈 행 {empty}개. 채운 뒤 좁힌다")
+    conn.execute("ALTER TABLE members23 DROP COLUMN name")
+
+
 def contract(conn: psycopg.Connection, **kw) -> int:
-    """P4: name 지우기. 표를 다시 쓰지 않는다(칸을 숨기고 나중에 VACUUM FULL 등에서 공간을 돌려받음). 되돌릴 수 없다."""
-    return ddl(conn, "ALTER TABLE members23 DROP COLUMN IF EXISTS name", **kw)
+    """P4: name 지우기. 새 칸이 빈 행이 있으면 NotReady 로 멈춘다(지우지 않음). 표를 다시 쓰지 않는다
+    (칸을 숨기고 나중에 VACUUM FULL 등에서 공간을 돌려받음). 되돌릴 수 없다."""
+    return ddl(conn, _drop_name_if_safe, **kw)
 
 
 def big_bang(conn: psycopg.Connection) -> float:

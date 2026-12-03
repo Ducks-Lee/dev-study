@@ -241,7 +241,12 @@ def exp_expand() -> list[str]:
         w = {new_side: 100, old_side: 0}
         weights(w["blue"], w["green"])
         mark(f"{version} 로 모두")
-        time.sleep(2)
+        # 옛 판 내리기: 새 요청은 이미 안 가고, 멈출 때 uvicorn 이 처리 중인 요청을 마치기를 기다린다. 멈춘 뒤에는
+        # 옛 판의 쓰기가 더 없다(2회차 교차검토 1, 3: 요청이 멈춘 것만 보고 채우면 처리 중이던 옛 쓰기가 늦게 끝날 수 있다)
+        s = time.perf_counter()
+        compose("stop", "-t", "10", old_side)
+        notes.append(f"{version} 로 넘긴 뒤 옛 판({old_side}) 내리기 {time.perf_counter() - s:.1f}초")
+        time.sleep(1)
 
     with connect() as conn:
         at(t0, 5)
@@ -255,7 +260,10 @@ def exp_expand() -> list[str]:
         notes.append(f"채우기 {filled}행, 묶음 {batches}개(200행씩), 가장 오래 걸린 묶음 {longest * 1000:.0f}ms, "
                      f"전체 {time.perf_counter() - s:.1f}초")
         mark("채우기 P2 끝")
-        notes.append(f"채운 뒤 새 칸이 name 과 다른 행 {schema.mismatches(conn)}개")
+        stale = schema.mismatches(conn)
+        notes.append(f"v3 배포 전(채운 뒤) 새 칸이 name 과 다른 행 {stale}개")
+        if stale:
+            raise RuntimeError(f"v3 배포 전 새 칸이 낡은 행 {stale}개: 다시 채운 뒤 진행한다")
         roll("blue", "green", "v3")
         retries = schema.relax_name(conn)
         notes.append(f"name NOT NULL 풀기 잠금 재시도 {retries}번")
@@ -266,13 +274,13 @@ def exp_expand() -> list[str]:
             # 교차검토 5: v4 는 name 을 쓰지 않으므로 이 뒤로는 name 과 새 칸이 달라도 정상이다. 그래서 여기서 확인하고 멈춘다
             raise RuntimeError(f"v4 배포 전 새 칸이 낡은 행 {stale}개: 옛 판이 남아 있었다. 다시 채운 뒤 진행한다")
         roll("green", "blue", "v4")
-        retries = schema.contract(conn)
-        notes.append(f"좁히기(name 지우기) 잠금 재시도 {retries}번")
+        retries = schema.contract(conn)      # 새 칸이 빈 행이 있으면 NotReady 로 멈춘다
+        notes.append(f"좁히기(name 지우기, 표 잠금 뒤 새 칸이 빈 행 0 확인) 잠금 재시도 {retries}번")
         mark("좁히기 P4")
         empty = conn.execute("SELECT count(*) FROM members23 WHERE given_name IS NULL").fetchone()[0]
         notes.append(f"좁힌 뒤 이름(given_name)이 빈 행 {empty}개, 전체 행 {conn.execute('SELECT count(*) FROM members23').fetchone()[0]}개")
     pts = k6.wait()
-    lines = ["- 부하: 초당 100개 110초(실험 1과 같은 섞기). 배포마다 새 판을 띄워 두 판이 반씩 8초 받은 뒤 모두 넘김",
+    lines = ["- 부하: 초당 100개 110초(실험 1과 같은 섞기). 배포마다 새 판을 띄워 두 판이 반씩 8초 받은 뒤 모두 넘기고 옛 판을 내림",
              *[f"- {n}" for n in notes]]
     bounds = marks + [("끝", float("inf"))]
     for (label, s), (_, e) in zip(bounds, bounds[1:]):
@@ -471,7 +479,7 @@ def run_canary(name: str, fault: str, rate: int, window: float, max_extends: int
             time.sleep(window)
             w = gate.window(before, scrape("green"))
             v = gate.judge(w, rule)
-            d = canary.next_step(state, v.ok, v.judged, v.reason, max_extends=max_extends)
+            d = canary.next_step(state, canary.verdict_of(v.ok, v.judged), v.reason, max_extends=max_extends)
             log.append(f"  · [{time.time() - t0:5.1f}초] {state.weight}% 에서 {window:.0f}초: {v.reason} → {d.action}")
             state = d.state
     except Exception:
