@@ -1,0 +1,209 @@
+# 22단계: 나눈 서비스 묶음(이 컴퓨터의 Docker 에서만). 직접 띄우지 않고 experiment.py 가 띄운다.
+# 21단계 묶음(books-consist)과 섞이지 않게 프로젝트 이름(books-events), 네트워크, 볼륨, 포트(5520–5528)를 따로 쓴다.
+#
+#   실험 ──HTTP──▶ gateway(Caddy) ──/api/*──▶ rental ──(toxi:18001)──▶ payment ──(toxi:18002)──▶ fakepg(가짜 결제 대행사)
+#      └─(toxi:18003, 응답 잃기)──────────────▶ rental ──▶ points(21단계)
+#                                               └── outbox ──▶ rabbitmq ──┬─▶ notify
+#                                                                         └─▶ readmodel(22단계: 회원별 빌린 권수 읽기 모델)
+#   DB = PostgreSQL 한 대 안에 DB 다섯 개(rental, payment, notify, points, readmodel)와 계정 다섯 개. 계정은 자기 DB 에만 접속할 수 있다(pg-init.sh)
+#   rental 프로세스 안에서 사가 조정자(스레드 2개)와 대사 작업자가 돈다. payment 프로세스 안에서 결제 대사 작업자가 돈다
+#
+# 밖으로 여는 포트(모두 127.0.0.1): 5520 게이트웨이, 5521 Toxiproxy 관리, 5522 DB(사람과 실험이 볼 때), 5524 대여 직접, 5525 결제 직접,
+#   5526 가짜 대행사 관리, 5527 응답을 잃게 할 수 있는 대여 입구(Toxiproxy 를 거침), 5528 포인트 직접.
+#   실제 운영에서는 게이트웨이 말고는 밖에 열지 않는다
+# DB 는 2단계 커밋 실험(실험 4)을 위해 max_prepared_transactions 를 켰다. 서비스 코드는 2단계 커밋을 쓰지 않는다
+# 손으로 볼 때(s22_events/split 에서):
+#   docker compose -p books-events ps
+#   docker compose -p books-events logs rental --tail 20
+#   docker compose -p books-events down -v
+
+name: books-events
+
+x-app: &app
+  image: books-events:${SPLIT_TAG:-unset}
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [split]
+  restart: "no"
+
+services:
+  db:
+    image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin_db_password
+    command: ["postgres", "-c", "max_connections=200", "-c", "max_prepared_transactions=20", "-c", "lc_messages=C"]
+    secrets: [admin_db_password, rental_db_password, payment_db_password, notify_db_password, points_db_password,
+              readmodel_db_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./pg-init.sh:/docker-entrypoint-initdb.d/10-services.sh:ro
+    ports: ["127.0.0.1:5522:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    cpus: 1
+    networks: [split]
+
+  rabbitmq:
+    image: rabbitmq:4.1-alpine@sha256:fcd602f88d39dc36862b93d1e2bb7ad7a5e7277fde66c2fd697fe213f2c1ebec
+    volumes:
+      - ./secrets/rabbitmq.conf:/etc/rabbitmq/conf.d/20-books.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    networks: [split]
+
+  toxi:
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
+    command: ["-host", "0.0.0.0", "-config", "/config/toxiproxy.json"]
+    volumes:
+      - ./toxiproxy.json:/config/toxiproxy.json:ro
+    ports: ["127.0.0.1:5521:8474", "127.0.0.1:5527:18003"]
+    networks: [split]
+
+  fakepg:
+    <<: *app
+    command: ["uvicorn", "split.fake_pg:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports: ["127.0.0.1:5526:8000"]
+    cpus: 0.5
+
+  payment:
+    <<: *app
+    command: ["uvicorn", "split.payment.app:build_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--http", "h11", "--no-access-log", "--timeout-graceful-shutdown", "5"]
+    environment:
+      PAYMENT_DB_URL_FILE: /run/secrets/payment_db_url
+      PAYMENT_INTERNAL_KEY_FILE: /run/secrets/internal_key
+      PAYMENT_PG_URL: ${PAYMENT_PG_URL:-http://toxi:18002}
+      PAYMENT_PG_TIMEOUT: ${PAYMENT_PG_TIMEOUT:-5}
+      PAYMENT_MIN_START: ${PAYMENT_MIN_START:-0.25}
+      PAYMENT_RECONCILE_LEASE: ${PAYMENT_RECONCILE_LEASE:-30}    # 대행사 호출 시간 제한(5초)보다 길게
+      PAYMENT_RECONCILE_EVERY: ${PAYMENT_RECONCILE_EVERY:-2}
+      PAYMENT_RECONCILE_ABSENT_GRACE: ${PAYMENT_RECONCILE_ABSENT_GRACE:-60}   # 대행사에 기록이 없을 때 not_sent 로 굳히기 전 더 기다림
+    secrets: [payment_db_url, internal_key]
+    ports: ["127.0.0.1:5525:8000"]
+    healthcheck: &health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    cpus: 1
+    depends_on:
+      db: {condition: service_healthy}
+
+  points:
+    <<: *app
+    command: ["uvicorn", "split.points.app:build_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--http", "h11", "--no-access-log", "--timeout-graceful-shutdown", "5"]
+    environment:
+      POINTS_DB_URL_FILE: /run/secrets/points_db_url
+      POINTS_INTERNAL_KEY_FILE: /run/secrets/internal_key
+    secrets: [points_db_url, internal_key]
+    ports: ["127.0.0.1:5528:8000"]
+    healthcheck: *health
+    cpus: 0.5
+    depends_on:
+      db: {condition: service_healthy}
+
+  rental:
+    <<: *app
+    command: ["uvicorn", "split.rental.app:build_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--http", "h11", "--no-access-log", "--timeout-graceful-shutdown", "5"]
+    restart: ${RENTAL_RESTART:-on-failure}   # 장애 주입(BOOKS_CRASH) 실험은 "no" 로 두고 experiment.py 가 바로 다시 띄운다(Docker 의 재시작 지연이 길어지지 않게)
+    environment:
+      RENTAL_DB_URL_FILE: /run/secrets/rental_db_url
+      RENTAL_USER_KEY_FILE: /run/secrets/user_key
+      RENTAL_INTERNAL_KEY_FILE: /run/secrets/internal_key
+      RENTAL_AMQP_URL_FILE: /run/secrets/amqp_url
+      RENTAL_PAYMENT_URL: ${RENTAL_PAYMENT_URL:-http://toxi:18001}
+      RENTAL_POINTS_URL: ${RENTAL_POINTS_URL:-http://points:8000}
+      RENTAL_POINTS_BREAKER: ${RENTAL_POINTS_BREAKER:-off}
+      RENTAL_PAY_BUDGET: ${RENTAL_PAY_BUDGET:-2}
+      RENTAL_EVENTS: ${RENTAL_EVENTS:-outbox}
+      RENTAL_RELAY: ${RENTAL_RELAY:-on}
+      RENTAL_SAGA_WORKERS: ${RENTAL_SAGA_WORKERS:-2}
+      RENTAL_SAGA_LEASE: ${RENTAL_SAGA_LEASE:-10}
+      RENTAL_SAGA_MAX_ATTEMPTS: ${RENTAL_SAGA_MAX_ATTEMPTS:-8}
+      RENTAL_SAGA_PAY_WINDOW: ${RENTAL_SAGA_PAY_WINDOW:-60}
+      RENTAL_SAGA_BASE_DELAY: ${RENTAL_SAGA_BASE_DELAY:-0.5}
+      RENTAL_SAGA_MAX_DELAY: ${RENTAL_SAGA_MAX_DELAY:-5}
+      RENTAL_RECONCILE_LEASE: ${RENTAL_RECONCILE_LEASE:-60}
+      RENTAL_ASYNC_WORKERS: ${RENTAL_ASYNC_WORKERS:-2}
+      RENTAL_POOL_SIZE: ${RENTAL_POOL_SIZE:-10}
+      RENTAL_EVENT_SCHEMA: ${RENTAL_EVENT_SCHEMA:-2}          # 22단계: 내는 이벤트의 판(2 또는 3)
+      RENTAL_EVENT_EXPAND: ${RENTAL_EVENT_EXPAND:-on}         # 3판에 옛 이름(member_id)도 함께 싣는가
+      RENTAL_EVENT_PARTITIONS: ${RENTAL_EVENT_PARTITIONS:-0}  # 라우팅 키에 칸 번호를 붙이는가(0 이면 안 붙임)
+      BOOKS_CRASH: ${BOOKS_CRASH:-}
+    secrets: [rental_db_url, user_key, internal_key, amqp_url]
+    ports: ["127.0.0.1:5524:8000"]
+    healthcheck: *health
+    cpus: 1
+    depends_on:
+      db: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  notify:
+    <<: *app
+    command: ["python", "-m", "split.notify.worker"]
+    environment:
+      NOTIFY_DB_URL_FILE: /run/secrets/notify_db_url
+      NOTIFY_AMQP_URL_FILE: /run/secrets/amqp_url
+    secrets: [notify_db_url, amqp_url]
+    cpus: 0.5
+    restart: on-failure
+    depends_on:
+      db: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  readmodel:
+    <<: *app
+    command: ["python", "-m", "split.readmodel.worker"]
+    environment:
+      READMODEL_DB_URL_FILE: /run/secrets/readmodel_db_url
+      READMODEL_AMQP_URL_FILE: /run/secrets/amqp_url
+      READMODEL_MODE: ${READMODEL_MODE:-version}
+      READMODEL_READER: ${READMODEL_READER:-upcast}    # strict_v2 는 3판을 모르는 옛 소비자 흉내(섞인 배포 실험)
+      READMODEL_CONSUMERS: ${READMODEL_CONSUMERS:-1}
+    secrets: [readmodel_db_url, amqp_url]
+    cpus: 0.5
+    restart: on-failure
+    depends_on:
+      db: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  gateway:
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports: ["127.0.0.1:5520:80"]
+    networks: [split]
+
+secrets:
+  admin_db_password: {file: ./secrets/admin_db_password}
+  rental_db_password: {file: ./secrets/rental_db_password}
+  payment_db_password: {file: ./secrets/payment_db_password}
+  notify_db_password: {file: ./secrets/notify_db_password}
+  points_db_password: {file: ./secrets/points_db_password}
+  readmodel_db_password: {file: ./secrets/readmodel_db_password}
+  rental_db_url: {file: ./secrets/rental_db_url}
+  payment_db_url: {file: ./secrets/payment_db_url}
+  notify_db_url: {file: ./secrets/notify_db_url}
+  points_db_url: {file: ./secrets/points_db_url}
+  readmodel_db_url: {file: ./secrets/readmodel_db_url}
+  user_key: {file: ./secrets/user_key}
+  internal_key: {file: ./secrets/internal_key}
+  amqp_url: {file: ./secrets/amqp_url}
+
+volumes:
+  pgdata:
+
+networks:
+  split:

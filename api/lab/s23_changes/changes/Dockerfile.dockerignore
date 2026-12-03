@@ -1,0 +1,9 @@
+# 23단계 이미지에 넣을 파일만(허용 목록). 비밀 값과 실험 결과는 넣지 않는다
+*
+!deploy/requirements-runtime.txt
+!changes/
+changes/secrets
+changes/out
+changes/k6
+**/__pycache__
+**/*.pyc

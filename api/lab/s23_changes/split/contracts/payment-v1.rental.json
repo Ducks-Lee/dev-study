@@ -1,0 +1,56 @@
+{
+  "consumer": "rental",
+  "provider": "payment",
+  "about": "대여 서비스(소비자)가 결제 서비스(제공자)의 POST /internal/v1/charges 에서 기대하는 것만 적는다. 여기 없는 필드는 대여 서비스가 쓰지 않으므로 결제 서비스가 더해도 된다. 여기 있는 것을 바꾸려면 두 팀이 먼저 이 파일을 함께 고친다. 시험: test_split_contract.py",
+  "interactions": [
+    {
+      "name": "새 결제 성공",
+      "given": "pg-ok",
+      "request": {"key": "rental-1-abcdefgh", "body": {"rental_id": 1, "member_id": 7, "amount": 1000}},
+      "response": {"status": 201, "fields": {"status": "string", "charge_id": "string"}, "values": {"status": "succeeded"}},
+      "rental_sees": "succeeded"
+    },
+    {
+      "name": "같은 키로 다시(지난 성공)",
+      "given": "pg-ok, same-key-charged",
+      "request": {"key": "rental-1-abcdefgh", "body": {"rental_id": 1, "member_id": 7, "amount": 1000}},
+      "response": {"status": 200, "fields": {"status": "string", "charge_id": "string"}, "values": {"status": "succeeded"}},
+      "rental_sees": "succeeded"
+    },
+    {
+      "name": "대행사가 거절",
+      "given": "pg-declines",
+      "request": {"key": "rental-2-abcdefgh", "body": {"rental_id": 2, "member_id": 7, "amount": 1000}},
+      "response": {"status": 402, "fields": {"status": "string"}, "values": {"status": "declined"}},
+      "rental_sees": "declined"
+    },
+    {
+      "name": "대행사가 답하지 않음",
+      "given": "pg-down",
+      "request": {"key": "rental-3-abcdefgh", "body": {"rental_id": 3, "member_id": 7, "amount": 1000}},
+      "response": {"status": 503, "fields": {"processed": "string"}, "one_of": {"processed": ["unknown", "not-processed"]}},
+      "rental_sees": "error"
+    },
+    {
+      "name": "넘겨 준 남은 시간이 모자람",
+      "given": "pg-ok",
+      "request": {"key": "rental-4-abcdefgh", "deadline_ms": "10", "body": {"rental_id": 4, "member_id": 7, "amount": 1000}},
+      "response": {"status": 504, "fields": {"processed": "string"}, "values": {"processed": "not-processed"}},
+      "rental_sees": "error:not-processed"
+    },
+    {
+      "name": "같은 키를 다른 금액에",
+      "given": "pg-ok, same-key-charged",
+      "request": {"key": "rental-1-abcdefgh", "body": {"rental_id": 1, "member_id": 7, "amount": 2000}},
+      "response": {"status": 409, "fields": {"type": "string"}, "suffix": {"type": "key-reused"}},
+      "rental_sees": "conflict"
+    },
+    {
+      "name": "내부 토큰 없음",
+      "given": "pg-ok",
+      "request": {"key": "rental-5-abcdefgh", "no_token": true, "body": {"rental_id": 5, "member_id": 7, "amount": 1000}},
+      "response": {"status": 401, "fields": {}},
+      "rental_sees": "error:not-processed"
+    }
+  ]
+}

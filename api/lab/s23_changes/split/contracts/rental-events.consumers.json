@@ -1,0 +1,29 @@
+{
+  "provider": "rental",
+  "about": "대여 서비스가 내는 이벤트(rental.events 교환기)에서 받는 쪽마다 쓰는 필드만 적는다. 여기 없는 필드는 받는 쪽이 쓰지 않으므로 대여 서비스가 더해도 된다. 여기 있는 필드의 이름을 바꾸거나 빼려면 받는 쪽이 모두 새 이름을 읽게 된 뒤에 한다(그동안은 두 이름을 함께 싣는다). 'one_of' 는 둘 중 하나만 있어도 된다는 뜻. 시험: test_events_contract.py",
+  "consumers": [
+    {
+      "name": "notify",
+      "version": "22단계(변환기로 읽음)",
+      "types": ["rental.created", "rental.confirmed", "rental.cancelled", "rental.returned"],
+      "fields": {"event_id": "string", "type": "string", "rental_id": "integer", "book_id": "integer"},
+      "one_of": [["member_id", "borrower_id"]]
+    },
+    {
+      "name": "readmodel",
+      "version": "22단계(변환기로 읽음)",
+      "types": ["rental.created", "rental.confirmed", "rental.cancelled", "rental.returned"],
+      "fields": {"event_id": "string", "type": "string", "rental_id": "integer", "book_id": "integer",
+                 "seq": "integer", "status": "string"},
+      "one_of": [["member_id", "borrower_id"]]
+    },
+    {
+      "name": "readmodel-old",
+      "version": "2판만 아는 옛 소비자(섞인 배포 동안 남아 있는 판)",
+      "types": ["rental.created", "rental.confirmed", "rental.cancelled", "rental.returned"],
+      "fields": {"event_id": "string", "type": "string", "rental_id": "integer", "book_id": "integer",
+                 "member_id": "integer", "seq": "integer", "status": "string"},
+      "one_of": []
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+[
+  {"name": "payment", "listen": "0.0.0.0:18001", "upstream": "payment:8000", "enabled": true},
+  {"name": "fakepg", "listen": "0.0.0.0:18002", "upstream": "fakepg:8000", "enabled": true},
+  {"name": "rentalapi", "listen": "0.0.0.0:18003", "upstream": "rental:8000", "enabled": true}
+]

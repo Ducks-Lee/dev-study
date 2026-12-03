@@ -1,0 +1,83 @@
+# 23단계: 운영 중 변경 실습 묶음(이 컴퓨터의 Docker 에서만). 직접 띄우지 않고 experiment.py 가 띄운다.
+#
+#   k6 ──▶ router(무게 나눔 프록시) ──┬─▶ blue(회원 서비스, 판은 APP_VERSION)  ──┐
+#                                      └─▶ green(회원 서비스, 다른 판)         ──┴─▶ db(PostgreSQL, members23 표)
+#   실험(이 컴퓨터) ──▶ router 의 /_router/weights(무게 바꾸기), blue·green 의 /metrics(카나리 판정), db(표 구조 바꾸기)
+#
+# 22단계 묶음과 섞이지 않게 프로젝트 이름(books-changes), 네트워크, 볼륨, 포트(5530–5533)를 따로 쓴다.
+# 밖으로 여는 포트(모두 127.0.0.1): 5530 프록시, 5531 blue 직접, 5532 green 직접, 5533 DB
+# blue 와 green 의 판은 실험이 환경 변수(BLUE_VERSION, GREEN_VERSION, *_FAULT)를 바꿔 컨테이너를 다시 만들어 바꾼다(파랑/초록 배포)
+# 손으로 볼 때(s23_changes/changes 에서):
+#   docker compose -p books-changes ps
+#   docker compose -p books-changes down -v
+
+name: books-changes
+
+x-app: &app
+  image: books-changes:${CHANGES_TAG:-unset}
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [changes]
+  restart: "no"
+  secrets: [db_url]
+  cpus: 1
+
+services:
+  db:
+    image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    environment:
+      POSTGRES_USER: books
+      POSTGRES_DB: members
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    command: ["postgres", "-c", "max_connections=100", "-c", "lc_messages=C"]
+    secrets: [db_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:5533:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U books -d members"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    cpus: 1
+    networks: [changes]
+
+  blue:
+    <<: *app
+    environment:
+      APP_VERSION: ${BLUE_VERSION:-v1}
+      FAULT_RATE: ${BLUE_FAULT:-0}
+      DB_URL_FILE: /run/secrets/db_url
+    command: ["uvicorn", "changes.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports: ["127.0.0.1:5531:8000"]
+    depends_on: {db: {condition: service_healthy}}
+
+  green:
+    <<: *app
+    environment:
+      APP_VERSION: ${GREEN_VERSION:-v1}
+      FAULT_RATE: ${GREEN_FAULT:-0}
+      DB_URL_FILE: /run/secrets/db_url
+    command: ["uvicorn", "changes.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports: ["127.0.0.1:5532:8000"]
+    depends_on: {db: {condition: service_healthy}}
+
+  router:
+    <<: *app
+    secrets: []
+    environment:
+      BLUE_URL: http://blue:8000
+      GREEN_URL: http://green:8000
+    command: ["uvicorn", "changes.router:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    ports: ["127.0.0.1:5530:8000"]
+
+networks:
+  changes: {}
+
+volumes:
+  pgdata: {}
+
+secrets:
+  db_password: {file: ./secrets/db_password}
+  db_url: {file: ./secrets/db_url}
