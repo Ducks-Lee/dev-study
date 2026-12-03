@@ -1,0 +1,60 @@
+# 15단계: 이미지에 넣는 실행용 패키지의 전체 목록(의존 패키지까지 버전을 고정한 lock 파일). 손으로 고치지 않는다.
+# 만드는 법: requirements-runtime.in 을 python:3.14-slim 컨테이너에서 설치한 뒤 pip freeze. s24_observe 폴더에서 예:
+#   docker run --rm -v "${PWD}:/w" -w /w python:3.14-slim sh -c "pip install -q -r deploy/requirements-runtime.in && pip freeze"
+# Dockerfile 은 이 파일을 --no-deps 로 설치한다. 여기 없는 패키지는 설치되지 않고, 빠진 것이 있으면 pip check 가 빌드를 멈춘다.
+# 24단계: OpenTelemetry 패키지와 그 의존 패키지(protobuf, requests 등)가 더해졌다.
+alembic==1.20.1
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+asgiref==3.13.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+fastapi==0.162.2
+googleapis-common-protos==1.76.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.20
+Mako==1.4.3
+MarkupSafe==3.0.4
+opentelemetry-api==1.45.3
+opentelemetry-exporter-http-transport==0.66b3
+opentelemetry-exporter-otlp-common==0.66b3
+opentelemetry-exporter-otlp-proto-common==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-instrumentation==0.66b3
+opentelemetry-instrumentation-asgi==0.66b3
+opentelemetry-instrumentation-dbapi==0.66b3
+opentelemetry-instrumentation-fastapi==0.66b3
+opentelemetry-instrumentation-httpx==0.66b3
+opentelemetry-instrumentation-psycopg==0.66b3
+opentelemetry-proto==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-semantic-conventions==0.66b3
+opentelemetry-util-http==0.66b3
+packaging==26.4
+pika==1.5.0
+prometheus_client==0.25.0
+protobuf==7.36.2
+psycopg==3.3.9
+psycopg-binary==3.3.9
+psycopg-pool==3.3.3
+pycparser==3.12
+pydantic==2.13.4
+pydantic_core==2.46.4
+PyJWT==2.15.1
+redis==7.4.1
+requests==2.34.2
+SQLAlchemy==2.1.8
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.3
+urllib3==2.8.0
+uvicorn==0.54.0
+wrapt==2.5.2

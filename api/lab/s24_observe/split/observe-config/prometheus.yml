@@ -1,0 +1,25 @@
+# 24단계 Prometheus 설정. 실습이라 긁는 간격을 짧게(5초) 둔다. 시간을 줄인 실험용 대상(slisim)만 1초
+global:
+  scrape_interval: 5s
+  evaluation_interval: 1s
+rule_files:
+  - /etc/prometheus/rules-slo.yml
+  - /etc/prometheus/rules-slo-fast.yml
+  - /etc/prometheus/rules-messaging.yml
+scrape_configs:
+  - job_name: services
+    static_configs:
+      - targets: ["rental:8000", "payment:8000", "points:8000"]
+  - job_name: workers
+    static_configs:
+      - targets: ["readmodel:9100", "notify:9100"]
+  - job_name: gateway
+    static_configs:
+      - targets: ["gateway:9180"]
+  - job_name: collector
+    static_configs:
+      - targets: ["collector:8888"]
+  - job_name: slisim
+    scrape_interval: 1s
+    static_configs:
+      - targets: ["slisim:9100"]

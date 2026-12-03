@@ -1,0 +1,127 @@
+24단계 실험 결과(experiment.py 가 쓴다. 절마다 그 절을 돌린 때의 코드 해시와 설정을 적는다)
+
+## check
+
+# 실행 2026-12-03T10:51:24+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): 없음
+결제 요청 1건: 상태 201, 77ms, 요청 번호 exp-check-eba66846
+결제 요청 추적 6a68340f19ed682d82c2e2d42a52fb0e: 구간 17개, 서비스별 {'gateway': 1, 'payment': 8, 'rental': 8}, 뿌리 구간 1개(gateway: gateway), SQL 구간 5개
+  구간 속성의 요청 번호: ['["exp-check-eba66846"]']
+  구간(시작 순, 앞 20개): gateway: gateway 43.0ms | rental: POST /rentals/{rental_id}/payment 41.5ms | rental: SELECT id, member_id, book_id, fee, paid, pay_key, charge_id 1.5ms | rental: UPDATE rentals SET pay_key = %s, pay_key_at = now() WHERE id 1.3ms | rental: POST 26.0ms | payment: POST /internal/v1/charges 20.0ms | payment: POST /internal/v1/charges http receive 0.0ms | payment: INSERT INTO charges (key, fingerprint, rental_id, member_id, 1.4ms | payment: POST 5.1ms | payment: UPDATE charges SET status = %s, pg_charge_id = %s, attempts  1.9ms | payment: POST /internal/v1/charges http send 0.0ms | payment: POST /internal/v1/charges http send 0.0ms | payment: POST /internal/v1/charges http send 0.0ms | rental: UPDATE rentals SET paid = true, charge_id = %s WHERE id = %s 1.2ms | rental: POST /rentals/{rental_id}/payment http send 0.0ms | rental: POST /rentals/{rental_id}/payment http send 0.0ms | rental: POST /rentals/{rental_id}/payment http send 0.0ms
+대여 만들기 1건(가격 500, 상태 202 → 마지막 confirmed): 같은 시간대 다른 추적 4개
+  추적 73f985426fff: 서비스 ['gateway', 'notify', 'readmodel', 'rental'], 구간 22개, 뿌리 ['gateway: gateway']
+  추적 8f2fe9255ca5: 서비스 ['gateway', 'rental'], 구간 6개, 뿌리 ['gateway: gateway']
+  추적 709955acd234: 서비스 ['gateway', 'rental'], 구간 6개, 뿌리 ['gateway: gateway']
+가격 0 대여(상태 201) 추적 73f985426fff: 서비스 ['gateway', 'notify', 'readmodel', 'rental'], 구간 22개. 메시지 구간: notify: rental.created process (부모 rental: rental.created publish) | rental: rental.created publish (부모 rental: POST /rentals) | readmodel: rental.created process (부모 rental: rental.created publish)
+  요청이 끝난 뒤 발행까지 11ms(중계가 outbox 를 0.2초마다 본다)
+게이트웨이 없이 시작한 추적(rental 에서 보임): 0개
+게이트웨이 없이 시작한 추적(readmodel 에서 보임): 1개, 예: 뿌리 ['readmodel: rental.confirmed process']
+게이트웨이 없이 시작한 추적(notify 에서 보임): 1개, 예: 뿌리 ['notify: rental.confirmed process']
+게이트웨이 없이 시작한 추적(payment 에서 보임): 0개
+대여 서비스 로그에서 요청 번호로 찾은 줄: 2026-12-03 01:51:16,224 rental.http INFO trace_id=6a68340f19ed682d82c2e2d42a52fb0e pay request_id=exp-check-eba66846 member=1 rental=1 status=201 ms=37.0
+
+## culprit
+
+# 실행 2026-12-03T10:51:39+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): 없음
+[대행사 800ms] 결제 40건(동시 4): 상태 {201: 40}, p50 874ms p99 929ms 최대 929ms
+  추적만 보고: 500ms 넘는 추적 40개 중 자기 시간이 가장 긴 구간(범인 후보) [('payment: POST', 40)]
+  예: 추적 7ed284b21e37d10a 전체 837ms, 자기 시간 상위 payment: POST 804ms | payment: POST /internal/v1/charges 12ms | rental: POST /rentals/{rental_id}/payment 11ms
+  로그만 보고: 대여 로그 40줄 중앙값 835ms, 결제 로그 40줄 중앙값 815ms
+[대여 행 잠금] 결제 40건(동시 4): 상태 {201: 40}, p50 1582ms p99 3114ms 최대 3114ms
+  추적만 보고: 500ms 넘는 추적 40개 중 자기 시간이 가장 긴 구간(범인 후보) [('rental: UPDATE rentals SET pay_key = %s, pay_key_at = now() WHERE id', 29), ('rental: UPDATE rentals SET paid = true, charge_id = %s WHERE id = %s', 11)]
+  예: 추적 e867b6eb0cf4ce7e 전체 1560ms, 자기 시간 상위 rental: UPDATE rentals SET pay_key = %s, pay_key_at = now() WHERE id 1489ms | payment: POST /internal/v1/charges 27ms | rental: POST /rentals/{rental_id}/payment 13ms
+  로그만 보고: 대여 로그 40줄 중앙값 1546ms, 결제 로그 40줄 중앙값 19ms
+
+## sampling
+
+# 실행 2026-12-03T10:52:27+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): {"비교": "head 10% / tail(오류·500ms 초과 모두 + 나머지 5%)"}
+[앞단 표본 10%] 보낸 요청 {'ok': 400, 'slow': 20, 'error': 20}, 응답 상태 ok {201: 400}, slow {201: 20}, error {503: 20}
+  남은 추적: ok 51/400, slow 3/20, error 2/20 (게이트웨이 추적 56개, 구간 950개)
+  수집기: 받은 구간 950개, Jaeger 로 보낸 구간 950개
+[뒷단 표본] 보낸 요청 {'ok': 400, 'slow': 20, 'error': 20}, 응답 상태 ok {201: 400}, slow {201: 20}, error {503: 20}
+  남은 추적: ok 28/400, slow 20/20, error 20/20 (게이트웨이 추적 68개, 구간 1136개)
+  수집기: 받은 구간 7461개, Jaeger 로 보낸 구간 1136개
+
+## overhead
+
+# 실행 2026-12-03T10:54:01+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): {"부하": "결제 요청 닫힌 고리 동시 8, 25초, 설정마다 두 번(순서를 섞어)"}
+[끔] 요청 1517개 60/s, p50 111.5ms p99 330.6ms, 오류 0, 요청당 CPU 대여 14.33ms 결제 12.95ms
+[켬 100%] 요청 1205개 48/s, p50 146.8ms p99 399.9ms, 오류 0, 요청당 CPU 대여 18.09ms 결제 14.86ms
+[켬 10%] 요청 1108개 44/s, p50 163.5ms p99 412.3ms, 오류 0, 요청당 CPU 대여 19.96ms 결제 16.86ms
+[켬 10%] 요청 1053개 42/s, p50 166.4ms p99 493.9ms, 오류 0, 요청당 CPU 대여 20.94ms 결제 17.38ms
+[켬 100%] 요청 1145개 46/s, p50 150.1ms p99 498.8ms, 오류 0, 요청당 CPU 대여 19.75ms 결제 15.96ms
+[끔] 요청 1010개 40/s, p50 178.5ms p99 419.5ms, 오류 0, 요청당 CPU 대여 22.49ms 결제 18.88ms
+두 번의 평균:
+  끔: 50/s, p50 145.0ms, p99 375.1ms, 대여 요청당 CPU 18.41ms
+  켬 100%: 47/s, p50 148.5ms, p99 449.4ms, 대여 요청당 CPU 18.92ms
+  켬 10%: 43/s, p50 165.0ms, p99 453.1ms, 대여 요청당 CPU 20.45ms
+
+## spancost
+
+# 실행 2026-12-03T11:56:56+09:00 | 코드 해시 s24-57f8f3629b78 | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): {"요청": 100000, "요청당 구간": 8, "내보내기": "아무것도 안 함(BatchSpanProcessor 뒤)", "잼": "프로세스 CPU 시간(process_time, 내보내기 스레드 포함). 같은 컴퓨터의 다른 일에 덜 흔들리게 벽시계 대신 씀. 눈금(약 16ms)이 묶음 하나(3초 넘음)에 비해 작게 요청 수를 10만으로"}
+추적 끔(공급자 없음): 요청당 CPU 11.2µs (다섯 번 중 가장 적은 것. 다섯 번 11.2, 63.4, 19.1, 14.1, 39.2), 끔보다 +0.0µs
+켬 0%(ParentBased + ALWAYS_OFF): 요청당 CPU 31.2µs (다섯 번 중 가장 적은 것. 다섯 번 146.7, 154.7, 38.3, 31.2, 33.3), 끔보다 +20.0µs
+켬 10%: 요청당 CPU 33.9µs (다섯 번 중 가장 적은 것. 다섯 번 198.0, 164.1, 33.9, 40.6, 40.0), 끔보다 +22.7µs
+켬 100%: 요청당 CPU 49.8µs (다섯 번 중 가장 적은 것. 다섯 번 314.5, 207.0, 87.7, 49.8, 61.7), 끔보다 +38.6µs
+(대여 서비스의 결제 요청 하나는 실험 3의 '끔'에서 요청당 CPU 14–22ms 를 썼다)
+
+## cardinality
+
+# 실행 2026-12-03T11:06:57+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): {"요청": "회원 N명이 대여 API 4개 주소를 1번씩, 상태 코드 2가지"}
+회원 50명, 회원 라벨 없음: 시계열 120개, 긁는 글 15KB, 글 만들기 1.4ms, 채우기 1ms
+회원 50명, 회원 라벨 있음: 시계열 3000개, 긁는 글 396KB, 글 만들기 63.0ms, 채우기 4ms
+회원 1000명, 회원 라벨 없음: 시계열 120개, 긁는 글 15KB, 글 만들기 1.5ms, 채우기 10ms
+회원 1000명, 회원 라벨 있음: 시계열 60000개, 긁는 글 7987KB, 글 만들기 969.3ms, 채우기 139ms
+회원 10000명, 회원 라벨 없음: 시계열 120개, 긁는 글 15KB, 글 만들기 1.9ms, 채우기 108ms
+회원 10000명, 회원 라벨 있음: 시계열 600000개, 긁는 글 80452KB, 글 만들기 9697.3ms, 채우기 1429ms
+(시계열 수 = 라벨 조합 수 x (버킷 11개 + +Inf 1개 + _count + _sum + _created) = 조합 수 x 15)
+
+## slo
+
+# 실행 2026-12-03T10:58:56+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): {"압축": "30배", "초당 요청": 50, "긁기": "1초", "규칙 계산": "1초", "단계": [["정상(채우기)", 0.0, 130], ["느린 새기: 4% 실패", 0.04, 600], ["정상", 0.0, 730], ["큰 장애: 20% 실패", 0.2, 90], ["정상", 0.0, 730], ["짧은 튐: 100% 실패", 1.0, 6], ["정상", 0.0, 60]]}
+[느린 새기: 4% 실패] 소진 속도 8배, 600초(실제 시간으로 300분)
+  계산으로 예상한 울림: 빠른 규칙 안 울림, 느린 규칙 540.0초
+  SimBurnFast: 안 울림
+  SimBurnSlow: 시작 뒤 539초에 울림, 616초까지(끝난 뒤 16초에 꺼짐) = 실제 시간 269.5분
+  SimErrorRatioHigh: 안 울림
+[큰 장애: 20% 실패] 소진 속도 40배, 90초(실제 시간으로 45분)
+  계산으로 예상한 울림: 빠른 규칙 43.2초, 느린 규칙 안 울림
+  SimBurnFast: 시작 뒤 45초에 울림, 97초까지(끝난 뒤 7초에 꺼짐) = 실제 시간 22.4분
+  SimBurnSlow: 안 울림
+  SimErrorRatioHigh: 시작 뒤 4초에 울림, 98초까지(끝난 뒤 8초에 꺼짐) = 실제 시간 1.9분
+[짧은 튐: 100% 실패] 소진 속도 200배, 6초(실제 시간으로 3분)
+  계산으로 예상한 울림: 빠른 규칙 안 울림, 느린 규칙 안 울림
+  SimBurnFast: 안 울림
+  SimBurnSlow: 안 울림
+  SimErrorRatioHigh: 시작 뒤 3초에 울림, 16초까지(끝난 뒤 10초에 꺼짐) = 실제 시간 1.4분
+정상 구간에 울림: AmqpDisconnected 99–178초
+정상 구간에 울림: AmqpReconnecting 84–583초
+실험 전체(45분 창)의 나쁜 비율 1.78% = 이 창을 30일로 볼 때 오류 예산의 356%
+
+## where
+
+# 실행 2026-12-03T10:58:52+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): 없음
+게이트웨이로 2개 스레드가 GET /api/rentals/1 을 보냄(요청마다 0.05초 쉼). 10초 뒤 대여 서비스를 멈췄다가 17초 뒤 다시 떠 응답함
+  클라이언트가 받은 상태: {200: 435, 502: 36}, 상태별 걸린 시간 200: p50 32ms p99 93ms 최대 158ms, 502: p50 644ms p99 3026ms 최대 3026ms
+  게이트웨이 지표(부하 동안 늘어난 수): {'200': 435, '502': 36}
+  대여 서비스 지표(그 주소의 요청 수): 멈추기 직전 217, 다시 뜬 뒤 끝날 때 207 (다시 뜨면 0 에서 시작. 멈춘 동안의 요청은 어디에도 없다)
+
+## silent
+
+# 실행 2026-12-03T10:59:44+09:00 | 코드 해시 s24-abc39f77576a | Docker 29.7.2 | Windows 11 | CPU 논리 코어 16
+# 설정(기본값과 다른 것): {"경보 규칙": "observe-config/rules-messaging.yml", "긁기": "5초", "규칙 계산": "1초"}
+[큐 선언 실패, 다시 붙기 backoff] 90초 동안 다시 붙은 횟수(지표) 10번, 경고 로그 10줄, 경보 {'AmqpDisconnected': [22.0], 'AmqpReconnecting': [7.0]}
+[큐 선언 실패, 다시 붙기 fixed] 90초 동안 다시 붙은 횟수(지표) 167번, 경고 로그 178줄, 경보 {'AmqpDisconnected': [16.0], 'AmqpReconnecting': ['이미 울리던 중']}
+[발행 막힘, 막힘 시간 제한 off] 대여 5건 만듦. (초, 보내지 못한 이벤트, 열린 트랜잭션 최장 초): [(5, 5, 5.1), (15, 5, 15.2), (25, 5, 25.3), (35, 5, 35.4), (45, 5, 45.5), (56, 5, 55.5)]
+  경보(막은 뒤 몇 초에 울렸나) {'AmqpPublishBlocked': [16.0], 'AmqpReconnecting': ['이미 울리던 중'], 'OutboxStuck': [36.0]}, 중계가 다시 붙은 횟수(이 대여 서비스가 뜬 뒤 누적) 0, 발행 확인을 기다린 가장 긴 초(지표) 59.9, 풀어 준 뒤 다 보내기까지 0.0초
+[발행 막힘, 막힘 시간 제한 10] 대여 5건 만듦. (초, 보내지 못한 이벤트, 열린 트랜잭션 최장 초): [(5, 5, 5.2), (15, 5, 5.1), (25, 5, 4.7), (36, 5, 4.4), (46, 5, 4.2), (56, 5, 4.0)]
+  경보(막은 뒤 몇 초에 울렸나) {'AmqpPublishBlocked': [17.0], 'AmqpReconnecting': ['이미 울리던 중', 32.0], 'OutboxStuck': [32.0]}, 중계가 다시 붙은 횟수(이 대여 서비스가 뜬 뒤 누적) 5, 발행 확인을 기다린 가장 긴 초(지표) 9.8, 풀어 준 뒤 다 보내기까지 0.0초
+[실패 큐] 읽을 수 없는 메시지 1개 → 실패 큐 길이 지표 1, DeadLettersPresent 경보 7초 뒤 울림
+

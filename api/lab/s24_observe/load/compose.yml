@@ -1,0 +1,252 @@
+# 19단계: 읽기 복제본 실험용 묶음(18단계 묶음에 PostgreSQL 읽기 복제본 두 대를 더했다. 이 컴퓨터의 Docker 에서만).
+# 16단계(books-load), 18단계(books-cache), api-lab(5470, 6390)과 섞이지 않게 프로젝트 이름, 네트워크, 볼륨, 포트를 따로 쓴다.
+# 직접 띄우지 않고 load/stack.py 와 experiment.py 가 띄운다.
+#
+#   db(주 DB) ──스트리밍 복제(WAL)──▶ replica1, replica2 (읽기 전용 복제본. 처음 뜰 때 pg_basebackup 으로 주 DB 를 복사한다)
+#   복제 계정 replicator 의 비밀번호는 secrets/repl_password 파일. 주 DB 는 load/pg/primary-init.sh, 복제본은 load/pg/replica-entrypoint.sh
+#
+#   k6(부하 도구) ──HTTPS──▶ proxy(Caddy) ──▶ hub:8001(app1), hub:8002(app2)
+#                                              │
+#   hub = Toxiproxy 컨테이너. app1, app2, payment, smtp, worker 가 이 컨테이너의 네트워크 공간을 함께 쓴다(network_mode).
+#         그래서 서버에게 결제 서비스, 메일 서버, DB 는 모두 127.0.0.1 이다. 15단계까지의 "결제 서비스와 메일 서버는 이 컴퓨터만"
+#         검사를 풀지 않고도, 모든 외부 연결이 Toxiproxy 를 거친다:
+#           127.0.0.1:15432 ─▶ db:5432          (DB. 느리게, 끊기, 답 없음)
+#           127.0.0.1:8180  ─▶ 127.0.0.1:8181   (가짜 결제 서비스)
+#           127.0.0.1:8280  ─▶ 127.0.0.1:8281   (가짜 메일 서버)
+#           127.0.0.1:16379 ─▶ redis:6379       (18단계 캐시. 느리게, 끊기)
+#           127.0.0.1:15433 ─▶ replica1:5432    (19단계 읽기 복제본. 끊기)
+#           127.0.0.1:15434 ─▶ replica2:5432
+#         hub 컨테이너를 다시 만들면 함께 쓰는 컨테이너도 모두 다시 만들어야 한다(네트워크 공간이 사라진다)
+#
+# 밖으로 여는 포트는 모두 127.0.0.1 에만 묶는다:
+#   5490 Toxiproxy 관리 API, 5491 주 DB, 5492 replica1, 5493 replica2 (사람이 psql 로 볼 때), 5494 프록시(HTTPS),
+#   5495–5496 app1–app2 직접(지표 읽기용. 프록시는 /metrics 를 막는다). 5497–5499 는 비워 둔다
+# 손으로 볼 때 (s19_scale/load 폴더에서):
+#   docker compose -p books-scale ps
+#   docker compose -p books-scale logs app1 --tail 20
+#   docker compose -p books-scale down -v     (DB 볼륨까지 지운다)
+
+name: books-scale
+
+x-app: &app
+  image: books-api:${APP_TAG:-unset}
+  environment: &app-env
+    BOOKS_STORE: pg
+    BOOKS_DATABASE_URL_FILE: /run/secrets/database_url
+    BOOKS_JWT_SECRET_FILE: /run/secrets/jwt_secret
+    BOOKS_CSRF_SECRET_FILE: /run/secrets/csrf_secret
+    BOOKS_CURSOR_SECRET_FILE: /run/secrets/cursor_secret
+    BOOKS_STARTUP_SCHEMA: wait
+    BOOKS_POOL_SIZE: ${BOOKS_POOL_SIZE:-5}
+    BOOKS_POOL_TIMEOUT: ${BOOKS_POOL_TIMEOUT:-5}
+    BOOKS_DOCS: "off"
+    BOOKS_RATE_STORE: pg
+    # 부하 시험은 모든 요청이 한 IP(k6 컨테이너)에서 온다. 요청 수 제한을 켜 두면 한도(초당 100개)에서 429 가 나고, 그것을
+    # 서버의 한계로 잘못 읽는다. 용량을 재는 실험은 끄고(off), 켠 상태를 재는 실험(실험 4)만 켠다
+    BOOKS_RATE_LIMIT: ${BOOKS_RATE_LIMIT:-off}
+    BOOKS_LOGIN_LIMIT: ${BOOKS_LOGIN_LIMIT:-off}
+    BOOKS_CLIENT_IP: trusted
+    BOOKS_TRUSTED_PROXIES: 172.30.29.10
+    BOOKS_NOTIFY_MODE: queue
+    BOOKS_PAYMENT_URL: http://127.0.0.1:8180
+    BOOKS_MAX_INFLIGHT: ${BOOKS_MAX_INFLIGHT:-off}       # 프로세스마다의 상한(작업 프로세스가 둘이면 서버 한 대에 두 배)
+    BOOKS_SHED_RETRY_AFTER: ${BOOKS_SHED_RETRY_AFTER:-1}
+    BOOKS_DB_STATEMENT_TIMEOUT: ${BOOKS_DB_STATEMENT_TIMEOUT:-off}
+    BOOKS_FLAGS_FILE: /etc/books-flags/flags.json
+    BOOKS_HASH_CONCURRENCY: ${BOOKS_HASH_CONCURRENCY:-off}  # 실험 5-3 의 "고친 뒤"는 1
+    BOOKS_JOB_MAX_ATTEMPTS: ${BOOKS_JOB_MAX_ATTEMPTS:-5}     # 작업 하나의 최대 시도 수(14단계). 실험 10 에서 바꿔 본다
+    BOOKS_JOB_BACKOFF_CAP: ${BOOKS_JOB_BACKOFF_CAP:-60}
+    # 18단계 캐시(main.py 머리말). Redis 주소는 Toxiproxy(127.0.0.1:16379)를 거친다
+    BOOKS_BOOK_CACHE: ${BOOKS_BOOK_CACHE:-off}
+    BOOKS_BOOK_CACHE_TTL: ${BOOKS_BOOK_CACHE_TTL:-60}
+    BOOKS_BOOK_CACHE_JITTER: ${BOOKS_BOOK_CACHE_JITTER:-0.1}
+    BOOKS_BOOK_CACHE_STALE: ${BOOKS_BOOK_CACHE_STALE:-0}
+    BOOKS_BOOK_CACHE_PROTECT: ${BOOKS_BOOK_CACHE_PROTECT:-lock}
+    BOOKS_BOOK_CACHE_LOCAL_TTL: ${BOOKS_BOOK_CACHE_LOCAL_TTL:-2}
+    BOOKS_REDIS_URL_FILE: /run/secrets/redis_url
+    BOOKS_REDIS_TIMEOUT: ${BOOKS_REDIS_TIMEOUT:-50}
+    BOOKS_REDIS_BREAKER: ${BOOKS_REDIS_BREAKER:-5/10}
+    BOOKS_CACHE_ENV: load
+    BOOKS_READ_LOCK: ${BOOKS_READ_LOCK:-0}
+    # 19단계 읽기 복제본(main.py 머리말). 복제본 주소도 Toxiproxy(127.0.0.1:15433, 15434)를 거친다
+    BOOKS_REPLICA_URLS_FILE: /run/secrets/replica_urls
+    BOOKS_READ_REPLICAS: ${BOOKS_READ_REPLICAS:-0}
+    BOOKS_REPLICA_MAX_LAG_MS: ${BOOKS_REPLICA_MAX_LAG_MS:-1000}
+    BOOKS_READ_YOUR_WRITES: ${BOOKS_READ_YOUR_WRITES:-off}
+    BOOKS_STICKY_WINDOW: ${BOOKS_STICKY_WINDOW:-5}
+    BOOKS_REPLICA_POOL_SIZE: ${BOOKS_REPLICA_POOL_SIZE:-5}
+    BOOKS_SYNC_COMMIT: ${BOOKS_SYNC_COMMIT:-on}   # 주 DB 연결의 synchronous_commit. on 은 PostgreSQL 기본값과 같다
+  secrets: [database_url, jwt_secret, csrf_secret, cursor_secret, redis_url, replica_urls]
+  volumes:
+    - ./flags:/etc/books-flags:ro     # 기능 스위치 파일. 두 서버가 같은 파일을 본다. 바꾸면 1–2초 안에 반영된다
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  network_mode: "service:hub"
+  depends_on:
+    hub: {condition: service_started}
+  cpus: ${APP_CPUS:-2}                 # 서버 한 대가 쓸 수 있는 CPU 코어 수. 부하 도구와 DB 가 같은 컴퓨터라 나눠 둔다
+  restart: "no"
+
+services:
+  db:
+    image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    environment:
+      POSTGRES_USER: books
+      POSTGRES_DB: library
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    # 19단계: wal_level=replica, max_wal_senders 는 PostgreSQL 17 의 기본값으로 복제가 된다. 동기 복제(synchronous_standby_names)는
+    # 실험이 ALTER SYSTEM 으로 잠깐 켰다가 끈다
+    command: ["postgres", "-c", "max_connections=100", "-c", "shared_buffers=256MB"]
+    secrets: [db_password, repl_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./pg/primary-init.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
+    ports: ["127.0.0.1:5491:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U books -d library"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    cpus: ${DB_CPUS:-1}                 # DB 한 대(주 DB, 복제본 각각)의 CPU. 19단계는 DB 가 먼저 막히게 작게 둔다(19-scale.md)
+    networks: [backend]
+
+  replica1: &replica                   # 19단계 읽기 복제본. 처음 뜰 때 주 DB 를 복사한다(데이터 볼륨이 비었을 때만)
+    image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    entrypoint: ["sh", "/pg/replica-entrypoint.sh"]
+    command: ["postgres", "-c", "max_connections=100", "-c", "shared_buffers=256MB"]
+    environment:
+      REPLICA_NAME: replica1
+      PGDATA: /var/lib/postgresql/data
+    secrets: [repl_password]
+    volumes:
+      - replica1data:/var/lib/postgresql/data
+      - ./pg:/pg:ro
+    ports: ["127.0.0.1:5492:5432"]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U books -d library"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    cpus: ${DB_CPUS:-1}
+    networks: [backend]
+
+  replica2:
+    <<: *replica
+    environment:
+      REPLICA_NAME: replica2
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - replica2data:/var/lib/postgresql/data
+      - ./pg:/pg:ro
+    ports: ["127.0.0.1:5493:5432"]
+
+  redis:                               # 18단계 공유 캐시. 저장하지 않고, 메모리 상한 64MB 를 넘으면 오래 안 쓴 키부터 버린다
+    image: redis:8.2.11-alpine@sha256:da23c2478319ceb4903857d77a2fd7aa5137d9e9d4c8165dafbacedac6403e95
+    # 계정은 비밀 값 파일(secrets/redis_acl: 기본 계정 끔, api 계정의 비밀번호는 SHA-256 해시로만)에서 읽는다
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru",
+              "--aclfile", "/run/secrets/redis_acl"]
+    secrets: [redis_acl]
+    cpus: 1
+    networks: [backend]
+
+  hub:                                 # Toxiproxy. 관리 API 는 컨테이너 안 0.0.0.0:8474 → 이 컴퓨터 127.0.0.1:5490
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "127.0.0.1:5490:8474"
+      - "127.0.0.1:5495:8001"
+      - "127.0.0.1:5496:8002"
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
+    networks:
+      backend: {ipv4_address: 172.30.29.20}
+
+  migrate:
+    <<: *app
+    command: ["python", "setup_db.py"]
+    profiles: [ops]
+  # APP_WORKERS: 서버 한 대(컨테이너)의 uvicorn 작업 프로세스 수(기본 1). 실험 5-6 에서 2 와 비교한다.
+  # 프로세스마다 연결 묶음(BOOKS_POOL_SIZE)과 덜어 내기 상한이 따로 생기고, /metrics 는 요청을 받은 프로세스 하나의 숫자만 보인다
+  app1:
+    <<: *app
+    command: ["uvicorn", "layered.main:app", "--host", "0.0.0.0", "--port", "8001", "--http", "h11", "--no-proxy-headers",
+              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20",
+              "--workers", "${APP_WORKERS:-1}"]
+  app2:
+    <<: *app
+    command: ["uvicorn", "layered.main:app", "--host", "0.0.0.0", "--port", "8002", "--http", "h11", "--no-proxy-headers",
+              "--no-access-log", "--no-server-header", "--log-config", "log_config.json", "--timeout-graceful-shutdown", "20",
+              "--workers", "${APP_WORKERS:-1}"]
+  worker:
+    <<: *app
+    command: ["python", "worker.py", "pg", "--id", "w1"]
+    cpus: 1
+
+  payment:                             # 가짜 결제 서비스(10단계). 실제 결제 서비스에 요청을 보내지 않는다. 127.0.0.1:8181 에서만 받는다
+    image: books-fakes:${APP_TAG:-unset}
+    command: ["python", "fake_payment_server.py", "--port", "8181"]
+    network_mode: "service:hub"
+    depends_on:
+      hub: {condition: service_started}
+    read_only: true
+    cap_drop: [ALL]
+  smtp:                                # 가짜 메일 서버(14단계). 실제 메일을 보내지 않는다. 127.0.0.1:8281 에서만 받는다
+    image: books-fakes:${APP_TAG:-unset}
+    command: ["python", "fake_smtp_server.py", "--port", "8281"]
+    network_mode: "service:hub"
+    depends_on:
+      hub: {condition: service_started}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+
+  proxy:
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    ports: ["127.0.0.1:5494:443"]
+    environment:
+      UPSTREAMS: ${UPSTREAMS:-hub:8001 hub:8002}   # Caddyfile 의 {$UPSTREAMS}. 서버 네 대일 때 stack.py 가 바꾼다
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    cpus: 2
+    networks:
+      backend: {ipv4_address: 172.30.29.10}
+
+  k6:                                  # 부하 도구. 실험 때마다 docker compose run --rm k6 run ... 으로 한 번 돌고 끝난다
+    image: grafana/k6:1.4.2@sha256:3656673de3f30424e8ebcfa46acd9558d83b6a43612d0f668ffeac953950c6c7
+    volumes:
+      - ./k6:/scripts:ro
+      - ./secrets/load_password:/run/secrets/load_password:ro
+      - ./out:/out
+    networks: [backend]
+    profiles: [tools]
+
+secrets:
+  db_password:   {file: ./secrets/db_password}
+  database_url:  {file: ./secrets/database_url}
+  jwt_secret:    {file: ./secrets/jwt_secret}
+  csrf_secret:   {file: ./secrets/csrf_secret}
+  cursor_secret: {file: ./secrets/cursor_secret}
+  redis_acl:     {file: ./secrets/redis_acl}
+  redis_url:     {file: ./secrets/redis_url}
+  repl_password: {file: ./secrets/repl_password}
+  replica_urls:  {file: ./secrets/replica_urls}
+
+volumes:
+  pgdata:
+  replica1data:
+  replica2data:
+  caddy_data:
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.30.29.0/24

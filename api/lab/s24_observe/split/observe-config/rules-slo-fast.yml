@@ -1,0 +1,40 @@
+# 24단계 실험용: 위 규칙의 창을 30배 줄인 것(1시간 → 120초, 5분 → 10초, 6시간 → 720초, 30분 → 60초)
+# 실험 4 의 가짜 부하(split/observe/sim.py, service="slisim")만 본다. 기준 속도(14.4, 6)와 한 창 경보 기준(5%)은 그대로다
+# 요청이 하나도 없는 창은 0 으로 나눠 NaN 이 되고, NaN 은 어떤 비교도 거짓이라 경보가 울리지 않는다(요청이 없으면 예산도 쓰지 않는다).
+groups:
+  - name: slisim-sli
+    rules:
+      - record: slisim:error_ratio:rate10s
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="slisim"}[10s]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="slisim",le="1.0",code!~"5.."}[10s])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="slisim"}[10s]))
+      - record: slisim:error_ratio:rate60s
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="slisim"}[60s]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="slisim",le="1.0",code!~"5.."}[60s])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="slisim"}[60s]))
+      - record: slisim:error_ratio:rate120s
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="slisim"}[120s]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="slisim",le="1.0",code!~"5.."}[120s])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="slisim"}[120s]))
+      - record: slisim:error_ratio:rate720s
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="slisim"}[720s]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="slisim",le="1.0",code!~"5.."}[720s])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="slisim"}[720s]))
+  - name: slisim-alerts
+    rules:
+      - alert: SimBurnFast
+        expr: slisim:error_ratio:rate120s > (14.4 * 0.005) and slisim:error_ratio:rate10s > (14.4 * 0.005)
+        labels: {severity: page}
+        annotations: {summary: "오류 예산 소진 속도 14.4배 넘음(120s 와 10s 둘 다)"}
+      - alert: SimBurnSlow
+        expr: slisim:error_ratio:rate720s > (6 * 0.005) and slisim:error_ratio:rate60s > (6 * 0.005)
+        labels: {severity: page}
+        annotations: {summary: "오류 예산 소진 속도 6배 넘음(720s 와 60s 둘 다)"}
+      - alert: SimErrorRatioHigh
+        expr: slisim:error_ratio:rate10s > 0.05
+        labels: {severity: page}
+        annotations: {summary: "비교용 한 창 경보: 10s 나쁜 비율 0.05 넘음"}

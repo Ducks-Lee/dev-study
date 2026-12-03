@@ -1,0 +1,44 @@
+# 24단계 메시지 쪽 "조용한 고장" 경보(22단계에서 넘어온 것)와 프로세스가 죽은 경우. 실습 묶음에서 바로 보이게 for 를 짧게 둔다(운영이면 몇 분)
+groups:
+  - name: messaging
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 15s
+        labels: {severity: page}
+        annotations: {summary: "지표를 긁지 못한다(프로세스가 죽었거나 응답하지 않는다)"}
+      - alert: AmqpDisconnected
+        expr: amqp_connected == 0
+        for: 15s
+        labels: {severity: page}
+        annotations: {summary: "브로커에 붙지 못한 채 15초(소비자나 중계가 멈춰 있다)"}
+      - alert: AmqpReconnecting
+        # 늘려 가며 기다리면(최대 30초) 1분 창에는 두 번이 안 들 때가 있어 5분 창으로 본다. 카운터는 시작할 때 0 으로 만들어 둔다
+        expr: increase(amqp_reconnects_total[5m]) >= 3
+        labels: {severity: ticket}
+        annotations: {summary: "5분에 세 번 넘게 다시 붙었다(큐 선언 실패, 연결 끊김, 발행 막힘이 되풀이된다)"}
+      - alert: AmqpPublishBlocked
+        # 막힘 알림 콜백은 발행 확인을 기다리는 동안 늦게 올 수 있어, 발행 확인을 오래 기다리는 것도 함께 본다
+        expr: amqp_blocked == 1 or outbox_publish_wait_seconds > 5
+        for: 5s
+        labels: {severity: page}
+        annotations: {summary: "브로커가 발행을 막고 있다(메모리·디스크 경보) 또는 발행 확인이 5초 넘게 오지 않는다"}
+      - alert: OutboxStuck
+        expr: outbox_unsent_oldest_seconds > 30
+        labels: {severity: page}
+        annotations: {summary: "보내지 못한 이벤트가 30초 넘게 남아 있다"}
+      - alert: OutboxAgeUnknown
+        # 대여 서비스가 outbox 를 읽지 못하면 NaN 을 낸다. NaN 은 > 30 이 거짓이라 OutboxStuck 이 울리지 않으므로 따로 본다
+        expr: outbox_unsent_oldest_seconds != outbox_unsent_oldest_seconds
+        for: 30s
+        labels: {severity: page}
+        annotations: {summary: "보내지 못한 이벤트의 나이를 재지 못한다(대여 서비스가 DB 를 읽지 못함)"}
+      - alert: DeadLettersPresent
+        expr: dead_letter_messages > 0
+        labels: {severity: ticket}
+        annotations: {summary: "실패 큐에 메시지가 있다(원인을 고친 뒤 되돌린다)"}
+      - alert: DeadLetterUnknown
+        expr: dead_letter_messages < 0
+        for: 30s
+        labels: {severity: ticket}
+        annotations: {summary: "실패 큐 길이를 재지 못한다"}

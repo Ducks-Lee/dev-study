@@ -1,0 +1,47 @@
+# 20단계 게이트웨이. 밖에서 오는 요청을 받는 단 하나의 입구다(이 컴퓨터의 127.0.0.1:5540 에만 연다. 실습이라 HTTP).
+# - /api/... 만 대여 서비스로 보낸다(앞의 /api 는 떼고). 결제 서비스와 알림 서비스는 밖에 열지 않는다
+# - /internal/... 는 막는다. /api 를 뗀 뒤에 /internal 이 되는 주소(/api/internal/...)도 막는다
+# - 요청 번호(X-Request-ID)가 없으면 붙인다. 있으면 그대로 둔다(대여 서비스가 형식을 다시 본다)
+# - 뗀 접두사를 X-Forwarded-Prefix: /api 로 알려 준다(Location 헤더용)
+# - POST 를 다시 보내지 않는다(Caddy 의 lb_try_duration 기본값 0: 재시도 없음). 다시 보내는 판단은 클라이언트와 각 서비스가 한다
+# 24단계
+# - 지표 주소(/api/metrics)도 막는다. 지표는 묶음 안의 Prometheus 만 긁는다(서비스 이름, 주소 틀, 오류 수가 밖에 보이지 않게)
+# - 게이트웨이도 추적 구간을 만든다(tracing). 추적 문맥(traceparent)을 대여 서비스로 넘기므로 추적의 뿌리가 게이트웨이가 된다
+# - 게이트웨이 자신의 요청 지표(caddy_http_request_duration_seconds)를 묶음 안 포트 9180 에서 낸다(밖에 열지 않는다)
+{
+	admin off
+	auto_https off
+	metrics
+}
+
+:80 {
+	@no_request_id not header X-Request-ID *
+	request_header @no_request_id X-Request-ID {http.request.uuid}
+	handle /internal/* {
+		respond 404
+	}
+	handle_path /api/* {
+		handle /internal/* {
+			respond 404
+		}
+		handle /metrics* {
+			respond 404
+		}
+		handle {
+			tracing {
+				span gateway
+			}
+			reverse_proxy rental:8000 {
+				# 뗀 접두사를 알려 준다. 대여 서비스가 Location 을 밖에서 쓰는 주소(/api/...)로 만들 수 있게. 밖에서 보낸 같은 헤더는 덮어쓴다
+				header_up X-Forwarded-Prefix /api
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+:9180 {
+	metrics
+}

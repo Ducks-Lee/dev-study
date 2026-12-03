@@ -1,0 +1,4 @@
+# 비밀 값(make_secrets 가 만든다), 부하 도구 결과 파일, 기능 스위치 파일(실험이 바꾼다)
+secrets/
+out/
+flags/

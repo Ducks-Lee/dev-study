@@ -44,3 +44,10 @@ tzdata==2026.3
 prometheus-client==0.25.0
 # 18단계(캐시 계층: Redis 클라이언트)
 redis==7.4.1
+# 24단계(관측: OpenTelemetry 추적. 계측 패키지는 베타 판이라 정확히 고정)
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-instrumentation-fastapi==0.66b3
+opentelemetry-instrumentation-httpx==0.66b3
+opentelemetry-instrumentation-psycopg==0.66b3

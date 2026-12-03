@@ -1,0 +1,51 @@
+# 24단계 서비스 수준 목표 규칙(대여 API, 30일 동안 99.5% 가 1초 안에 5xx 없이)
+# 나쁜 요청 = 5xx 이거나 1초(le="1.0" 버킷)를 넘긴 요청. 오류 예산 0.5%(0.005). SRE workbook 5장의 여러 창 소진 속도 경보
+# 사흘 창 일감(ticket) 규칙은 실습 Prometheus 보관 기간(2일)보다 길어 넣지 않았다
+# 요청이 하나도 없는 창은 0 으로 나눠 NaN 이 되고, NaN 은 어떤 비교도 거짓이라 경보가 울리지 않는다(요청이 없으면 예산도 쓰지 않는다).
+groups:
+  - name: rental-sli
+    rules:
+      - record: rental:error_ratio:rate5m
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="rental"}[5m]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="rental",le="1.0",code!~"5.."}[5m])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="rental"}[5m]))
+      - record: rental:error_ratio:rate30m
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="rental"}[30m]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="rental",le="1.0",code!~"5.."}[30m])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="rental"}[30m]))
+      - record: rental:error_ratio:rate1h
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="rental"}[1h]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="rental",le="1.0",code!~"5.."}[1h])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="rental"}[1h]))
+      - record: rental:error_ratio:rate6h
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="rental"}[6h]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="rental",le="1.0",code!~"5.."}[6h])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="rental"}[6h]))
+  - name: rental-alerts
+    rules:
+      - alert: RentalBurnFast
+        expr: rental:error_ratio:rate1h > (14.4 * 0.005) and rental:error_ratio:rate5m > (14.4 * 0.005)
+        labels: {severity: page}
+        annotations: {summary: "오류 예산 소진 속도 14.4배 넘음(1h 와 5m 둘 다)"}
+      - alert: RentalBurnSlow
+        expr: rental:error_ratio:rate6h > (6 * 0.005) and rental:error_ratio:rate30m > (6 * 0.005)
+        labels: {severity: page}
+        annotations: {summary: "오류 예산 소진 속도 6배 넘음(6h 와 30m 둘 다)"}
+      - alert: RentalErrorRatioHigh
+        expr: rental:error_ratio:rate5m > 0.05
+        labels: {severity: page}
+        annotations: {summary: "비교용 한 창 경보: 5m 나쁜 비율 0.05 넘음"}
+  - name: gateway-sli
+    rules:
+      # 같은 SLI 를 게이트웨이에서 잰 것(Caddy 지표). Caddy 는 요청 하나를 처리기(handler)마다 한 번씩 센다. 이 Caddyfile 에서는
+      # subroute 처리기가 요청마다 한 번 돈다(실험 4b: 클라이언트 444 + 35 개 = subroute 444 + 35 개). Caddy 를 바꾸면 다시 확인한다.
+      # 대여 서비스가 죽어 응답을 못 하는 동안의 502 는 여기에만 잡힌다
+      - record: gateway:error_ratio:rate5m
+        expr: |
+          (sum(rate(caddy_http_request_duration_seconds_count{handler="subroute"}[5m]))
+           - (sum(rate(caddy_http_request_duration_seconds_bucket{handler="subroute",le="1.0",code!~"5.."}[5m])) or vector(0)))
+          / sum(rate(caddy_http_request_duration_seconds_count{handler="subroute"}[5m]))

@@ -1,0 +1,88 @@
+# 15단계: GitHub Actions 예시. 이 파일은 저장소 맨 위 .github/workflows/ 에 두지 않았으므로 원격 저장소에서 돌지 않는다.
+# 맨 위에 두면 원격 저장소에 올리는 순간 실행기가 시험, 빌드를 돌리고, 배포 단계는 실제 서버에 쓰기를 시도한다.
+# 쓰려면 이 파일을 .github/workflows/api-step15.yml 로 옮기고, 아래 비밀 값(secrets.*)을 저장소 설정에 먼저 넣는다.
+#
+# 모양: 고칠 때마다(push, pull request) 시험 → 비밀 값 찾기 → 이미지 빌드. 배포는 사람이 Actions 화면에서 직접 실행(workflow_dispatch)할
+# 때만 하고, 그때도 production 환경의 승인자가 누르기 전에는 멈춘다(2회차 교차검토 반영: 전에는 main 에 합쳐지면 바로 배포 단계로 갔다)
+#
+# 외부 동작(actions/*, flyctl)은 태그로 적었다. 태그 이름은 이 문서를 쓸 때 확인하지 않았으므로 옮기기 전에 각 저장소의 Releases 에서
+# 확인하고, 더 단단히 하려면 커밋 SHA 로 바꾼다(태그는 옮겨질 수 있다)
+name: api-step15
+
+on:
+  push:
+    branches: [main]
+    paths: ["api/lab/s24_observe/**"]
+  pull_request:
+    paths: ["api/lab/s24_observe/**"]
+  workflow_dispatch:              # 배포는 이 방법으로만 시작한다
+
+permissions:
+  contents: read        # 기본 권한을 읽기로 줄인다. 이미지 저장소에 올리는 단계만 packages: write 를 더 받는다
+
+concurrency:
+  group: api-step15-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # pull request 시험은 새 것만 남긴다. main 의 배포는 도중에 끊지 않는다
+
+defaults:
+  run:
+    working-directory: api/lab/s24_observe
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:                       # 느린 묶음(PostgreSQL 통합 시험)용. 시험 보호 장치는 library_s24_test 만 쓴다
+        image: postgres:17.12
+        env: {POSTGRES_USER: api, POSTGRES_PASSWORD: api, POSTGRES_DB: library}
+        ports: ["5470:5432"]
+        options: --health-cmd "pg_isready -U api" --health-interval 2s --health-retries 15
+      rabbitmq:                       # 브로커 시험(test_broker). 없으면 그 시험들은 실패가 아니라 "건너뜀"으로 끝나 통과처럼 보인다
+        image: rabbitmq:4.1-alpine
+        env: {RABBITMQ_DEFAULT_USER: api, RABBITMQ_DEFAULT_PASS: api}
+        ports: ["5770:5672"]
+        options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}        # 비밀 값 찾기가 git 기록까지 본다
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.14"}
+      - run: pip install -r ../requirements.txt
+      - run: python run_tests.py fast
+      - run: python run_tests.py slow   # 결과 줄의 skipped 수를 본다. 0 이 아니면 빠진 서비스가 있다(이 예시는 자동으로 막지 않는다)
+      - run: python secret_scan.py api/lab/s24_observe
+
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions: {contents: read, packages: write}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 이미지 빌드(태그 = git 커밋)
+        run: |
+          TAG=$(git rev-parse --short=7 HEAD)
+          docker build -t ghcr.io/${{ github.repository_owner }}/books-api:$TAG --build-arg APP_VERSION=$TAG .
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+      - name: 이미지 저장소에 올리기(pull request 가 아닐 때)
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker push ghcr.io/${{ github.repository_owner }}/books-api:$TAG
+
+  deploy:
+    needs: image
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production           # 이 줄만으로는 승인이 생기지 않는다. 저장소 설정의 Environments 에서 production 에 승인자(required reviewers)를 정해야 사람이 누르기 전에 멈춘다
+    steps:
+      - uses: actions/checkout@v4
+      - uses: superfly/flyctl-actions/setup-flyctl@1.5   # 전에는 @master(늘 바뀌는 가지). 태그 이름은 옮기기 전에 확인
+      - name: Fly.io 배포(파랑-초록, 마이그레이션은 release_command)
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        # 주의: 여기서는 Fly 가 같은 커밋으로 이미지를 다시 빌드한다. image 작업이 올린 이미지와 같은 파일이라는 보장은 없다.
+        # 같은 이미지를 쓰려면 image 작업의 digest 를 넘겨 flyctl deploy --image ghcr.io/...@sha256:... 로 배포한다
+        # (Fly 가 GHCR 을 읽을 권한이 필요하다. 확인하지 않았다)
+        run: |
+          TAG=$(git rev-parse --short=7 HEAD)
+          flyctl deploy --config deploy/cloud/fly.toml --dockerfile Dockerfile --image-label $TAG --build-arg APP_VERSION=$TAG
