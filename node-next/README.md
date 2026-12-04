@@ -73,7 +73,7 @@ Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면
 |---|---|---|---|---|
 | 0 | [질문 목록](00-questions.md) | | | 준비됨 |
 | 1 | [TypeScript 핵심](01-typescript.md) | 책과 대여 결과를 타입으로 표현한다 | `java-spring/` 2단계(타입과 기본 문법, 준비 중) | 준비됨 |
-| 2 | Node.js 실행 방식 | 요청 1,000개가 한꺼번에 들어온다. JavaScript를 이벤트 루프 하나에서 실행하는 서버가 어떻게 버티는지 본다 | | 준비 전 |
+| 2 | [Node.js 실행 방식](02-node-runtime.md) | 요청 1,000개가 한꺼번에 들어온다. JavaScript를 이벤트 루프 하나에서 실행하는 서버가 어떻게 버티는지 본다 | [API 10단계](../api/10-resilience.md), [API 16단계](../api/16-load.md), [Java와 Spring 학습](../java-spring/README.md) 23단계(Java 동시성, 준비 중) | 준비됨 |
 | 3 | 모듈과 패키지 관리 | 외부 패키지를 쓰기 시작한다. 버전을 고정해야 한다 | | 준비 전 |
 | 4 | HTTP 서버: 프레임워크 없이, Express, Fastify | 책 목록 API를 만든다 | [API 1단계](../api/01-http-basics.md), [API 2단계](../api/02-rest-design.md) | 준비 전 |
 | 5 | Zod로 입력 검증과 오류 응답 | 잘못된 값이 들어오면 이유를 알려 준다 | [API 3단계](../api/03-validation-errors.md) | 준비 전 |
