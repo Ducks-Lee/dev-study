@@ -9,3 +9,16 @@ __pycache__/
 # 가상 환경
 .venv/
 venv/
+
+# 비밀 값 파일 (AI 서비스 키 등). 예시 파일(.env.example)만 올린다
+.env
+.env.*
+!.env.example
+
+# 클라우드·인프라 실습에서 생기는 비밀이 담기는 파일
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform/
+kubeconfig
+*.kubeconfig
