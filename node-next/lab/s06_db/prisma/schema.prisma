@@ -1,0 +1,29 @@
+// Prisma 스키마. 표 구조는 src/schema.sql, src/drizzle-schema.ts와 같게 맞춘다.
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Book {
+  id      Int      @id @default(autoincrement())
+  title   String
+  stock   Int
+  rentals Rental[]
+
+  @@map("books")
+}
+
+model Rental {
+  id       Int      @id @default(autoincrement())
+  bookId   Int      @map("book_id")
+  memberId String   @map("member_id")
+  rentedAt DateTime @default(now()) @map("rented_at") @db.Timestamptz(6)
+  book     Book     @relation(fields: [bookId], references: [id])
+
+  @@index([bookId])
+  @@map("rentals")
+}

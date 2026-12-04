@@ -72,12 +72,12 @@ Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면
 | 순서 | 주제 | 예제 서비스에 들어오는 요구사항 | 함께 볼 곳 | 상태 |
 |---|---|---|---|---|
 | 0 | [질문 목록](00-questions.md) | | | 준비됨 |
-| 1 | [TypeScript 핵심](01-typescript.md) | 책과 대여 결과를 타입으로 표현한다 | [Java와 Spring 학습](../java-spring/README.md) 2단계(타입과 기본 문법) | 준비됨 |
+| 1 | [TypeScript 핵심](01-typescript.md) | 책과 대여 결과를 타입으로 표현한다 | [Java와 Spring 학습 2단계](../java-spring/02-types.md)(타입과 기본 문법) | 준비됨 |
 | 2 | [Node.js 실행 방식](02-node-runtime.md) | 요청 1,000개가 한꺼번에 들어온다. JavaScript를 이벤트 루프 하나에서 실행하는 서버가 어떻게 버티는지 본다 | [API 10단계](../api/10-resilience.md), [API 16단계](../api/16-load.md), [Java와 Spring 학습](../java-spring/README.md) 23단계(Java 동시성, 준비 중) | 준비됨 |
 | 3 | [모듈과 패키지 관리](03-modules-packages.md) | 외부 패키지를 쓰기 시작한다. 버전을 고정해야 한다 | [API 13단계](../api/13-security.md), [API 15단계](../api/15-deploy.md), [Java와 Spring 학습 1단계](../java-spring/01-setup.md)(Gradle) | 준비됨 |
 | 4 | [HTTP 서버: 프레임워크 없이, Express, Fastify](04-http-server.md) | 책 목록과 대여 API를 연다. 큰 본문, 깨진 JSON, 느린 클라이언트를 누가 막는지 본다 | [API 1단계](../api/01-http-basics.md), [API 2단계](../api/02-rest-design.md), [API 3단계](../api/03-validation-errors.md), [API 13단계](../api/13-security.md), [API 16단계](../api/16-load.md), [Java와 Spring 학습](../java-spring/README.md) 12단계(Spring MVC 요청 처리, 준비 중) | 준비됨 |
 | 5 | [Zod로 입력 검증과 오류 응답](05-validation.md) | 잘못된 값이 들어오면 이유를 알려 준다. 여러 칸이 틀리면 한 번에 알려 주고, 업무 규칙을 어디에 둘지 정한다 | [API 3단계](../api/03-validation-errors.md), [API 5단계](../api/05-db-transactions.md), [API 13단계](../api/13-security.md), [Java와 Spring 학습](../java-spring/README.md) 13단계(입력 검증과 오류 응답, 준비 중) | 준비됨 |
-| 6 | DB 연동: Prisma와 Drizzle, 트랜잭션, 연결 묶음 | 같은 책을 두 사람이 동시에 빌리면 안 된다 | [API 5단계](../api/05-db-transactions.md) | 준비 전 |
+| 6 | [DB 연동: pg, Drizzle, Prisma와 트랜잭션, 연결 묶음](06-db.md) | 남은 1권을 두 사람이 동시에 요청하면 한 건만 성공한다. 대여 목록에 책 제목을 붙인다 | [API 5단계](../api/05-db-transactions.md), [API 23단계](../api/23-changes.md), [Java와 Spring 학습](../java-spring/README.md) 15·17단계(DB 연결, 트랜잭션, 준비 중) | 준비됨 |
 | 7 | Vitest로 시험 | 그동안 만든 코드에 시험을 붙인다 | [API 12단계](../api/12-tests-logging.md) | 준비 전 |
 
 ### 2부. NestJS로 도서 대여 API 혼자 만들기
@@ -140,5 +140,15 @@ npm run check        # tsc로 타입 검사
 npm test             # 타입 검사를 먼저 하고 시험 실행
 npm run experiment   # 실험을 돌리고 results.txt에 결과를 남김
 ```
+
+6단계부터는 PostgreSQL이 필요하다. `lab/compose.yml`이 Docker 프로젝트 `nn-lab`으로 띄운다. DB는 `library`(서버용)와 `library_test`(시험과 실험용. 처음 쓸 때 자동으로 만든다) 둘이고, 계정과 비밀번호(`nn`, `study`)는 이 컴퓨터 안에서만 쓰는 실습용 값이다.
+
+```
+cd node-next/lab
+docker compose up -d --wait   # 시작
+docker compose down           # 종료(데이터는 남긴다). 데이터까지 지우려면 down -v
+```
+
+시험(`npm test`)은 DB가 켜져 있어야 돈다. 실험 스크립트(`npm run experiment`)는 시작할 때 DB를 띄우고 끝나면 내린다. 시험과 실험은 같은 `library_test`를 지우고 다시 쓰므로 동시에 돌리지 않는다.
 
 정리 문서를 HTML로 만들려면 `node-next` 폴더에서 `python tools/build_html.py`를 실행한다. Python 패키지 `markdown`이 필요하다.

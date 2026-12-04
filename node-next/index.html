@@ -134,7 +134,7 @@
 <td>1</td>
 <td><a href="01-typescript.html">TypeScript 핵심</a></td>
 <td>책과 대여 결과를 타입으로 표현한다</td>
-<td><a href="../java-spring/index.html">Java와 Spring 학습</a> 2단계(타입과 기본 문법)</td>
+<td><a href="../java-spring/02-types.html">Java와 Spring 학습 2단계</a>(타입과 기본 문법)</td>
 <td>준비됨</td>
 </tr>
 <tr>
@@ -167,10 +167,10 @@
 </tr>
 <tr>
 <td>6</td>
-<td>DB 연동: Prisma와 Drizzle, 트랜잭션, 연결 묶음</td>
-<td>같은 책을 두 사람이 동시에 빌리면 안 된다</td>
-<td><a href="../api/05-db-transactions.html">API 5단계</a></td>
-<td>준비 전</td>
+<td><a href="06-db.html">DB 연동: pg, Drizzle, Prisma와 트랜잭션, 연결 묶음</a></td>
+<td>남은 1권을 두 사람이 동시에 요청하면 한 건만 성공한다. 대여 목록에 책 제목을 붙인다</td>
+<td><a href="../api/05-db-transactions.html">API 5단계</a>, <a href="../api/23-changes.html">API 23단계</a>, <a href="../java-spring/index.html">Java와 Spring 학습</a> 15·17단계(DB 연결, 트랜잭션, 준비 중)</td>
+<td>준비됨</td>
 </tr>
 <tr>
 <td>7</td>
@@ -388,6 +388,12 @@ npm run check        # tsc로 타입 검사
 npm test             # 타입 검사를 먼저 하고 시험 실행
 npm run experiment   # 실험을 돌리고 results.txt에 결과를 남김
 </code></pre>
+<p>6단계부터는 PostgreSQL이 필요하다. <code>lab/compose.yml</code>이 Docker 프로젝트 <code>nn-lab</code>으로 띄운다. DB는 <code>library</code>(서버용)와 <code>library_test</code>(시험과 실험용. 처음 쓸 때 자동으로 만든다) 둘이고, 계정과 비밀번호(<code>nn</code>, <code>study</code>)는 이 컴퓨터 안에서만 쓰는 실습용 값이다.</p>
+<pre><code>cd node-next/lab
+docker compose up -d --wait   # 시작
+docker compose down           # 종료(데이터는 남긴다). 데이터까지 지우려면 down -v
+</code></pre>
+<p>시험(<code>npm test</code>)은 DB가 켜져 있어야 돈다. 실험 스크립트(<code>npm run experiment</code>)는 시작할 때 DB를 띄우고 끝나면 내린다. 시험과 실험은 같은 <code>library_test</code>를 지우고 다시 쓰므로 동시에 돌리지 않는다.</p>
 <p>정리 문서를 HTML로 만들려면 <code>node-next</code> 폴더에서 <code>python tools/build_html.py</code>를 실행한다. Python 패키지 <code>markdown</code>이 필요하다.</p>
 </main>
 </body>

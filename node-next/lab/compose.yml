@@ -1,0 +1,36 @@
+# Node.js와 Next.js 학습용 PostgreSQL (6단계부터 사용)
+#
+# 다른 폴더의 실험 환경과 섞이지 않게 프로젝트 이름, 포트, 볼륨을 따로 쓴다.
+# - 프로젝트 이름: nn-lab
+# - 호스트 포트: 5590, 이 컴퓨터(127.0.0.1)에서만 접속 가능
+#   (db/는 5432 등, api/는 5470과 5490–5499, java-spring/은 5480을 쓴다)
+# - DB: library(서버용), library_test(시험과 실험용. 시험과 실험 스크립트가 처음 돌 때 자동으로 만든다)
+# - 계정 nn, 비밀번호 study: 이 컴퓨터 안에서만 쓰는 실습용 값이다
+#
+# 명령은 node-next/lab 폴더에서 실행한다.
+#   시작:   docker compose up -d --wait
+#   접속:   docker compose exec postgres psql -U nn -d library
+#   종료:   docker compose down      (데이터 유지)
+#   초기화: docker compose down -v   (데이터까지 삭제)
+
+name: nn-lab
+
+services:
+  postgres:
+    image: postgres:17.12   # api/, db/와 같은 버전으로 맞춘다
+    environment:
+      POSTGRES_USER: nn
+      POSTGRES_PASSWORD: study
+      POSTGRES_DB: library
+    ports:
+      - "127.0.0.1:5590:5432"   # 모든 네트워크가 아니라 이 컴퓨터에만 연다
+    volumes:
+      - nnpgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nn -d library"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  nnpgdata:

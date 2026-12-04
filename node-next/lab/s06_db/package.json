@@ -1,0 +1,28 @@
+{
+  "name": "nn-s06-db",
+  "private": true,
+  "type": "module",
+  "description": "6단계 DB 연동 실험: pg 드라이버, Drizzle, Prisma, 트랜잭션과 동시 대여, 연결 묶음, 마이그레이션",
+  "scripts": {
+    "generate": "prisma generate",
+    "check": "tsc -p tsconfig.json",
+    "test": "prisma generate && tsc -p tsconfig.json && node --test --test-concurrency=1",
+    "experiment": "node experiment.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "prisma": "7.10.1",
+    "typescript": "7.0.2"
+  }
+}

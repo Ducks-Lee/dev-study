@@ -1,0 +1,239 @@
+Node.js v24.22.1, 13th Gen Intel(R) Core(TM) i5-1340P, 논리 CPU 16개, 메모리 32GB, OS win32 10.0.22631
+PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1)(Docker, 같은 컴퓨터), pg 8.23.1, drizzle-orm 0.45.4, drizzle-kit 0.31.11, prisma 7.10.1, @prisma/client 7.10.1, @prisma/adapter-pg 7.10.1
+npm 11.19.1(실험 5. 이 컴퓨터의 npm 설정과 캐시를 그대로 쓴다), npm 저장소의 prisma latest 꼬리표: 8.0.0-rc.40
+실행 시각 2026-12-04T19:21:47.541Z
+
+## 실험 1. 세 방식이 DB에 보낸 SQL (cases/sql_compare.ts)
+
+### pg
+책 목록: SELECT id, title, stock FROM books ORDER BY id
+rentConditional: 4문장
+    BEGIN
+    UPDATE books SET stock = stock - 1 WHERE id = $1 AND stock > 0 RETURNING id
+    INSERT INTO rentals (book_id, member_id) VALUES ($1, $2) RETURNING id
+    COMMIT
+rentForUpdate: 5문장
+    BEGIN
+    SELECT stock FROM books WHERE id = $1 FOR UPDATE
+    UPDATE books SET stock = $2 WHERE id = $1
+    INSERT INTO rentals (book_id, member_id) VALUES ($1, $2) RETURNING id
+    COMMIT
+rentNoLock: 5문장
+    BEGIN
+    SELECT stock FROM books WHERE id = $1
+    UPDATE books SET stock = $2 WHERE id = $1
+    INSERT INTO rentals (book_id, member_id) VALUES ($1, $2) RETURNING id
+    COMMIT
+rentNotFound: 4문장
+    BEGIN
+    UPDATE books SET stock = stock - 1 WHERE id = $1 AND stock > 0 RETURNING id
+    SELECT 1 FROM books WHERE id = $1
+    COMMIT
+대여 목록 하나씩(대여 103건): 104문장. 처음 두 문장: SELECT id, book_id, member_id FROM rentals ORDER BY id ; SELECT title FROM books WHERE id = $1
+대여 목록 한 번에: 1문장
+    SELECT r.id, r.book_id AS "bookId", r.member_id AS "memberId", b.title FROM rentals r JOIN books b ON b.id = r.book_id ORDER BY r.id
+대여 1,000건 읽기 시간(5번 중앙값): 하나씩 1081.6ms, 한 번에 2.3ms (회차별 967.5, 955.7, 1172.4, 1149.3, 1081.6 / 2.6, 1.9, 2.5, 2.2, 2.3)
+
+### drizzle
+책 목록: select "id", "title", "stock" from "books" order by "books"."id" asc
+rentConditional: 4문장
+    begin
+    update "books" set "stock" = "books"."stock" - 1 where ("books"."id" = $1 and "books"."stock" > $2) returning "id"
+    insert into "rentals" ("id", "book_id", "member_id", "rented_at") values (default, $1, $2, default) returning "id"
+    commit
+rentForUpdate: 5문장
+    begin
+    select "stock" from "books" where "books"."id" = $1 for update
+    update "books" set "stock" = $1 where "books"."id" = $2
+    insert into "rentals" ("id", "book_id", "member_id", "rented_at") values (default, $1, $2, default) returning "id"
+    commit
+rentNoLock: 5문장
+    begin
+    select "stock" from "books" where "books"."id" = $1
+    update "books" set "stock" = $1 where "books"."id" = $2
+    insert into "rentals" ("id", "book_id", "member_id", "rented_at") values (default, $1, $2, default) returning "id"
+    commit
+rentNotFound: 4문장
+    begin
+    update "books" set "stock" = "books"."stock" - 1 where ("books"."id" = $1 and "books"."stock" > $2) returning "id"
+    select "id" from "books" where "books"."id" = $1
+    commit
+대여 목록 하나씩(대여 103건): 104문장. 처음 두 문장: select "id", "book_id", "member_id", "rented_at" from "rentals" order by "rentals"."id" asc ; select "title" from "books" where "books"."id" = $1
+대여 목록 한 번에: 1문장
+    select "rentals"."id", "rentals"."book_id", "rentals"."member_id", "books"."title" from "rentals" inner join "books" on "books"."id" = "rentals"."book_id" order by "rentals"."id" asc
+Drizzle 관계 질의(findMany with): 1문장
+    select "rentals"."id", "rentals"."book_id", "rentals"."member_id", "rentals"."rented_at", "rentals_book"."data" as "book" from "rentals" "rentals" left join lateral (select json_build_array("rentals_book"."title") as "data" from (select * from "books" "rentals_book" where "rentals_book"."id" = "rentals"."book_id" limit $1) "rentals_book") "rentals_book" on true order by "rentals"."id" asc
+대여 1,000건 읽기 시간(5번 중앙값): 하나씩 1454.4ms, 한 번에 2.8ms (회차별 1030.9, 1286.8, 1586.4, 1454.4, 1508.9 / 2.8, 2.5, 5.9, 3.6, 2.4)
+
+### prisma
+책 목록: SELECT "public"."books"."id", "public"."books"."title", "public"."books"."stock" FROM "public"."books" WHERE 1=1 ORDER BY "public"."books"."id" ASC OFFSET $1
+rentConditional: 4문장
+    BEGIN
+    UPDATE "public"."books" SET "stock" = ("public"."books"."stock" - $1) WHERE ("public"."books"."id" = $2 AND "public"."books"."stock" > $3)
+    INSERT INTO "public"."rentals" ("book_id","member_id","rented_at") VALUES ($1,$2,$3) RETURNING "public"."rentals"."id"
+    COMMIT
+rentForUpdate: 5문장
+    BEGIN
+    SELECT stock FROM books WHERE id = $1 FOR UPDATE
+    UPDATE "public"."books" SET "stock" = $1 WHERE ("public"."books"."id" = $2 AND 1=1) RETURNING "public"."books"."id", "public"."books"."title", "public"."books"."stock"
+    INSERT INTO "public"."rentals" ("book_id","member_id","rented_at") VALUES ($1,$2,$3) RETURNING "public"."rentals"."id"
+    COMMIT
+rentNoLock: 5문장
+    BEGIN
+    SELECT "public"."books"."id", "public"."books"."stock" FROM "public"."books" WHERE "public"."books"."id" = $1 OFFSET $2
+    UPDATE "public"."books" SET "stock" = $1 WHERE ("public"."books"."id" = $2 AND 1=1) RETURNING "public"."books"."id", "public"."books"."title", "public"."books"."stock"
+    INSERT INTO "public"."rentals" ("book_id","member_id","rented_at") VALUES ($1,$2,$3) RETURNING "public"."rentals"."id"
+    COMMIT
+rentNotFound: 4문장
+    BEGIN
+    UPDATE "public"."books" SET "stock" = ("public"."books"."stock" - $1) WHERE ("public"."books"."id" = $2 AND "public"."books"."stock" > $3)
+    SELECT "public"."books"."id" FROM "public"."books" WHERE ("public"."books"."id" = $1 AND 1=1) LIMIT $2 OFFSET $3
+    COMMIT
+대여 목록 하나씩(대여 103건): 104문장. 처음 두 문장: SELECT "public"."rentals"."id", "public"."rentals"."book_id", "public"."rentals"."member_id", "public"."rentals"."rented_at" FROM "public"."rentals" WHERE 1=1 ORDER BY "public"."rentals"."id" ASC OFFSET $1 ; SELECT "public"."books"."id", "public"."books"."title" FROM "public"."books" WHERE ("public"."books"."id" = $1 AND 1=1) LIMIT $2 OFFSET $3
+대여 목록 한 번에: 2문장
+    SELECT "public"."rentals"."id", "public"."rentals"."book_id", "public"."rentals"."member_id", "public"."rentals"."rented_at" FROM "public"."rentals" WHERE 1=1 ORDER BY "public"."rentals"."id" ASC OFFSET $1
+    SELECT "public"."books"."id", "public"."books"."title" FROM "public"."books" WHERE "public"."books"."id" IN ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50, …(전체 528자, 자리표시자 104개)
+Prisma findUnique를 Promise.all로: 2문장. 둘째 문장 자리표시자 104개
+대여 1,000건 읽기 시간(5번 중앙값): 하나씩 1900.9ms, 한 번에 7.3ms (회차별 2044.5, 1780, 1999, 1900.9, 1877.9 / 10.4, 6.7, 7.3, 7.1, 8.4)
+
+## 실험 2. 남은 1권에 동시 요청 2개를 20번 (cases/race.ts)
+열 이름: 방식, 묶는 법/조건, 남은 권수보다 많이 빌린 회차, 빌린 건수 합, out_of_stock 합, 오류, 회차 끝 남은 권수 분포, 회차 끝 대여 건수 분포
+pg | nolock/pause5 | 20/20 | 40 | 0 | 0 | {"0":20} | {"2":20}
+pg | for_update/pause5 | 0/20 | 20 | 20 | 0 | {"0":20} | {"1":20}
+pg | conditional/pause5 | 0/20 | 20 | 20 | 0 | {"0":20} | {"1":20}
+pg | nolock/pause0 | 20/20 | 40 | 0 | 0 | {"0":20} | {"2":20}
+pg | for_update/10req-stock3 | 0/20 | 60 | 140 | 0 | {"0":20} | {"3":20}
+pg | conditional/10req-stock3 | 0/20 | 60 | 140 | 0 | {"0":20} | {"3":20}
+pg | nolock/10req-stock3 | 20/20 | 200 | 0 | 0 | {"2":20} | {"10":20}
+drizzle | nolock/pause5 | 20/20 | 40 | 0 | 0 | {"0":20} | {"2":20}
+drizzle | for_update/pause5 | 0/20 | 20 | 20 | 0 | {"0":20} | {"1":20}
+drizzle | conditional/pause5 | 0/20 | 20 | 20 | 0 | {"0":20} | {"1":20}
+drizzle | nolock/pause0 | 20/20 | 40 | 0 | 0 | {"0":20} | {"2":20}
+drizzle | for_update/10req-stock3 | 0/20 | 60 | 140 | 0 | {"0":20} | {"3":20}
+drizzle | conditional/10req-stock3 | 0/20 | 60 | 140 | 0 | {"0":20} | {"3":20}
+drizzle | nolock/10req-stock3 | 20/20 | 200 | 0 | 0 | {"2":20} | {"10":20}
+prisma | nolock/pause5 | 20/20 | 40 | 0 | 0 | {"0":20} | {"2":20}
+prisma | for_update/pause5 | 0/20 | 20 | 20 | 0 | {"0":20} | {"1":20}
+prisma | conditional/pause5 | 0/20 | 20 | 20 | 0 | {"0":20} | {"1":20}
+prisma | nolock/pause0 | 20/20 | 40 | 0 | 0 | {"0":20} | {"2":20}
+prisma | for_update/10req-stock3 | 0/20 | 60 | 140 | 0 | {"0":20} | {"3":20}
+prisma | conditional/10req-stock3 | 0/20 | 60 | 140 | 0 | {"0":20} | {"3":20}
+prisma | nolock/10req-stock3 | 20/20 | 200 | 0 | 0 | {"2":20} | {"10":20}
+
+## 실험 3. 연결 묶음 (cases/pool.ts)
+3-1. 동시 요청 20개, 요청마다 연결 하나로 50ms(pg_sleep). 3번 중앙값
+묶음 크기 | 전체 시간 | 연결을 기다린 시간 중앙값 | 가장 오래 기다림 | 가장 많이 줄 선 수 | 회차별 전체 시간
+1 | 1050.1ms | 524.7ms | 997.3ms | 19 | 1050.2, 1044.4, 1050.1
+2 | 528.5ms | 263.2ms | 475.9ms | 18 | 532.5, 526, 528.5
+5 | 214ms | 105.5ms | 160ms | 15 | 210.3, 214, 218.8
+10 | 107ms | 53.2ms | 55.4ms | 10 | 109.4, 107, 106.1
+20 | 54ms | 0.6ms | 0.9ms | 0 | 53.9, 54, 57.9
+3-2. 연결 2개, 요청 20개(각 200ms), connectionTimeoutMillis 300: 성공 4, 실패 16, 메시지 "timeout exceeded when trying to connect", 전체 410.1ms
+3-3. 실수: 트랜잭션 안에서 대여 기록을 트랜잭션 밖(묶음, db, prisma)으로 넣고 오류를 낸다. 처음 상태: 남은 권수 1, 대여 0건
+pg/max10: 50.7ms, 오류 "대여 뒤 처리에서 오류(일부러 냄)", 끝난 뒤 남은 권수 1, 대여 1건, 쓴 연결 2개
+    #1 BEGIN
+    #1 UPDATE books SET stock = stock - 1 WHERE id = 1 AND stock > 0
+    #2 INSERT INTO rentals (book_id, member_id) VALUES (1, 'M0001')
+    #1 ROLLBACK
+pg/max1: 2026.7ms, 오류 "timeout exceeded when trying to connect", 끝난 뒤 남은 권수 1, 대여 0건, 쓴 연결 1개
+    #1 BEGIN
+    #1 UPDATE books SET stock = stock - 1 WHERE id = 1 AND stock > 0
+    #1 ROLLBACK
+drizzle/max10: 31ms, 오류 "대여 뒤 처리에서 오류(일부러 냄)", 끝난 뒤 남은 권수 1, 대여 1건, 쓴 연결 2개
+    #1 begin
+    #1 update "books" set "stock" = "books"."stock" - 1 where "books"."id" = 
+    #2 insert into "rentals" ("id", "book_id", "member_id", "rented_at") valu
+    #1 rollback
+drizzle/max1: 2033.9ms, 오류 "Failed query: insert into "rentals" ("id", "book_id", "member_id", "rented_at") values (default, $1, / 원인: timeout exceeded when trying to connect", 끝난 뒤 남은 권수 1, 대여 0건, 쓴 연결 1개
+    #1 begin
+    #1 update "books" set "stock" = "books"."stock" - 1 where "books"."id" = 
+    #1 rollback
+prisma/max10: 120.5ms, 오류 "대여 뒤 처리에서 오류(일부러 냄)", 끝난 뒤 남은 권수 1, 대여 1건, 쓴 연결 2개
+    #1 BEGIN
+    #1 UPDATE "public"."books" SET "stock" = ("public"."books"."stock" - $1) 
+    #2 INSERT INTO "public"."rentals" ("book_id","member_id","rented_at") VAL
+    #1 ROLLBACK
+prisma/max1: 2026.1ms, 오류 "timeout exceeded when trying to connect", 끝난 뒤 남은 권수 1, 대여 0건, 쓴 연결 1개
+    #1 BEGIN
+    #1 UPDATE "public"."books" SET "stock" = ("public"."books"."stock" - $1) 
+    #1 ROLLBACK
+prisma/max1-noPoolTimeout: 3023.8ms, 오류 "대여 뒤 처리에서 오류(일부러 냄)", 끝난 뒤 남은 권수 1, 대여 1건, 쓴 연결 1개
+    #1 BEGIN
+    #1 UPDATE "public"."books" SET "stock" = ("public"."books"."stock" - $1) 
+    #1 ROLLBACK
+    #1 INSERT INTO "public"."rentals" ("book_id","member_id","rented_at") VAL
+
+## 실험 4. 마이그레이션 파일 (cases/migrations.mjs)
+Prisma 파일: <시각>_init/migration.sql, <시각>_add_author/migration.sql, migration_lock.toml
+Prisma 기록 표: public._prisma_migrations
+Prisma 처음 마이그레이션:
+    -- CreateTable
+    CREATE TABLE "books" (
+        "id" SERIAL NOT NULL,
+        "title" TEXT NOT NULL,
+        "stock" INTEGER NOT NULL,
+    
+        CONSTRAINT "books_pkey" PRIMARY KEY ("id")
+    );
+    
+    -- CreateTable
+    CREATE TABLE "rentals" (
+        "id" SERIAL NOT NULL,
+        "book_id" INTEGER NOT NULL,
+        "member_id" TEXT NOT NULL,
+        "rented_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    
+        CONSTRAINT "rentals_pkey" PRIMARY KEY ("id")
+    );
+    
+    -- CreateIndex
+    CREATE INDEX "rentals_book_id_idx" ON "rentals"("book_id");
+    
+    -- AddForeignKey
+    ALTER TABLE "rentals" ADD CONSTRAINT "rentals_book_id_fkey" FOREIGN KEY ("book_id") REFERENCES "books"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+Prisma 둘째(author NOT NULL 추가, 책 1권 있는 표):
+    /*
+      Warnings:
+    
+      - Added the required column `author` to the `books` table without a default value. This is not possible if the table is not empty.
+    
+    */
+    -- AlterTable
+    ALTER TABLE "books" ADD COLUMN     "author" TEXT NOT NULL;
+  migrate dev --create-only 경고:   • Step 0 Added the required column `author` to the `books` table without a default value. There are 1 rows in this table, it is not possible to execute this step.
+  migrate deploy: 종료 코드 1, Error: P3018 / A migration failed to apply. New migrations cannot be applied before the error is recovered from. Read more about how to resolve migration issues in a production database: https://pris.ly/d/migrate-resolve / Database error code: 23502 / Database error:
+  적용 기록: <시각>_init 끝남=true 되돌림=false ; <시각>_add_author 끝남=false 되돌림=false
+  실패 뒤 books 열: books.id integer not null, books.title text not null, books.stock integer not null
+drizzle-kit generate(둘째) 출력 끝 줄: books 4 columns 0 indexes 0 fks / rentals 4 columns 1 indexes 1 fks / [✓] Your SQL migration file ➜ drizzle\0001_add_author.sql 🚀
+drizzle-kit 파일: 0000_init.sql, 0001_add_author.sql, meta/0000_snapshot.json, meta/0001_snapshot.json, meta/_journal.json
+drizzle-kit 기록 표: drizzle.__drizzle_migrations
+drizzle-kit 처음 마이그레이션:
+    CREATE TABLE "books" (
+    	"id" serial PRIMARY KEY NOT NULL,
+    	"title" text NOT NULL,
+    	"stock" integer NOT NULL
+    );
+    --> statement-breakpoint
+    CREATE TABLE "rentals" (
+    	"id" serial PRIMARY KEY NOT NULL,
+    	"book_id" integer NOT NULL,
+    	"member_id" text NOT NULL,
+    	"rented_at" timestamp (6) with time zone DEFAULT now() NOT NULL
+    );
+    --> statement-breakpoint
+    ALTER TABLE "rentals" ADD CONSTRAINT "rentals_book_id_books_id_fk" FOREIGN KEY ("book_id") REFERENCES "public"."books"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+    CREATE INDEX "rentals_book_id_idx" ON "rentals" USING btree ("book_id");
+drizzle-kit 둘째:
+    ALTER TABLE "books" ADD COLUMN "author" text NOT NULL;
+  drizzle-kit migrate: 종료 코드 1, 오류 문장 줄 0개, 마지막 출력 "[⣷] applying migrations...[⣷] applying migrations..."(화면 제어 문자는 지움)
+  같은 파일을 drizzle-orm의 migrate 함수로 적용: Failed query: ALTER TABLE "books" ADD COLUMN "author" text NOT NULL; / 원인: column "author" of relation "books" contains null values
+  적용 기록 1건, books 열: books.id integer not null, books.title text not null, books.stock integer not null
+
+## 실험 5. 저장소 패키지(prisma@7.10.1)의 설치 스크립트와 allowScripts (cases/install_scripts.mjs)
+기본값: 종료 코드 0, 실행된 스크립트 [prisma@7.10.1 preinstall, @prisma/engines@7.10.1 postinstall], 경고 있음, 오류 없음, 설치 직후 schema-engine 파일 있음
+allowScripts에 두 이름을 false로: 종료 코드 0, 실행된 스크립트 [], 경고 없음, 오류 없음, 설치 직후 schema-engine 파일 없음
+    처음 CLI 실행(migrate diff): 종료 코드 0, SQL 출력 됨, 그 뒤 schema-engine 파일 있음
+두 이름을 true로 + --strict-allow-scripts: 종료 코드 0, 실행된 스크립트 [prisma@7.10.1 preinstall, @prisma/engines@7.10.1 postinstall], 경고 없음, 오류 없음, 설치 직후 schema-engine 파일 있음
+prisma만 true로 + --strict-allow-scripts: 종료 코드 1, 실행된 스크립트 [], 경고 없음, 오류 npm error code ESTRICTALLOWSCRIPTS, 설치 직후 schema-engine 파일 없음
+
+전체 실행 시간 157초

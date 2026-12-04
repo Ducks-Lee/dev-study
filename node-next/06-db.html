@@ -1,0 +1,844 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6. DB 연동: pg, Drizzle, Prisma와 트랜잭션, 연결 묶음 — Node.js와 Next.js 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">Node.js와 Next.js 학습</a></nav>
+<h1>6. DB 연동: pg, Drizzle, Prisma와 트랜잭션, 연결 묶음</h1>
+<p>1부(TypeScript와 Node.js 기본기)의 여섯 번째 단계다. 5단계까지 메모리에 두던 책과 대여 기록을 PostgreSQL에 저장한다. 같은 저장소 기능을 SQL을 직접 쓰는 방식(pg 드라이버), SQL에 가까운 도구(Drizzle), ORM(Prisma) 세 가지로 만들고, 각 방식이 DB에 실제로 보낸 SQL을 같은 자리에서 기록해 비교한다. 남은 1권을 두 사람이 동시에 요청하는 경쟁, 연결 묶음(커넥션 풀)의 크기와 기다림, 트랜잭션 안에서 다른 연결을 쓰는 실수, 마이그레이션 파일의 모양도 직접 잰다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q7. Node.js에서 DB를 쓸 때 ORM(Prisma)과 SQL에 가까운 도구(Drizzle) 중 무엇을 고르고, 트랜잭션과 연결 묶음은 어떻게 다루는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 책과 대여 기록을 서버를 다시 켜도 남도록 PostgreSQL에 저장한다. 남은 권수가 1권인 책에 대여 요청 두 개가 동시에 와도 한 건만 빌려야 한다. 대여 목록 화면은 대여마다 책 제목을 함께 보여 준다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>표</th>
+<th>칸</th>
+<th>비고</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>books</code></td>
+<td><code>id</code>, <code>title</code>, <code>stock</code>(남은 권수)</td>
+<td><code>stock</code>에 0 이상이라는 제약조건을 일부러 두지 않았다. 잠금 없는 방식이 무엇을 망가뜨리는지 보이기 위해서다</td>
+</tr>
+<tr>
+<td><code>rentals</code></td>
+<td><code>id</code>, <code>book_id</code>(→ <code>books.id</code>), <code>member_id</code>, <code>rented_at</code></td>
+<td><code>book_id</code>에 색인</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>지금 코드에서 불편한 점:</li>
+<li>5단계의 도메인(<code>Library</code>)은 메모리 안의 배열을 썼다. 확인과 줄이기 사이에 <code>await</code>가 없어서 경쟁이 없었다. DB를 쓰면 읽기와 쓰기가 모두 <code>await</code>이고, 그 사이에 다른 요청이 끼어든다.</li>
+<li>5단계 실험 4는 업무 규칙을 비동기 스키마에 넣으면 남은 권수가 -1이 되는 것을 메모리 안에서 보였다. DB에서 이 경쟁을 막는 방법은 이 단계로 넘겼다.</li>
+</ul>
+<h2>이미 배운 곳</h2>
+<ul>
+<li>트랜잭션, 격리 수준, 잠금 없음·비관적 잠금·SERIALIZABLE·DB 제약조건 네 방식의 원리와 비교, N+1: <a href="../api/05-db-transactions.html">API 5단계</a>(N+1 해석은 그 문서의 "결과 해석" 6). 이 문서는 그 결론을 다시 설명하지 않는다. Node.js에서 달라지는 점(연결을 누가 빌리고 돌려주는가, 도구가 어떤 SQL을 만드는가)만 다룬다.</li>
+<li>운영 중에 표 구조를 바꾸는 방법(넓히기 → 옮기기 → 좁히기, 잠금 시간): <a href="../api/23-changes.html">API 23단계</a>. 실험 4는 마이그레이션 도구가 만드는 파일 모양과 실패했을 때의 상태만 본다.</li>
+<li>업무 규칙은 도메인에 둔다: <a href="05-validation.html">5단계</a> 실험 4. 이 단계의 <code>canRent</code>가 그 규칙이다.</li>
+<li>설치 스크립트와 <code>allowScripts</code>: <a href="03-modules-packages.html">3단계</a> 실험 3-2. 3단계에서 확인하지 못한 "저장소에서 받은 패키지에 이름이 적용되는가"를 실험 5에서 확인한다.</li>
+<li>Spring의 DB 연결과 트랜잭션은 <a href="../java-spring/index.html">Java와 Spring 학습</a> 15단계(DB 연결: JdbcTemplate, MyBatis, JPA), 17단계(트랜잭션), 28단계(JPA 성능), 29단계(JPA 동시성과 잠금)에서 코드로 다룬다(모두 준비 중). 이 문서의 Spring 비교는 공식 문서로만 적었다.</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>세 방식이 DB에 닿는 길</h3>
+<p>세 방식 모두 결국 같은 PostgreSQL 드라이버(<code>pg</code>)의 연결 묶음(<code>pg.Pool</code>)을 통해 SQL을 보낸다. 이 단계에서는 그렇게 맞춰 두고, 묶음이 연결을 열 때 그 연결의 <code>query</code> 함수를 감싸 실제로 보낸 SQL을 모두 기록했다(<code>src/db.ts</code>의 <code>recordingPool</code>).</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>코드에 쓰는 것</th>
+<th>SQL은 누가 만드나</th>
+<th>DB 접속</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pg 드라이버</td>
+<td>SQL 문자열과 자리표시자(<code>$1</code>)</td>
+<td>내가 쓴다</td>
+<td><code>pg.Pool</code></td>
+</tr>
+<tr>
+<td>Drizzle 0.45.4</td>
+<td>TypeScript로 쓴 질의(<code>db.select().from(books).where(...)</code>)</td>
+<td>Drizzle이 거의 한 줄에 한 문장으로 만든다</td>
+<td><code>drizzle(pool)</code>에 같은 <code>pg.Pool</code>을 넘긴다</td>
+</tr>
+<tr>
+<td>Prisma 7.10.1</td>
+<td>스키마 파일(<code>prisma/schema.prisma</code>)에서 만든 클라이언트(<code>prisma.book.findMany(...)</code>)</td>
+<td>Prisma가 만든다. 관계를 읽을 때는 여러 문장으로 나눌 수 있다</td>
+<td>Prisma 7은 드라이버 어댑터를 쓴다. <code>@prisma/adapter-pg</code>에 같은 <code>pg.Pool</code>을 넘긴다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Prisma 7의 클라이언트는 <code>prisma generate</code>로 <code>generated/prisma/</code> 아래에 TypeScript 파일로 만들어진다. Node.js 24가 이 파일을 타입만 지우고 바로 실행했다(직접 확인). 만든 파일은 커밋하지 않고, <code>npm test</code>와 실험 스크립트가 처음에 다시 만든다.</li>
+<li>Prisma 7은 DB 접속 주소를 스키마 파일이 아니라 <code>prisma.config.ts</code>에 적는다. 이 단계의 설정 파일은 환경 변수 <code>DATABASE_URL</code>이 없으면 실험용 DB를 쓴다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>트랜잭션은 "연결 하나"에 붙는다</h3>
+<p>PostgreSQL의 트랜잭션은 연결 하나 안에서만 이어진다. <code>BEGIN</code>을 보낸 연결과 다른 연결로 보낸 SQL은 그 트랜잭션에 들지 않는다. 그래서 묶음에서 연결을 빌려 <code>BEGIN</code>부터 <code>COMMIT</code>까지 그 연결만 써야 한다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>트랜잭션을 여는 법</th>
+<th>안에서 써야 하는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pg</td>
+<td><code>const client = await pool.connect()</code> 뒤 <code>client.query("BEGIN")</code> … <code>COMMIT</code>, 끝나면 <code>client.release()</code></td>
+<td><code>client</code>. <code>pool.query</code>를 쓰면 다른 연결로 간다</td>
+</tr>
+<tr>
+<td>Drizzle</td>
+<td><code>db.transaction(async (tx) =&gt; { ... })</code></td>
+<td><code>tx</code>. <code>db</code>를 쓰면 다른 연결로 간다</td>
+</tr>
+<tr>
+<td>Prisma</td>
+<td><code>prisma.$transaction(async (tx) =&gt; { ... })</code>(대화형 트랜잭션)</td>
+<td><code>tx</code>. <code>prisma</code>를 쓰면 다른 연결로 간다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Node.js는 Spring처럼 "지금 스레드에 묶인 연결"을 자동으로 찾아 주지 않는다. 트랜잭션 객체(<code>client</code>, <code>tx</code>)를 함수 인자로 직접 넘겨야 한다. 이것을 잊으면 컴파일 오류 없이 트랜잭션 밖에서 SQL이 나간다. 실험 3-3에서 세 방식 모두 그대로 일어났다(직접 확인).</li>
+<li>연결을 돌려주는 일도 도구마다 다르다. pg는 내가 <code>finally</code>에서 <code>release()</code>를 부른다. 이 단계의 pg 저장소는 <code>ROLLBACK</code>마저 실패하면 그 연결을 묶음에 돌려주지 않고 닫는다(<code>release(오류)</code>). 설치한 drizzle-orm 0.45.4의 <code>transaction</code>은 연결을 빌린 뒤 <code>begin</code>을 <code>try</code> 밖에서 보낸다. 그래서 <code>begin</code> 자체가 실패하면 그 연결은 돌려주지 않는다(직접 확인: 설치한 소스 <code>node-postgres/session.js</code>. 실제로 <code>begin</code>을 실패시켜 보지는 않았다).</li>
+<li>Prisma의 대화형 트랜잭션에는 시간 제한 두 개가 있다. <code>maxWait</code>는 트랜잭션을 시작할 연결을 얻기까지 기다리는 상한(기본 2초), <code>timeout</code>은 트랜잭션 전체 실행 상한(기본 5초)이다(문서: Prisma "Transactions and batch queries"). 넘으면 Prisma가 트랜잭션을 되돌린다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>연결 묶음</h3>
+<p><code>pg.Pool</code>은 빈 상태로 시작해서, 연결이 필요할 때 새로 열고 다 쓴 연결은 돌려받아 다시 빌려준다. 기본 최대 크기는 10개이고, <code>connectionTimeoutMillis</code>(문서는 "새 연결을 여는 데 허락하는 시간"이라고 적는다)는 기본 0, 곧 상한 없음이다(문서: node-postgres "pg.Pool"). 묶음이 다 차면 다음 요청은 줄을 서서 기다린다. 이 상한이 줄 서서 기다리는 시간에도 걸리는 것은 실험 3-2에서 확인했다(직접 확인).</p>
+<p>트랜잭션은 연결 하나를 끝까지 붙잡으므로, 한 묶음이 열 수 있는 연결 수가 그 묶음에서 동시에 열 수 있는 트랜잭션 수의 상한이다. 트랜잭션 밖의 질의도 잠깐씩 연결을 빌린다. API 5단계 결과 해석 5와 같은 말이다.</p>
+</section>
+<h2>비교한 방식</h2>
+<p>모든 코드는 <code>lab/s06_db/</code>에 있다. DB는 <code>lab/compose.yml</code>로 띄운다.</p>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>계층</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/domain.ts</code></td>
+<td>도메인</td>
+<td><code>Book</code>, <code>RentResult</code>, 확인·차감 방식(<code>RentMode</code>), 저장소 약속(<code>LibraryRepo</code> 인터페이스), 대여 규칙 <code>canRent</code>. pg, Drizzle, Prisma를 모른다</td>
+</tr>
+<tr>
+<td><code>src/repo-pg.ts</code>, <code>src/repo-drizzle.ts</code>, <code>src/repo-prisma.ts</code></td>
+<td>인프라</td>
+<td><code>LibraryRepo</code>를 세 방식으로 구현한다</td>
+</tr>
+<tr>
+<td><code>src/db.ts</code>, <code>src/repos.ts</code></td>
+<td>인프라</td>
+<td>접속 주소, 시험용 DB 만들기, 표 초기화, SQL 기록, 저장소 만들기</td>
+</tr>
+<tr>
+<td><code>src/schema.sql</code>, <code>src/drizzle-schema.ts</code>, <code>prisma/schema.prisma</code></td>
+<td>인프라</td>
+<td>같은 표 구조를 세 형식으로 적은 것</td>
+</tr>
+<tr>
+<td><code>cases/*.ts</code>, <code>cases/*.mjs</code>, <code>experiment.mjs</code></td>
+<td>실험</td>
+<td>실험 1–5를 돌리고 <code>results.txt</code>에 남긴다</td>
+</tr>
+</tbody>
+</table>
+<p>이 단계에는 HTTP 서버가 없다. 저장소 계층만 바로 불러서 잰다. 5단계의 입력 검증과 오류 응답 바꾸기는 다시 쓸 수 있지만, 5단계 처리 함수는 메모리 저장소를 기다림 없이(<code>library.rent(...)</code>) 부르므로 그대로 붙지 않는다. 비동기 저장소를 <code>await</code>로 부르게 바꿔야 한다. 모두 합치는 일은 2부(NestJS)에서 한다.</p>
+<p><code>LibraryRepo</code>에는 비교 실험을 위한 항목(확인·차감 방식 선택, 읽은 직후 부르는 함수 <code>afterRead</code>, 일부러 N+1을 만드는 조회, <code>close</code>)이 섞여 있다. 실제 서비스라면 방식 하나만 남긴다. 또 <code>conditional</code>은 <code>canRent</code>를 부르지 않고 같은 규칙(<code>stock &gt; 0</code>)을 SQL 조건으로 적는다. 규칙이 도메인 함수와 SQL 두 곳에 있게 되는 대가가 있다.</p>
+<section class="card">
+<h3>대여 한 건: 세 가지 확인·차감 방식</h3>
+<p><code>rent(bookId, memberId, mode, afterRead)</code>는 세 방식 모두 같은 약속을 지킨다. 성공하면 <code>rentals</code>에 한 줄을 넣고 남은 권수를 1 줄인다. <code>afterRead</code>는 <code>nolock</code>과 <code>for_update</code>에서 남은 권수를 읽은 직후, 쓰기 전에 부르는 함수다. 실험은 여기서 5ms를 기다리고, 시험은 "두 요청이 모두 읽을 때까지" 기다리는 장벽을 넣는다.</p>
+<table>
+<thead>
+<tr>
+<th>확인·차감 방식</th>
+<th>하는 일</th>
+<th>API 5단계의 이름</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nolock</code></td>
+<td>트랜잭션 안에서 남은 권수를 잠그지 않고 읽고, "읽은 값 - 1"을 쓴다. 뒤의 UPDATE는 행을 잠그지만, 읽기를 잠그지 않아서 두 요청이 같은 값을 읽을 수 있다</td>
+<td>방식 A: 잠금 없음</td>
+</tr>
+<tr>
+<td><code>for_update</code></td>
+<td><code>SELECT ... FOR UPDATE</code>로 그 책 행을 잠그고 읽은 뒤 줄인다</td>
+<td>방식 B: 비관적 잠금</td>
+</tr>
+<tr>
+<td><code>conditional</code></td>
+<td><code>UPDATE books SET stock = stock - 1 WHERE id = ? AND stock &gt; 0</code> 한 문장으로 확인과 줄이기를 함께 한다. 바뀐 행이 0개면 없는 책인지 남은 권수가 0인지 한 번 더 본다</td>
+<td>API 5단계에는 없던 방식. 이 UPDATE도 행을 잠근다. READ COMMITTED에서 뒤 요청의 UPDATE는 앞 트랜잭션이 끝날 때까지 기다렸다가, 바뀐 행을 다시 읽어 <code>stock &gt; 0</code>을 다시 확인한다(문서: PostgreSQL "Transaction Isolation")</td>
+</tr>
+</tbody>
+</table>
+<p>세 방식의 코드 차이는 이렇다.</p>
+<pre><code class="language-ts">// pg: 연결을 직접 빌리고 돌려준다
+const client = await this.pool.connect();
+try {
+  await client.query(&quot;BEGIN&quot;);
+  const r = await client.query(&quot;SELECT stock FROM books WHERE id = $1 FOR UPDATE&quot;, [bookId]);
+  // ... canRent(r.rows[0]) ... UPDATE ... INSERT ...
+  await client.query(&quot;COMMIT&quot;);
+} catch (e) {
+  await client.query(&quot;ROLLBACK&quot;);
+  throw e;
+} finally {
+  client.release();
+}
+
+// Drizzle: tx로 질의한다. 잠금은 .for(&quot;update&quot;)
+return this.db.transaction(async (tx) =&gt; {
+  const rows = await tx.select({ stock: books.stock }).from(books).where(eq(books.id, bookId)).for(&quot;update&quot;);
+  // ...
+});
+
+// Prisma: 질의 함수에는 FOR UPDATE가 없어서 SQL을 직접 쓴다($queryRaw). 값은 자리표시자로 넘어간다
+return this.prisma.$transaction(async (tx) =&gt; {
+  const rows = await tx.$queryRaw&lt;{ stock: number }[]&gt;`SELECT stock FROM books WHERE id = ${bookId} FOR UPDATE`;
+  // ...
+});
+</code></pre>
+<ul>
+<li>Drizzle의 <code>.for("update")</code>가 <code>for update</code>로 나가는 것은 실험 1의 SQL 기록으로 확인했다(직접 확인).</li>
+<li>Prisma의 <code>$queryRaw</code>는 태그된 템플릿(백틱 앞에 함수 이름을 붙인 문법)이라 <code>${bookId}</code>가 문자열로 이어 붙지 않고 <code>$1</code> 자리표시자로 나갔다(직접 확인: 실험 1의 <code>SELECT stock FROM books WHERE id = $1 FOR UPDATE</code>).</li>
+<li><code>conditional</code>은 Prisma에서 <code>updateMany({ where: { id, stock: { gt: 0 } }, data: { stock: { decrement: 1 } } })</code>로 쓴다. <code>update</code>는 조건에 맞는 행이 없으면 오류(<code>P2025</code>)를 내므로, 바뀐 행 수(<code>count</code>)를 돌려주는 <code>updateMany</code>를 썼다(문서: Prisma Client API <code>update</code>. 이 단계에서 실행해 보지는 않았다).</li>
+</ul>
+</section>
+<section class="card">
+<h3>Spring에서는</h3>
+<table>
+<thead>
+<tr>
+<th>하는 일</th>
+<th>Node.js(이 단계)</th>
+<th>Spring</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>연결 묶음</td>
+<td><code>pg.Pool</code>. 기본 최대 10개, 연결 기다림 상한 기본 없음(0)</td>
+<td>HikariCP. 기본 최대 10개(<code>maximumPoolSize</code>), 연결 기다림 상한 기본 30초(<code>connectionTimeout</code>)(문서: HikariCP README)</td>
+</tr>
+<tr>
+<td>트랜잭션 안의 연결 찾기</td>
+<td>트랜잭션 객체(<code>client</code>, <code>tx</code>)를 직접 넘긴다</td>
+<td><code>@Transactional</code>을 붙이면 트랜잭션 관리자가 연결을 지금 스레드에 묶는다. <code>JdbcTemplate</code>이나 JPA는 그 스레드의 연결을 알아서 찾는다(문서: Spring <code>DataSourceTransactionManager</code>)</td>
+</tr>
+<tr>
+<td>비관적 잠금</td>
+<td>SQL의 <code>FOR UPDATE</code>, Drizzle <code>.for("update")</code>, Prisma는 <code>$queryRaw</code></td>
+<td>Spring Data JPA의 <code>@Lock(LockModeType.PESSIMISTIC_WRITE)</code>(추측: 이 단계에서 확인하지 않았다. Java와 Spring 학습 29단계에서 다룬다)</td>
+</tr>
+<tr>
+<td>표 구조 관리</td>
+<td>Prisma Migrate, drizzle-kit</td>
+<td>Flyway, Liquibase(추측: Java와 Spring 학습 15단계에서 다룬다)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Spring의 방식은 "넘기는 것을 잊는" 실수가 구조적으로 덜 생긴다. 대신 같은 클래스 안에서 <code>@Transactional</code> 메서드를 부르면 트랜잭션이 걸리지 않는 함정이 있다(문서: Spring 선언적 트랜잭션, 프록시 방식의 자기 호출). 어느 쪽이든 "이 SQL이 어느 연결로 나가는가"를 확인하는 습관이 필요하다(추측).</li>
+</ul>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에 각 실험에서 어떤 결과가 나올지 예상해 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 대여 목록을 한 번에 읽을 때 Prisma <code>include</code>는 SQL 몇 문장인가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. 잠금 없이 남은 1권에 동시 요청 2개: 읽기와 쓰기 사이 기다림을 빼면(0ms) 20번 중 몇 번 둘 다 빌리나. 회차가 끝났을 때 남은 권수는 얼마인가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3-1. 연결 1개 묶음에 50ms짜리 요청 20개를 동시에: 전체 시간은</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3-3. 트랜잭션 안에서 대여 기록만 <code>pool</code>(또는 <code>db</code>, <code>prisma</code>)로 넣고 오류를 내면, 대여 기록은 남는가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. 책이 있는 표에 <code>NOT NULL</code> 칸을 기본값 없이 더하는 마이그레이션을 두 도구가 어떻게 다루나</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. <code>allowScripts</code>에 <code>"prisma": false</code>를 적으면 저장소에서 받은 prisma의 설치 스크립트는 막히나</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Node.js v24.22.1, i5-1340P(논리 CPU 16개), 메모리 32GB, Windows 11. PostgreSQL 17.12(Docker, 같은 컴퓨터, <code>127.0.0.1:5590</code>). pg 8.23.1, drizzle-orm 0.45.4, drizzle-kit 0.31.11, prisma와 @prisma/client와 @prisma/adapter-pg 7.10.1.</li>
+<li>DB는 <code>library</code>(서버용)와 <code>library_test</code>(시험과 실험용)로 나눈다. 시험과 실험은 <code>library_test</code>의 표를 지우고 다시 만든다. 그래서 둘을 동시에 돌리지 않는다.</li>
+<li>실행한 명령(PowerShell):</li>
+</ul>
+<pre><code>cd node-next/lab
+docker compose up -d --wait      # 시험만 돌릴 때. 실험 스크립트는 스스로 띄우고 끝나면 내린다
+cd s06_db
+npm.cmd ci
+npm.cmd test                     # prisma generate → 타입 검사 → 시험 29개(실제 PostgreSQL)
+npm.cmd run experiment           # 이 컴퓨터에서 157초. 실험 5는 npm 저장소에서 prisma를 네 번 설치한다(인터넷 필요)
+</code></pre>
+<ul>
+<li>결과 원본은 <code>lab/s06_db/results.txt</code>에 있다. 아래 수치는 그 파일의 값이다. 시험 결과(29개 통과)는 <code>npm test</code> 출력으로 확인했고 <code>results.txt</code>에는 들어 있지 않다.</li>
+<li>실험 스크립트가 판정하는 것(어긋나면 <code>results.txt</code>를 쓰지 않고 실패로 끝남): 문장 수, 대여 건수, 남은 권수, 오류 종류, 보낸 SQL의 순서. 시간은 두 곳만 판정한다. 3-1에서 묶음 1개가 20개보다 5배 넘게 오래 걸렸는가, 3-3에서 연결 기다림 상한이나 트랜잭션 시간 제한만큼 걸렸는가. 그 밖의 시간, 실험 2의 "기다림 0ms" 줄, 실험 3-2의 성공·실패 건수는 기록만 한다.</li>
+<li>주의: 실험 스크립트는 시작할 때 <code>nn-lab</code>을 띄우고, 스스로 띄운 경우에만 끝날 때 내린다. 환경 변수 <code>NN_PG_BASE</code>로 다른 PostgreSQL을 가리키면 그곳의 <code>library_test</code>를 지우고 다시 만들고, 마이그레이션 실험용 DB(<code>nn_mig_prisma</code>, <code>nn_mig_drizzle</code>)를 만들고 지운다. 실습용 DB에서만 돌린다.</li>
+</ul>
+<section class="card">
+<h3>실험 1. 세 방식이 DB에 보낸 SQL (<code>cases/sql_compare.ts</code>)</h3>
+<p>책 10권, 대여 100건을 넣고 각 기능을 한 번씩 부른 뒤, 연결로 보낸 SQL을 셌다. 기록하는 곳은 서버가 아니라 연결의 <code>query</code> 함수를 부르기 직전이다. 트랜잭션의 <code>BEGIN</code>과 <code>COMMIT</code>도 이 함수로 나가므로 함께 센다.</p>
+<table>
+<thead>
+<tr>
+<th>기능</th>
+<th>pg</th>
+<th>Drizzle</th>
+<th>Prisma</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>책 목록</td>
+<td>1문장</td>
+<td>1문장</td>
+<td>1문장. <code>WHERE 1=1 ... OFFSET $1</code>이 붙는다</td>
+</tr>
+<tr>
+<td>대여 <code>conditional</code></td>
+<td>4문장(BEGIN, UPDATE ... RETURNING, INSERT, COMMIT)</td>
+<td>4문장. <code>stock &gt; $2</code>로 0도 자리표시자가 된다</td>
+<td>4문장. <code>stock - $1</code>, <code>stock &gt; $3</code>. UPDATE에 RETURNING이 없다(바뀐 행 수만 쓴다)</td>
+</tr>
+<tr>
+<td>대여 <code>for_update</code></td>
+<td>5문장</td>
+<td>5문장(<code>for update</code>)</td>
+<td>5문장. 잠그는 SELECT는 <code>$queryRaw</code>로 쓴 문장 그대로. 뒤의 <code>update</code>는 <code>RETURNING id, title, stock</code>으로 모든 칸을 돌려받는다</td>
+</tr>
+<tr>
+<td>대여 목록 하나씩(대여 103건)</td>
+<td>104문장</td>
+<td>104문장</td>
+<td>104문장</td>
+</tr>
+<tr>
+<td>대여 목록 한 번에</td>
+<td>1문장(JOIN)</td>
+<td>1문장(<code>inner join</code>)</td>
+<td><strong>2문장</strong>: 대여를 읽고, 책을 <code>IN ($1, …, $103)</code>으로 한 번 더 읽는다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Drizzle의 관계 질의(<code>db.query.rentals.findMany({ with: { book: ... } })</code>)는 1문장이었다. <code>left join lateral (select json_build_array(...))</code>로 책 제목을 JSON으로 묶어 한 번에 가져왔다.</li>
+<li>Prisma의 <code>include</code>는 조인이 아니라 두 문장이었다. 둘째 문장의 <code>IN</code> 목록에는 자리표시자가 103개(대여 건수만큼, 같은 책 번호가 겹쳐도 그대로)와 <code>OFFSET</code> 하나, 모두 104개였다.</li>
+<li>같은 N+1 코드를 <code>await</code> 하나씩 대신 <code>Promise.all</code>로 <code>findUnique</code>를 한꺼번에(같은 틱에, 같은 <code>where</code>와 <code>select</code> 모양으로) 부르자, Prisma가 이를 <code>IN</code> 한 문장으로 묶어 모두 2문장이 됐다.</li>
+<li>대여 1,000건(책 100권)을 읽은 시간, 5번의 중앙값:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>하나씩(1,001문장)</th>
+<th>한 번에</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pg</td>
+<td>1,081.6ms</td>
+<td>2.3ms</td>
+</tr>
+<tr>
+<td>Drizzle</td>
+<td>1,454.4ms</td>
+<td>2.8ms(관계 질의가 아니라 <code>inner join</code>)</td>
+</tr>
+<tr>
+<td>Prisma</td>
+<td>1,900.9ms</td>
+<td>7.3ms(2문장)</td>
+</tr>
+</tbody>
+</table>
+<p>회차별 값은 <code>results.txt</code>에 있다. 이 시간은 도구 하나의 성능이 아니라 저장소 구현 전체의 시간이다. 도구마다 읽는 칸과 결과를 객체로 바꾸는 코드가 다르고, 실행 순서는 pg, Drizzle, Prisma로 고정했으며, 재는 동안에도 SQL 기록 코드가 돈다. 그래서 "이 환경에서 모아 읽는 구현이 하나씩 읽는 구현보다 훨씬 빨랐다"까지만 말한다. 같은 코드를 여러 번 돌려 보면 절대값은 실행마다 크게 흔들렸다.</p>
+</section>
+<section class="card">
+<h3>실험 2. 남은 1권에 동시 요청 2개 (<code>cases/race.ts</code>)</h3>
+<p>회차마다 남은 권수를 1로 되돌리고 대여 기록을 지운 뒤, 서로 다른 회원 두 명의 대여 요청을 동시에(<code>Promise.allSettled</code>) 보냈다. 20회차. 연결 묶음 최대 10개. 격리 수준은 지정하지 않았다. 곧 PostgreSQL 기본값 READ COMMITTED에서의 결과다. 두 요청의 읽기 순서는 고정하지 않았다(순서를 고정한 확인은 시험이 한다).</p>
+<table>
+<thead>
+<tr>
+<th>확인·차감 방식</th>
+<th>조건</th>
+<th>남은 권수보다 많이 빌린 회차(세 방식 모두 같음)</th>
+<th>회차 끝 상태</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nolock</code></td>
+<td>기다림 5ms</td>
+<td>20/20</td>
+<td>대여 2건, 남은 권수 0</td>
+</tr>
+<tr>
+<td><code>nolock</code></td>
+<td>기다림 0ms</td>
+<td>20/20</td>
+<td>대여 2건, 남은 권수 0</td>
+</tr>
+<tr>
+<td><code>for_update</code></td>
+<td>기다림 5ms</td>
+<td>0/20</td>
+<td>대여 1건, 남은 권수 0, 한쪽은 <code>out_of_stock</code></td>
+</tr>
+<tr>
+<td><code>conditional</code></td>
+<td>기다림 5ms</td>
+<td>0/20</td>
+<td>대여 1건, 남은 권수 0, 한쪽은 <code>out_of_stock</code></td>
+</tr>
+<tr>
+<td><code>nolock</code></td>
+<td>남은 3권에 동시 요청 10개</td>
+<td>20/20</td>
+<td>대여 10건, 남은 권수 2</td>
+</tr>
+<tr>
+<td><code>for_update</code>, <code>conditional</code></td>
+<td>남은 3권에 동시 요청 10개</td>
+<td>0/20</td>
+<td>대여 3건, 남은 권수 0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>세 도구 × 일곱 조건, 21개 결과 행에서 세 도구의 결과가 모두 같았다. 오류는 0건이었다.</li>
+<li>잠금 없는 방식은 남은 권수를 음수로 만들지 않았다. 대신 대여 기록은 2건(또는 10건)인데 남은 권수는 0(또는 2)으로 남았다. 두 요청이 같은 값(1)을 읽고 둘 다 "1 - 1 = 0"을 썼기 때문이다. 나중 UPDATE가 앞의 UPDATE를 덮어썼다(갱신 손실).</li>
+<li>시험(<code>test/repos.test.ts</code>)은 두 요청이 모두 읽은 뒤에야 쓰도록 장벽으로 순서를 고정하고, 세 도구 모두 "대여 2건, 남은 권수 0"이 되는 것을 확인한다. 같은 시험에서 <code>for_update</code>와 <code>conditional</code>은 남은 3권에 동시 요청 10개를 세 번 보내 매번 정확히 3건만 빌려 준다.</li>
+<li>시험은 되돌리기도 확인한다. 회원 번호가 <code>FAIL</code>이면 대여 기록 INSERT가 실패하게 시험용 제약조건을 걸고 실제 <code>rent</code>를 부르면, 세 도구 × 세 방식 모두 남은 권수 1, 대여 0건으로 돌아갔고 마지막 SQL은 <code>ROLLBACK</code>이었다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3. 연결 묶음 (<code>cases/pool.ts</code>)</h3>
+<p>세 방식이 모두 같은 <code>pg.Pool</code> 위에서 돌므로, 3-1과 3-2는 pg로만 쟀다.</p>
+<p><strong>3-1. 묶음 크기와 기다림.</strong> 요청 20개가 동시에 들어오고, 요청마다 연결 하나를 빌려 50ms 걸리는 SQL(<code>SELECT pg_sleep(0.05)</code>)을 보낸다. 연결은 미리 열어 두었다. 3번의 중앙값.</p>
+<table>
+<thead>
+<tr>
+<th>묶음 크기</th>
+<th>전체 시간</th>
+<th>연결을 기다린 시간 중앙값</th>
+<th>가장 오래 기다림</th>
+<th>가장 많이 줄 선 수</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>1,050.1ms</td>
+<td>524.7ms</td>
+<td>997.3ms</td>
+<td>19</td>
+</tr>
+<tr>
+<td>2</td>
+<td>528.5ms</td>
+<td>263.2ms</td>
+<td>475.9ms</td>
+<td>18</td>
+</tr>
+<tr>
+<td>5</td>
+<td>214ms</td>
+<td>105.5ms</td>
+<td>160ms</td>
+<td>15</td>
+</tr>
+<tr>
+<td>10</td>
+<td>107ms</td>
+<td>53.2ms</td>
+<td>55.4ms</td>
+<td>10</td>
+</tr>
+<tr>
+<td>20</td>
+<td>54ms</td>
+<td>0.6ms</td>
+<td>0.9ms</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>3-2. 기다림 상한.</strong> 연결 2개, 요청 20개(각 200ms), <code>connectionTimeoutMillis: 300</code>. 성공 4건, 실패 16건, 메시지는 <code>timeout exceeded when trying to connect</code>, 전체 410.1ms.</p>
+<p><strong>3-3. 트랜잭션 안에서 다른 연결을 쓰는 실수.</strong> 처음 상태는 남은 권수 1, 대여 0건. 트랜잭션 안에서 남은 권수를 1 줄이고, 대여 기록은 트랜잭션 객체가 아니라 묶음(pg의 <code>pool.query</code>, Drizzle의 <code>db</code>, Prisma의 <code>prisma</code>)으로 넣고, 그 뒤 일부러 오류를 냈다.</p>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>걸린 시간</th>
+<th>오류</th>
+<th>끝난 뒤 상태</th>
+<th>보낸 SQL(연결 번호)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pg, 묶음 10개</td>
+<td>50.7ms</td>
+<td>일부러 낸 오류</td>
+<td>남은 권수 1, <strong>대여 1건</strong></td>
+<td>#1 BEGIN, #1 UPDATE, <strong>#2 INSERT</strong>, #1 ROLLBACK</td>
+</tr>
+<tr>
+<td>Drizzle, 묶음 10개</td>
+<td>31ms</td>
+<td>일부러 낸 오류</td>
+<td>남은 권수 1, <strong>대여 1건</strong></td>
+<td>위와 같은 모양</td>
+</tr>
+<tr>
+<td>Prisma, 묶음 10개</td>
+<td>120.5ms</td>
+<td>일부러 낸 오류</td>
+<td>남은 권수 1, <strong>대여 1건</strong></td>
+<td>위와 같은 모양</td>
+</tr>
+<tr>
+<td>pg, 묶음 1개, 연결 기다림 상한 2초</td>
+<td>2,026.7ms</td>
+<td><code>timeout exceeded when trying to connect</code></td>
+<td>남은 권수 1, 대여 0건</td>
+<td>#1 BEGIN, #1 UPDATE, #1 ROLLBACK</td>
+</tr>
+<tr>
+<td>Drizzle, 묶음 1개, 상한 2초</td>
+<td>2,033.9ms</td>
+<td><code>Failed query: insert ...</code>, 원인 <code>timeout exceeded when trying to connect</code></td>
+<td>남은 권수 1, 대여 0건</td>
+<td>위와 같은 모양</td>
+</tr>
+<tr>
+<td>Prisma, 묶음 1개, 상한 2초</td>
+<td>2,026.1ms</td>
+<td><code>timeout exceeded when trying to connect</code></td>
+<td>남은 권수 1, 대여 0건</td>
+<td>위와 같은 모양</td>
+</tr>
+<tr>
+<td>Prisma, 묶음 1개, 상한 없음(pg 기본값), 트랜잭션 <code>timeout</code> 3초</td>
+<td>3,023.8ms</td>
+<td>일부러 낸 오류</td>
+<td>남은 권수 1, <strong>대여 1건</strong></td>
+<td>#1 BEGIN, #1 UPDATE, #1 ROLLBACK, <strong>#1 INSERT</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Prisma 묶음 10개의 120.5ms에는 Prisma 클라이언트를 처음 쓰는 시간이 들어 있다. 시간 비교에는 쓰지 않는다.</li>
+<li>마지막 줄이 가장 위험한 경우다. 연결이 하나뿐이라 대여 기록 INSERT는 연결을 기다리며 멈췄다. 3초 뒤 Prisma가 트랜잭션을 시간 초과로 되돌리고 연결을 돌려주자, 기다리던 INSERT가 그 연결로 트랜잭션 밖에서 실행됐다. 결과적으로 남은 권수는 그대로인데 대여 기록만 남았다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4. 마이그레이션 파일 (<code>cases/migrations.mjs</code>)</h3>
+<p>열과 관계가 같은 표 구조로 처음 마이그레이션을 만들어 빈 DB에 적용했다. 그다음 책 1권을 넣고, <code>books</code>에 <code>author</code> 칸을 <code>NOT NULL</code>, 기본값 없이 더하는 둘째 마이그레이션을 만들어 적용했다. 두 도구 모두 실험 전용 DB(<code>nn_mig_prisma</code>, <code>nn_mig_drizzle</code>)에서 돌리고 끝나면 지웠다. 두 도구가 파일을 만들 때 아는 정보는 다르다. Prisma <code>migrate dev</code>는 데이터가 든 개발 DB에 접속하고, 비교용 임시 DB(shadow database)를 만들어 쓴다. 그래서 DB 계정에 DB를 만들 권한이 필요하다. drizzle-kit <code>generate</code>는 DB에 접속하지 않고 지금 스키마와 이전 스냅샷 파일을 비교한다(문서: Prisma "Shadow database", Drizzle "drizzle-kit generate").</p>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th>Prisma Migrate(<code>migrate dev</code>, <code>migrate deploy</code>)</th>
+<th>drizzle-kit(<code>generate</code>, <code>migrate</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>만든 파일</td>
+<td><code>&lt;시각&gt;_init/migration.sql</code>, <code>&lt;시각&gt;_add_author/migration.sql</code>, <code>migration_lock.toml</code></td>
+<td><code>0000_init.sql</code>, <code>0001_add_author.sql</code>, <code>meta/0000_snapshot.json</code>, <code>meta/0001_snapshot.json</code>, <code>meta/_journal.json</code></td>
+</tr>
+<tr>
+<td>적용 기록을 두는 표</td>
+<td><code>public._prisma_migrations</code></td>
+<td><code>drizzle.__drizzle_migrations</code>(별도 스키마)</td>
+</tr>
+<tr>
+<td>외래 키 기본 동작</td>
+<td><code>ON DELETE RESTRICT ON UPDATE CASCADE</code></td>
+<td><code>ON DELETE no action ON UPDATE no action</code></td>
+</tr>
+<tr>
+<td>둘째 마이그레이션을 만들 때</td>
+<td>파일 맨 위에 경고 주석을 넣고, 화면에 "1 rows in this table, it is not possible to execute this step"을 보였다. 파일은 만들었다(종료 코드 0)</td>
+<td>경고 없이 <code>ALTER TABLE "books" ADD COLUMN "author" text NOT NULL;</code> 한 줄을 만들었다</td>
+</tr>
+<tr>
+<td>둘째 마이그레이션을 적용할 때</td>
+<td>종료 코드 1, <code>P3018</code>, DB 오류 코드 23502. 적용 기록에 "끝나지 않음"으로 남아, 그 상태를 해결하기 전에는 새 마이그레이션을 적용할 수 없다고 안내했다</td>
+<td>종료 코드 1. <strong>오류 문장 없이</strong> 진행 표시만 출력하고 끝났다. 같은 파일을 drizzle-orm의 <code>migrate</code> 함수로 코드에서 적용하자 <code>column "author" of relation "books" contains null values</code> 오류가 나왔다</td>
+</tr>
+<tr>
+<td>실패한 뒤 표</td>
+<td><code>author</code> 칸 없음</td>
+<td><code>author</code> 칸 없음, 적용 기록 1건(처음 것만)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>drizzle-kit이 오류 문장을 보이지 않은 경로는 설치한 소스에서 확인했다. 진행 표시를 그리는 함수가 오류를 받으면 진행 표시를 오류 상태로 바꾸고 바로 종료 코드 1로 끝낸다(<code>renderWithTask</code>의 <code>catch</code>). 오류 내용을 따로 출력하는 줄은 없었다. 화면이 터미널일 때 진행 표시가 오류 내용을 보여 주는지는 확인하지 않았다. PostgreSQL 서버 기록에는 같은 오류가 남아 있었다(직접 확인).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5. 저장소 패키지의 설치 스크립트와 <code>allowScripts</code> (<code>cases/install_scripts.mjs</code>)</h3>
+<p>설치 스크립트가 있는 실제 저장소 패키지 <code>prisma@7.10.1</code>(<code>preinstall</code>)과, 그것이 끌고 오는 <code>@prisma/engines@7.10.1</code>(<code>postinstall</code>)로 확인했다. 운영체제 임시 폴더에 빈 프로젝트를 만들어 <code>npm install prisma@7.10.1 --foreground-scripts</code>로 네 번 설치했다. npm은 11.19.1이고, 이 컴퓨터의 npm 설정과 내려받기 캐시를 그대로 썼다(격리하지 않았다).</p>
+<table>
+<thead>
+<tr>
+<th><code>package.json</code>과 옵션</th>
+<th>종료 코드</th>
+<th>실행된 스크립트</th>
+<th>경고</th>
+<th>설치 직후 <code>schema-engine</code> 실행 파일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>기본값</td>
+<td>0</td>
+<td><code>prisma</code> preinstall, <code>@prisma/engines</code> postinstall</td>
+<td>있음</td>
+<td>있음</td>
+</tr>
+<tr>
+<td><code>"allowScripts": { "prisma": false, "@prisma/engines": false }</code></td>
+<td>0</td>
+<td>없음</td>
+<td>없음</td>
+<td><strong>없음</strong></td>
+</tr>
+<tr>
+<td>두 이름을 <code>true</code>로 + <code>--strict-allow-scripts</code></td>
+<td>0</td>
+<td>둘 다</td>
+<td>없음</td>
+<td>있음</td>
+</tr>
+<tr>
+<td><code>prisma</code>만 <code>true</code>로 + <code>--strict-allow-scripts</code></td>
+<td>1(<code>ESTRICTALLOWSCRIPTS</code>)</td>
+<td>없음</td>
+<td>오류로 멈춤</td>
+<td>없음</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>스크립트를 막은 경우, 설치 뒤 처음으로 <code>prisma migrate diff</code>를 실행하자 SQL이 정상으로 나왔고, 그 뒤에는 <code>schema-engine</code> 실행 파일이 생겨 있었다.</li>
+<li>덧붙여 확인한 것: 설정 파일(<code>prisma.config.ts</code>)에 접속 주소가 없으면 Prisma 7.10.1의 <code>migrate diff</code>는 아무것도 출력하지 않고 종료 코드 0으로 끝났다. 그래서 이 실험은 접속하지 않는 가짜 주소를 적었다.</li>
+<li>이 단계의 <code>lab/s06_db</code>를 <code>npm install</code>로 처음 설치할 때도 같은 경고가 나왔다. 스크립트가 있는 패키지는 <code>prisma</code>, <code>@prisma/engines</code>, <code>esbuild</code> 세 벌(0.18.20, 0.25.12, 0.28.2. 모두 drizzle-kit과 그 의존 패키지가 끌고 온 것) 해서 다섯 개였다.</li>
+</ul>
+</section>
+<h2>결과 해석</h2>
+<section class="card">
+<h3>실험 1: 도구가 만드는 SQL은 직접 봐야 안다</h3>
+<ul>
+<li>pg와 Drizzle은 쓴 코드와 나간 SQL이 거의 한 줄에 한 문장으로 맞았다. Prisma는 내가 쓰지 않은 것(<code>WHERE 1=1</code>, <code>OFFSET $1</code>, 모든 칸을 돌려받는 <code>RETURNING</code>)을 붙였다. 결과는 같았지만, 느린 문장을 찾을 때 코드에서 SQL을 짐작하기 어렵다(직접 확인, 추측: 찾기 어렵다는 판단).</li>
+<li>"관계를 함께 읽기"의 SQL이 도구마다 달랐다. Drizzle 관계 질의는 <code>LATERAL</code> 조인 한 문장, Prisma <code>include</code>는 두 문장(<code>IN</code> 목록)이었다. Prisma 문서는 미리 보기 기능 <code>relationJoins</code>를 켜면 <code>relationLoadStrategy: "join"</code>으로 PostgreSQL에서 <code>LATERAL</code> 조인과 JSON 묶기를 쓸 수 있다고 적는다(문서). 이 단계에서는 켜 보지 않았다.</li>
+<li>Prisma의 <code>IN</code> 목록은 대여 건수만큼 길어졌다. PostgreSQL 17에서 한 문장의 자리표시자는 65,535개까지다(문서: PostgreSQL "Appendix K. PostgreSQL Limits"). 대여가 수만 건이면 이 상한에 가까워진다. Prisma가 그때 문장을 나누는지는 확인하지 못했다.</li>
+<li>N+1은 세 방식 모두 똑같이 생겼다. 도구가 막아 주지 않는다. 고치는 법은 API 5단계와 같다. 문장 수를 세고, 조인이나 <code>IN</code> 한 번으로 바꾼다. Prisma는 같은 틱에, 같은 모양으로 부른 <code>findUnique</code>를 묶어 주는 기능이 있어서, 이 예제는 <code>Promise.all</code>로 바꾸기만 해도 2문장이 됐다. <code>Promise.all</code>로 부른 질의가 모두 묶인다는 뜻은 아니다. 문서는 이 기능을 GraphQL의 N+1을 줄이는 데이터 로더라고 설명한다(직접 확인, 문서).</li>
+<li>1,000건을 하나씩 읽으면 한 번에 읽을 때보다 pg 약 470배, Drizzle 약 519배, Prisma 약 260배 느렸다(중앙값끼리 나눈 값). 저장소 구현 사이의 차이(한 번에 읽기 2.3ms, 2.8ms, 7.3ms)보다 "몇 문장을 보내는가"의 차이가 훨씬 컸다(직접 확인). 구현 사이의 시간 차이는 같은 컴퓨터의 DB에서 한 번 실행해 잰 값이고 위의 조건이 섞여 있어 도구의 성능 순위로 쓰지 않는다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 2: 경쟁을 막는 것은 도구가 아니라 SQL이다</h3>
+<ul>
+<li>세 도구 모두 결과가 같았다. 도구를 바꿔서 경쟁이 막히는 것이 아니라, 보내는 SQL(잠금을 거는가, 확인과 줄이기를 한 문장으로 하는가)이 막는다(직접 확인).</li>
+<li>잠금 없는 방식은 기다림을 0으로 해도 이 실행에서 20번 모두 두 건을 빌려 줬다(직접 확인). 이 순서가 보장되는 것은 아니다. 첫 요청이 커밋한 뒤에 둘째 요청이 읽으면 0을 읽고 <code>out_of_stock</code>이 된다. 다만 Node.js에서 DB 호출은 모두 <code>await</code>이라, 읽기와 쓰기 사이에 다른 요청이 끼어들 틈이 메모리 안 코드(5단계)보다 넓다(추측: 20번 모두 겹친 원인 설명).</li>
+<li>이 실험에서 잠금 없는 방식은 남은 권수를 음수로 만들지 않았다. 대신 "대여 기록 수와 남은 권수가 맞지 않는" 상태를 남겼다. 남은 권수에 0 이상 검사 제약조건을 걸어도 이 덮어쓰기는 막지 못한다. 0을 두 번 쓴 것이라 제약조건을 어기지 않기 때문이다(문서: 검사 제약조건은 쓰는 값만 검사한다. 이 단계에서 걸고 실행해 보지는 않았다).</li>
+<li><code>for_update</code>와 <code>conditional</code>은 남은 3권에 요청 10개에서도 매번 정확히 3건만 빌려 줬다(직접 확인). 둘 다 행을 잠그고, 뒤 요청은 앞 트랜잭션이 커밋할 때까지 기다린다. <code>conditional</code>이 다른 점은 앱이 남은 권수를 읽어 판단하는 문장이 없다는 것이다. 성공한 뒤에도 대여 기록을 넣고 커밋할 때까지 잠금은 이어진다(문서: PostgreSQL 행 잠금). 확인할 것이 남은 권수 하나뿐이면 <code>conditional</code>이 더 단순하다. 여러 행을 읽고 판단해야 하면(회원 한도 등) API 5단계처럼 잠금이나 SERIALIZABLE이 필요하다(추측).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 3: 연결 묶음은 "동시에 몇 개"를 정하고, 기다림 상한이 없으면 연결이 돌아올 때까지 기다린다</h3>
+<ul>
+<li>전체 시간은 대략 "요청 수 ÷ 묶음 크기 × 50ms"였다. 크기 1은 1,050.1ms, 크기 20은 54ms. 묶음보다 많은 요청은 줄을 서고, 줄 선 시간이 그대로 응답 시간에 더해진다(직접 확인).</li>
+<li>묶음을 키우면 기다림은 줄지만, PostgreSQL 쪽 연결 수가 늘어난다. 서버 프로세스가 여러 개면 "서버 수 × 묶음 크기"가 DB의 최대 연결 수를 넘지 않아야 한다(추측: 이 단계에서 서버 여러 개로 재지 않았다. 2부 13단계와 4부 19단계에서 다시 본다).</li>
+<li>pg의 기본값은 연결 기다림 상한이 없다. 상한을 두면(3-2) 줄이 길 때 빨리 실패한다. 빨리 실패하면 호출한 쪽이 재시도나 503을 정할 수 있다. 상한이 없으면 연결이 돌아올 때까지 기다린다. 연결을 끝내 돌려받지 못하면 계속 기다릴 수 있다(직접 확인: 3-2와 3-3. 문서: 돌려주지 않은 연결이 묶음을 고갈시킨다는 node-postgres의 경고).</li>
+<li>3-3의 실수는 트랜잭션 객체를 직접 넘기는 Node.js 방식에서 쉽게 생길 수 있다고 본다(추측: 얼마나 자주 생기는지는 조사하지 않았다). 세 방식 모두 컴파일 오류 없이 트랜잭션 밖으로 SQL을 보냈고, 묶음이 넉넉하면 아무 경고 없이 "되돌렸는데 대여 기록만 남는" 데이터를 만들었다. 묶음이 1개면 스스로를 기다리다 멈췄다. 상한이 있으면 2초 뒤 오류로 끝났지만, 상한이 없으면 Prisma 트랜잭션 시간 초과가 연결을 풀어 준 뒤 엉뚱한 INSERT가 실행됐다(직접 확인).</li>
+<li>그래서 이 실수는 묶음 크기로 드러나지 않는다. 시험에서 "실패하면 아무것도 남지 않는다"를 확인하는 시험(이 단계의 마지막 시험)으로 잡고, 코드 검토에서 트랜잭션 함수 안의 <code>pool</code>, <code>db</code>, <code>prisma</code> 사용을 찾는다(추측).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 4: 마이그레이션 도구는 "위험한 변경"을 알려 주는 정도가 다르다</h3>
+<ul>
+<li>둘 다 스키마 정의에서 SQL 파일을 만들고, 적용 기록은 각 DB의 표에 남긴다. 커밋하는 것은 마이그레이션 파일이고, 배포 때 <code>migrate deploy</code>(Prisma)나 <code>migrate</code>(drizzle-kit)로 적용하는 흐름은 같다(직접 확인).</li>
+<li>책이 있는 표에 기본값 없는 <code>NOT NULL</code> 칸을 더하는 변경은 둘 다 그대로 SQL로 만들었다. 이 명령 조합에서는 Prisma만 기존 행 수를 알려 주며 경고했고, drizzle-kit은 경고하지 않았다. 적용할 때는 둘 다 실패했다(직접 확인). 표가 비어 있거나 기존 행에 넣을 알맞은 기본값이 있으면 한 번에 더할 수도 있다(문서: PostgreSQL "Modifying Tables"). 그렇지 않고 운영 중이라면 API 23단계처럼 "빈 칸 허용으로 넓히기 → 값 채우기 → NOT NULL로 좁히기"로 나눈다.</li>
+<li>실패한 뒤 상태가 다르다. Prisma는 실패를 기록하고 다음 적용을 막는다. 사람이 원인을 고치고 그 기록을 "해결됨"으로 표시해야 다음으로 간다. drizzle-kit은 실패한 마이그레이션을 기록하지 않아서, 고쳐서 다시 돌리면 그대로 이어진다(직접 확인: 적용 기록 1건). 어느 쪽이 나은지는 배포 자동화가 실패를 어떻게 알리느냐에 달렸다(추측).</li>
+<li>drizzle-kit <code>migrate</code>가 오류 문장 없이 종료 코드 1로 끝난 것은, 배포 기록만 보고 원인을 찾기 어렵게 만든다. 이 버전에서는 코드에서 <code>migrate</code> 함수를 부르면 오류가 보였다(직접 확인).</li>
+<li>외래 키 기본 동작도 달랐다. Prisma는 책 번호가 바뀌면 대여 기록의 번호도 함께 바꾸게(<code>ON UPDATE CASCADE</code>) 만들었다. 같은 스키마라고 생각해도 도구가 만든 SQL을 읽어 봐야 한다(직접 확인).</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 5: 저장소 패키지는 이름으로 막힌다. 다만 막은 일은 나중에 일어난다</h3>
+<ul>
+<li>3단계에서 확인하지 못한 것을 확인했다. npm 11.19.1에서 저장소에서 받은 패키지는 <code>allowScripts</code>의 이름 항목이 적용됐다. <code>false</code>로 적은 두 패키지의 스크립트는 실행되지 않았고 경고도 사라졌다(직접 확인). 3단계의 <code>file:</code> 패키지에서 이름이 먹지 않은 것과 다르다.</li>
+<li><code>--strict-allow-scripts</code>를 켜면, 스크립트가 있는 패키지를 하나라도 적지 않았을 때 설치가 멈췄다(직접 확인). <code>false</code>로 적은 패키지는 "검토함"으로 보고 건너뛴다(문서: npm 설정 <code>strict-allow-scripts</code>). 무엇을 허락하고 무엇을 막았는지 <code>package.json</code>에 모두 드러나게 하는 장치다.</li>
+<li><code>@prisma/engines</code>의 설치 스크립트는 DB 구조를 바꾸는 실행 파일(<code>schema-engine</code>)을 갖추는 일이었다. 막아도 Prisma가 고장 나지 않았고, 처음 CLI를 쓸 때 그 파일이 생겼다. 설치 스크립트를 막으면 "설치할 때 하던 일"이 "처음 쓸 때"로 미뤄질 뿐일 수 있다(직접 확인: 파일이 생긴 것. 추측: 어디서 가져왔는지. 설치한 Prisma 코드에는 캐시 폴더에서 복사하는 경로도 있고, 내려받는 요청 자체는 기록하지 않았다).</li>
+<li>이 단계의 실습 폴더는 기본값으로 설치해서 다섯 패키지의 스크립트가 실행됐다. 막는 설정은 넣지 않았다. 막으면 <code>prisma generate</code>와 실험 4가 처음 실행될 때 실행 파일을 받아야 해서, 시험 결과가 인터넷 상태에 달라지기 때문이다(추측).</li>
+<li>덧붙여, 실험한 때 npm 저장소의 <code>prisma</code> 패키지는 <code>latest</code> 꼬리표가 8.0.0-rc.40(미리 보기 버전)을 가리키고 있었다(<code>results.txt</code> 맨 위에 실행할 때의 값을 남긴다). <code>npm install prisma</code>처럼 버전을 적지 않으면 보통 이 꼬리표의 버전이 깔린다. 3단계 실험 2-1에서 본 "npm은 <code>latest</code> 꼬리표를 먼저 본다"와 같은 이야기다. 다만 그 버전이 지금 Node.js와 맞지 않으면 npm이 다른 버전을 고를 수 있다(문서: <code>npm install</code>). 이 단계는 7.10.1을 정확히 적었다.</li>
+</ul>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pg 드라이버로 SQL 직접</td>
+<td>나가는 SQL이 쓴 그대로다. 추가 패키지와 설치 스크립트가 없다</td>
+<td>결과 행의 타입을 손으로 적는다(<code>query&lt;Book&gt;</code>). 표가 바뀌어도 컴파일러가 모른다. 조각 SQL을 조립하는 코드가 늘어난다</td>
+<td>문장 수가 적고 성능을 세밀하게 다뤄야 하는 곳. 다른 도구 안에서 특정 문장만</td>
+<td>직접 확인, 추측</td>
+</tr>
+<tr>
+<td>Drizzle</td>
+<td>코드와 SQL이 거의 한 줄씩 맞는다. 표 정의에서 결과 타입이 나온다. <code>.for("update")</code>처럼 SQL 기능을 그대로 쓴다. 관계 질의가 한 문장이다</td>
+<td>SQL을 알아야 쓸 수 있다. 이 단계의 drizzle-kit은 위험한 마이그레이션을 경고하지 않았고 적용 실패 문장을 보이지 않았다</td>
+<td>SQL을 아는 팀, 나가는 SQL을 예측하고 싶은 곳</td>
+<td>직접 확인</td>
+</tr>
+<tr>
+<td>Prisma</td>
+<td>스키마 파일 하나에서 클라이언트와 마이그레이션이 나온다. 위험한 마이그레이션을 경고한다. <code>findUnique</code>를 묶어 주는 기능이 있다</td>
+<td>나가는 SQL을 짐작하기 어렵다(<code>include</code>가 두 문장). <code>FOR UPDATE</code>는 SQL을 직접 써야 한다. 생성 단계(<code>prisma generate</code>)와 설치 스크립트가 있다. 이 실험에서 세 도구 중 가장 느렸다</td>
+<td>스키마 중심으로 빠르게 만들고, 복잡한 SQL이 적은 곳</td>
+<td>직접 확인, 문서</td>
+</tr>
+<tr>
+<td><code>conditional</code>(한 문장으로 확인과 줄이기)</td>
+<td>앱에서 읽고 판단하는 문장이 없어 한 문장 적다. 도구와 상관없이 같은 SQL이다</td>
+<td>행 잠금은 똑같이 걸린다. 한 행, 한 조건으로 판단할 수 있을 때만 된다. 규칙이 SQL에도 들어간다</td>
+<td>남은 권수, 잔액처럼 한 칸의 상한</td>
+<td>직접 확인, 문서, 추측</td>
+</tr>
+<tr>
+<td>연결 기다림 상한(<code>connectionTimeoutMillis</code>)</td>
+<td>줄이 길면 빨리 실패해서 쌓이지 않는다</td>
+<td>순간적으로 몰리면 성공할 요청도 실패한다</td>
+<td>응답 시간 목표가 있는 서버. 값은 그 목표에 맞춘다</td>
+<td>직접 확인, 추측</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 사례</h2>
+<ul>
+<li>이 단계에서는 회사 기술 블로그나 장애 보고서의 사례를 찾지 않았다. 연결 묶음 고갈과 N+1에 대한 외부 사례는 아직 이 저장소에 정리되어 있지 않다.</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<ul>
+<li>[ ] 같은 대여 기능을 pg, Drizzle, Prisma 중 하나로 처음부터 짜고, 트랜잭션 안에서 트랜잭션 객체만 쓰는지 설명할 수 있다.</li>
+<li>[ ] 도구가 실제로 보낸 SQL을 기록해 문장 수를 세고, N+1을 찾아 고칠 수 있다.</li>
+<li>[ ] 남은 권수 경쟁을 <code>FOR UPDATE</code>나 조건부 UPDATE로 막고, 두 방법이 맞는 상황을 구분할 수 있다.</li>
+<li>[ ] 연결 묶음 크기와 기다림 상한을 정하고, 그 값이 응답 시간과 DB 연결 수에 주는 영향을 설명할 수 있다.</li>
+<li>[ ] 마이그레이션 파일을 만들고, 기존 데이터가 있는 표에 위험한 변경을 넣었을 때 어떻게 나눌지 말할 수 있다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>drizzle-kit 0.31.11의 <code>migrate</code>가 실패 문장을 보이지 않은 원인. 화면이 터미널이 아닐 때만 그런지 확인하지 않았다.</li>
+<li>Prisma <code>include</code>의 <code>IN</code> 목록이 아주 길어질 때(수만 건) 문장을 나누는지.</li>
+<li>Prisma가 같은 일에 pg보다 오래 걸린 시간이 어디서 나오는지(SQL을 만드는 시간, 결과를 객체로 바꾸는 시간, 어댑터). 이 단계에서는 나누어 재지 않았다.</li>
+<li><code>relationJoins</code>를 켰을 때 Prisma가 실제로 내보내는 SQL과 시간.</li>
+<li><code>@prisma/engines</code> 설치 스크립트를 막았을 때 실행 파일을 어디서 받아 오는지.</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>Q7: 도구를 고르기 전에 알아 둘 것은 "경쟁과 N+1을 막는 것은 도구가 아니라 보내는 SQL"이라는 점이다. 남은 1권에 동시 요청 2개를 20번 보냈을 때 pg, Drizzle, Prisma 모두 잠금이 없으면 20번 모두 두 건을 빌려 줬고, <code>SELECT ... FOR UPDATE</code>나 <code>UPDATE ... WHERE stock &gt; 0</code> 한 문장이면 세 도구 모두 한 번도 넘기지 않았다. 대여 103건을 하나씩 읽으면 세 도구 모두 104문장을 보냈다(직접 확인).</p>
+<p>그래서 고르는 기준은 "나가는 SQL을 얼마나 예측하고 싶은가"다. Drizzle은 쓴 코드와 SQL이 거의 한 줄씩 맞았고 관계 질의도 한 문장이었다. Prisma는 스키마 파일 하나에서 타입과 마이그레이션을 얻고 위험한 마이그레이션을 경고했지만, <code>include</code>가 두 문장(<code>IN</code> 목록)으로 나갔고 <code>FOR UPDATE</code>는 SQL을 직접 써야 했다. SQL을 직접 보며 배우는 것이 목적이면 Drizzle이 맞고, 스키마 중심으로 빠르게 만들고 복잡한 SQL이 적으면 Prisma가 맞다고 본다(직접 확인, 추측: 고르는 기준).</p>
+<p>트랜잭션은 연결 하나에 붙는다. Node.js는 Spring처럼 스레드에 연결을 묶어 주지 않으므로, 트랜잭션 함수 안에서는 반드시 받은 객체(<code>client</code>, <code>tx</code>)로만 질의한다. 세 도구 모두 실수로 <code>pool</code>, <code>db</code>, <code>prisma</code>를 쓰면 컴파일 오류 없이 트랜잭션 밖에서 INSERT가 나가, 되돌린 뒤에도 대여 기록만 남았다(직접 확인).</p>
+<p>한 묶음이 열 수 있는 연결 수가 그 묶음에서 동시에 열 수 있는 트랜잭션 수의 상한이다. 50ms짜리 요청 20개가 묶음 1개에서 1,050.1ms, 20개에서 54ms 걸렸다. pg의 기본값은 연결 기다림 상한이 없어서, 상한(<code>connectionTimeoutMillis</code>)을 응답 시간 목표에 맞춰 두는 편이 낫다고 본다(직접 확인, 문서, 추측: 값을 정하는 기준).</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li>node-postgres, <code>pg.Pool</code>(기본 최대 10개, <code>connectionTimeoutMillis</code> 기본 0은 상한 없음, 돌려주지 않은 연결이 묶음을 고갈시킨다는 경고): <a href="https://node-postgres.com/apis/pool">https://node-postgres.com/apis/pool</a></li>
+<li>Prisma, Transactions and batch queries(대화형 트랜잭션, <code>maxWait</code> 기본 2초와 <code>timeout</code> 기본 5초): <a href="https://www.prisma.io/docs/orm/prisma-client/queries/transactions">https://www.prisma.io/docs/orm/prisma-client/queries/transactions</a></li>
+<li>Prisma, Relation queries(미리 보기 기능 <code>relationJoins</code>와 <code>relationLoadStrategy</code>): <a href="https://www.prisma.io/docs/orm/prisma-client/queries/relation-queries">https://www.prisma.io/docs/orm/prisma-client/queries/relation-queries</a></li>
+<li>Prisma, Query optimization(같은 틱의 <code>findUnique</code>를 묶는 데이터 로더): <a href="https://www.prisma.io/docs/orm/prisma-client/queries/query-optimization-performance">https://www.prisma.io/docs/orm/prisma-client/queries/query-optimization-performance</a></li>
+<li>Drizzle ORM, Transactions: <a href="https://orm.drizzle.team/docs/transactions">https://orm.drizzle.team/docs/transactions</a></li>
+<li>Drizzle ORM 0.45.4(설치한 것): <code>pg-core</code>의 select 질의 작성기(<code>.for("update")</code>). 실험 1의 SQL 기록으로 동작을 확인했다</li>
+<li>npm 11.19.1(설치한 것): <code>npm install-scripts</code>, <code>allowScripts</code>, <code>--strict-allow-scripts</code>. 3단계 참고 자료와 같다</li>
+<li>HikariCP README(<code>maximumPoolSize</code> 기본 10, <code>connectionTimeout</code> 기본 30초): <a href="https://github.com/brettwooldridge/HikariCP">https://github.com/brettwooldridge/HikariCP</a></li>
+<li>Spring Framework, <code>DataSourceTransactionManager</code>(연결을 지금 스레드에 묶는다): <a href="https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/jdbc/datasource/DataSourceTransactionManager.html">https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/jdbc/datasource/DataSourceTransactionManager.html</a></li>
+<li>PostgreSQL 17, Transaction Isolation(READ COMMITTED에서 UPDATE가 앞 트랜잭션을 기다린 뒤 조건을 다시 확인): <a href="https://www.postgresql.org/docs/17/transaction-iso.html">https://www.postgresql.org/docs/17/transaction-iso.html</a></li>
+<li>PostgreSQL 17, Explicit Locking(행 잠금): <a href="https://www.postgresql.org/docs/17/explicit-locking.html">https://www.postgresql.org/docs/17/explicit-locking.html</a></li>
+<li>PostgreSQL 17, Constraints(검사 제약조건), Modifying Tables(열 추가), Limits(자리표시자 65,535개): <a href="https://www.postgresql.org/docs/17/ddl-constraints.html">https://www.postgresql.org/docs/17/ddl-constraints.html</a>, <a href="https://www.postgresql.org/docs/17/ddl-alter.html">https://www.postgresql.org/docs/17/ddl-alter.html</a>, <a href="https://www.postgresql.org/docs/17/limits.html">https://www.postgresql.org/docs/17/limits.html</a></li>
+<li>Prisma, Shadow database: <a href="https://www.prisma.io/docs/orm/prisma-migrate/understanding-prisma-migrate/shadow-database">https://www.prisma.io/docs/orm/prisma-migrate/understanding-prisma-migrate/shadow-database</a></li>
+<li>Prisma Client API(<code>update</code>가 행을 찾지 못하면 <code>P2025</code>): <a href="https://www.prisma.io/docs/orm/reference/prisma-client-reference">https://www.prisma.io/docs/orm/reference/prisma-client-reference</a></li>
+<li>Drizzle, drizzle-kit generate: <a href="https://orm.drizzle.team/docs/drizzle-kit-generate">https://orm.drizzle.team/docs/drizzle-kit-generate</a></li>
+<li>npm 11 설정(<code>strict-allow-scripts</code>)과 <code>npm install</code>: <a href="https://docs.npmjs.com/cli/v11/using-npm/config/">https://docs.npmjs.com/cli/v11/using-npm/config/</a>, <a href="https://docs.npmjs.com/cli/v11/commands/npm-install/">https://docs.npmjs.com/cli/v11/commands/npm-install/</a></li>
+<li>drizzle-orm 0.45.4와 drizzle-kit 0.31.11(설치한 것): <code>node-postgres/session.js</code>의 <code>transaction</code>, <code>bin.cjs</code>의 <code>renderWithTask</code></li>
+<li>Spring Framework, Declarative Transaction Management(프록시 방식에서 같은 객체 안의 호출에는 트랜잭션이 걸리지 않는다): <a href="https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative.html">https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative.html</a></li>
+</ul>
+</main>
+</body>
+</html>
