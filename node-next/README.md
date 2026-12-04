@@ -12,7 +12,7 @@ Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면
 
 - 이 폴더가 다루는 것: ① 같은 일을 Node.js와 TypeScript로 하면 무엇이 같고 무엇이 다른가 ② Java와 Spring에서는 잘 드러나지 않던 문제는 무엇인가. 예를 들어 Node.js는 JavaScript 코드를 이벤트 루프 하나에서 실행하고, TypeScript의 타입은 실행할 때 지워진다.
 - 개념이 겹치는 곳: 그 개념을 배운 `api/` 단계 문서로 연결한다.
-- Spring과 비교하는 곳: 같은 저장소의 `java-spring/` 폴더(Java와 Spring 학습)에서 같은 기능을 만든 단계와 나란히 놓고 비교한다. 그 폴더의 진행에 맞춰, 해당 단계가 정리되면 링크를 붙인다.
+- Spring과 비교하는 곳: 같은 저장소의 [Java와 Spring 학습](../java-spring/README.md) 폴더에서 같은 기능을 만든 단계와 나란히 놓고 비교한다. 그 폴더의 진행에 맞춰, 해당 단계 문서가 생기면 단계 문서로 바로 링크한다.
 
 ## 학습 구성: 네 묶음
 
@@ -72,9 +72,9 @@ Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면
 | 순서 | 주제 | 예제 서비스에 들어오는 요구사항 | 함께 볼 곳 | 상태 |
 |---|---|---|---|---|
 | 0 | [질문 목록](00-questions.md) | | | 준비됨 |
-| 1 | [TypeScript 핵심](01-typescript.md) | 책과 대여 결과를 타입으로 표현한다 | `java-spring/` 2단계(타입과 기본 문법, 준비 중) | 준비됨 |
+| 1 | [TypeScript 핵심](01-typescript.md) | 책과 대여 결과를 타입으로 표현한다 | [Java와 Spring 학습](../java-spring/README.md) 2단계(타입과 기본 문법) | 준비됨 |
 | 2 | [Node.js 실행 방식](02-node-runtime.md) | 요청 1,000개가 한꺼번에 들어온다. JavaScript를 이벤트 루프 하나에서 실행하는 서버가 어떻게 버티는지 본다 | [API 10단계](../api/10-resilience.md), [API 16단계](../api/16-load.md), [Java와 Spring 학습](../java-spring/README.md) 23단계(Java 동시성, 준비 중) | 준비됨 |
-| 3 | 모듈과 패키지 관리 | 외부 패키지를 쓰기 시작한다. 버전을 고정해야 한다 | | 준비 전 |
+| 3 | [모듈과 패키지 관리](03-modules-packages.md) | 외부 패키지를 쓰기 시작한다. 버전을 고정해야 한다 | [API 13단계](../api/13-security.md), [API 15단계](../api/15-deploy.md), [Java와 Spring 학습 1단계](../java-spring/01-setup.md)(Gradle) | 준비됨 |
 | 4 | HTTP 서버: 프레임워크 없이, Express, Fastify | 책 목록 API를 만든다 | [API 1단계](../api/01-http-basics.md), [API 2단계](../api/02-rest-design.md) | 준비 전 |
 | 5 | Zod로 입력 검증과 오류 응답 | 잘못된 값이 들어오면 이유를 알려 준다 | [API 3단계](../api/03-validation-errors.md) | 준비 전 |
 | 6 | DB 연동: Prisma와 Drizzle, 트랜잭션, 연결 묶음 | 같은 책을 두 사람이 동시에 빌리면 안 된다 | [API 5단계](../api/05-db-transactions.md) | 준비 전 |
@@ -84,7 +84,7 @@ Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면
 
 | 순서 | 주제 | 예제 서비스에 들어오는 요구사항 | 함께 볼 곳 | 상태 |
 |---|---|---|---|---|
-| 8 | NestJS 구조와 의존성 주입 | 서비스가 커져서 객체 연결을 손으로 하기 어렵다 | Spring의 의존성 주입(`java-spring/` 2부) | 준비 전 |
+| 8 | NestJS 구조와 의존성 주입 | 서비스가 커져서 객체 연결을 손으로 하기 어렵다 | Spring의 의존성 주입([Java와 Spring 학습](../java-spring/README.md) 2부) | 준비 전 |
 | 9 | 계층 나누기 | 대여 규칙(한 사람당 최대 3권)이 생긴다 | [API 4단계](../api/04-layers.md) | 준비 전 |
 | 10 | 인증 | 회원만 빌리고, 관리자만 책을 등록한다 | [API 6단계](../api/06-auth.md) | 준비 전 |
 | 11 | 목록 나누기와 캐시 | 책이 1만 권이 되고, 같은 조회가 반복된다 | [API 7단계](../api/07-pagination.md), [API 9단계](../api/09-cache-ratelimit.md) | 준비 전 |
@@ -105,7 +105,7 @@ Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면
 |---|---|---|---|---|
 | 17 | 이벤트 루프 막힘 측정 | 가끔 모든 요청이 한꺼번에 느려진다 | [API 16단계](../api/16-load.md) | 준비 전 |
 | 18 | 메모리 누수와 worker threads | 서버 메모리가 계속 늘고, 무거운 계산이 요청을 막는다 | | 준비 전 |
-| 19 | Spring과 Node.js 부하 비교 | 같은 API를 두 언어로 만들었을 때 무엇을 고를지 숫자로 정한다 | `java-spring/` 3부 | 준비 전 |
+| 19 | Spring과 Node.js 부하 비교 | 같은 API를 두 언어로 만들었을 때 무엇을 고를지 숫자로 정한다 | [Java와 Spring 학습](../java-spring/README.md) 3부 | 준비 전 |
 | 20 | OpenTelemetry 관측 | 느린 요청이 어디서 시간을 쓰는지 찾는다 | [API 24단계](../api/24-observe.md) | 준비 전 |
 
 ## 실험 환경

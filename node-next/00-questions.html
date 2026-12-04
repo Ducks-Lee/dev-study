@@ -85,7 +85,10 @@
 <li>학습할 단계: 3. 모듈과 패키지 관리</li>
 <li>학습할 주제: <code>package.json</code>과 잠금 파일, 버전 범위, <code>npm ci</code>, 의존 패키지의 보안 점검, ESM과 CommonJS</li>
 <li>내 답: <em>직접 쓰기</em></li>
-<li>참고 답: 3단계를 마치면 채운다.</li>
+<li>참고 답 (3단계): <code>package.json</code>에는 받아들일 범위(보통 캐럿 <code>^</code>)를 적고, 실제로 깐 버전은 잠금 파일에 적어 함께 커밋한다. 잠금 파일이 범위를 만족하면 <code>npm install</code>도 버전을 올리지 않았고, <code>npm ci</code>는 잠금 파일과 어긋나면 멈췄다(직접 확인). 그래서 배포와 시험 자동화는 <code>npm ci</code>로 한다.</li>
+<li>정확한 버전만 적으면 <code>npm audit fix</code>가 보안 수정을 하지 못했고, 캐럿 범위면 <code>package.json</code>은 그대로 두고 잠금 파일의 버전을 올려 고쳤다(직접 확인).</li>
+<li>npm 11.19.1은 로컬 묶음 파일로 설치한 패키지의 설치 스크립트를 기본으로 실행하고 경고만 했다. <code>--ignore-scripts</code>는 실행을 막고 <code>--strict-allow-scripts</code>는 설치를 멈췄다(직접 확인, <code>npm install</code>로). 배포 이미지에서는 이 둘 중 하나를 쓴다.</li>
+<li>모듈 방식은 새 서버라면 ESM(<code>"type": "module"</code>)을 고른다. CommonJS 패키지도 기본값으로는 가져올 수 있고, 순환 참조 실수를 오류로 드러냈다. 일부 CommonJS 패키지는 이름으로 가져오지 못한다(직접 확인).</li>
 </ul>
 </section>
 <section class="card">

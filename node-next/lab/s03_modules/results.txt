@@ -1,0 +1,83 @@
+실행 시각: 2026-12-04T17:45:18.805Z
+환경: Node.js v24.22.1, npm 11.19.1, win32-x64, 저장소 https://registry.npmjs.org/
+
+## 실험 1. ESM과 CommonJS
+[1-1] ESM이 CommonJS를 이름으로 가져옴(이름이 코드에 보임): 실행됨
+      출력 {"ok":true,"title":"토지","LIMIT":3}
+[1-1] ESM이 CommonJS를 이름으로 가져옴(실행 중에 만든 객체): 실패(종료 코드 1)
+      오류 SyntaxError: Named export 'findBook' not found. The requested module './books-dynamic.cjs' is a CommonJS module, which may not support all module.exports as nam
+[1-1] ESM이 같은 CommonJS를 기본값으로 가져옴: 실행됨
+      출력 {"ok":true,"title":"토지","LIMIT":3}
+[1-2] CommonJS가 ESM을 require: 실행됨
+      출력 {"ok":true,"MAX_RENTALS":3,"canRent2":true}
+[1-2] CommonJS가 맨 위에서 기다리는 ESM을 require: 실패(종료 코드 1)
+      오류 Error [ERR_REQUIRE_ASYNC_MODULE]: require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes fr
+[1-2] CommonJS가 맨 위에서 기다리는 ESM을 import(): 실행됨
+      출력 {"ok":true,"MAX_RENTALS":3}
+[1-3] "type" 없음 + import 문법 .js: 실행됨
+      출력 {"ok":true,"file":"esm-syntax.js","sepLength":1}
+      경고 [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///C:/workspace/study/node-next/lab/s03_modules/cases/type-field/none/esm-syntax.js is not specified
+[1-3] "type" 없음 + require 문법 .js: 실행됨
+      출력 {"ok":true,"file":"cjs-syntax.js"}
+[1-3] "type": "module" + import 문법 .js: 실행됨
+      출력 {"ok":true,"file":"esm-syntax.js","sepLength":1}
+[1-3] "type": "module" + require 문법 .js: 실패(종료 코드 1)
+      오류 ReferenceError: require is not defined in ES module scope, you can use import instead
+[1-3] "type": "commonjs" + import 문법 .js: 실패(종료 코드 1)
+      오류 SyntaxError: Cannot use import statement outside a module
+[1-3] "type": "commonjs" + require 문법 .js: 실행됨
+      출력 {"ok":true,"file":"cjs-syntax.js"}
+[1-4] ESM 모듈 캐시: 실행됨
+      출력 {"loadsAfterSameImports":1,"searchSeesRentalAdd":1,"againSeesSameBooks":1,"loadsAfterFresh":2,"freshCopyBooks":0}
+[1-4] CommonJS 모듈 캐시: 실행됨
+      출력 {"loadsBeforeDelete":1,"sameObject":true,"bValue":1,"loadsAfterDelete":2,"cValue":0}
+[1-5] CommonJS 순환 참조: 실행됨
+      출력 {"rentalSawMax":"undefined","rentalSawKeys":[],"rentalLaterMax":"undefined","memberMaxNow":3}
+      경고 Warning: Accessing non-existent property 'MAX' of module exports inside circular dependency
+[1-5] ESM 순환 참조: 실행됨
+      출력 {"seenAtTop":"ReferenceError: Cannot access 'MAX' before initialization","summary":"최대 3권"}
+
+## 실험 2-1. 버전 범위와 실제 ms 패키지 버전 목록
+ms 버전 32개(미리 보기 버전 13개 포함), 정식 버전 중 가장 높은 것 2.1.3, latest 태그 2.1.3
+  범위 2.0.0      드는 버전   1개, 그중 가장 높은 버전 2.0.0
+  범위 ^2.0.0     드는 버전   5개, 그중 가장 높은 버전 2.1.3
+  범위 ~2.0.0     드는 버전   1개, 그중 가장 높은 버전 2.0.0
+  범위 ~2.1.0     드는 버전   4개, 그중 가장 높은 버전 2.1.3
+  범위 2.x        드는 버전   5개, 그중 가장 높은 버전 2.1.3
+  범위 *          드는 버전  19개, 그중 가장 높은 버전 2.1.3
+  범위 >=3.0.0-0  드는 버전  10개, 그중 가장 높은 버전 3.0.0-canary.202508261828
+
+## 실험 2-2. 잠금 파일과 npm install, npm ci
+a. package.json "2.0.0"으로 npm install: 잠금 파일 2.0.0
+b. 범위를 "^2.0.0"으로 넓히고 npm install: 잠금 파일 2.0.0, 설치된 것 2.0.0 (최신 2.1.3이 있어도 그대로)
+c. node_modules/ms/index.js를 손으로 고친 뒤 npm install: "up to date in 768ms", 고친 줄 남음 true
+   이어서 npm ci: 고친 줄 남음 false (node_modules를 지우고 잠금 파일대로 다시 깖)
+d. 범위를 "^2.1.0"으로 올리고 npm ci: 종료 코드 1, 잠금 파일 그대로 true
+   Invalid: lock file's ms@2.0.0 does not satisfy ms@2.1.3 (lockFitsRange("2.0.0", "^2.1.0") = false)
+e. 같은 상태에서 npm install: 잠금 파일 2.1.3로 고쳐 씀
+
+## 실험 2-3. dependencies와 devDependencies, 중첩 설치, 크기
+전부 설치: 패키지 7개, node_modules 32875KiB
+  맨 위 ms 2.1.3, debug 안에 중첩된 ms 2.0.0
+  typescript 7.0.2: 잠금 파일에 운영체제별 실행 파일 패키지 20개가 적혀 있고, 실제로 깔린 것은 typescript-win32-x64(27700KiB)
+npm ci --omit=dev: 패키지 3개(맨 위 debug, ms와 debug 안의 ms), node_modules 64KiB
+
+## 실험 3-1. npm audit (minimist 1.2.5, 알려진 취약점이 있는 옛 버전)
+package.json "1.2.5", 잠금 파일 1.2.5: 취약점 1개(critical), Prototype Pollution in minimist(GHSA-xvch-5gv4-984h), 영향 범위 >=1.0.0 <1.2.6
+  npm audit fix 종료 코드 1
+  npm audit fix 뒤: 잠금 파일 1.2.5, package.json "1.2.5", 남은 취약점 1개
+  npm audit fix --force 뒤: 잠금 파일 1.2.8, package.json "^1.2.8", 남은 취약점 0개
+package.json "^1.2.5", 잠금 파일 1.2.5: 취약점 1개(critical), Prototype Pollution in minimist(GHSA-xvch-5gv4-984h), 영향 범위 >=1.0.0 <1.2.6
+  npm audit fix 종료 코드 0
+  npm audit fix 뒤: 잠금 파일 1.2.8, package.json "^1.2.5", 남은 취약점 0개
+
+## 실험 3-2. 설치 스크립트(postinstall)가 실행되는가 (fixtures/fake-hook)
+  기본값: 종료 코드 0, 스크립트 실행 됨(스크립트가 읽을 수 있던 환경 변수 114개), 경고 있음
+  --ignore-scripts: 종료 코드 0, 스크립트 실행 안 됨, 경고 없음
+  --strict-allow-scripts: 종료 코드 1(ESTRICTALLOWSCRIPTS), 스크립트 실행 안 됨, 경고 없음
+  package.json allowScripts { "fake-hook": false }: 종료 코드 0, 스크립트 실행 됨(스크립트가 읽을 수 있던 환경 변수 114개), 경고 있음
+
+## 실험 4. npm workspaces (한 저장소에 패키지 두 개)
+  node_modules/@nn/domain이 packages/domain을 가리키는 링크인가: true
+  잠금 파일 위치: 맨 위/package-lock.json
+  api를 새 프로세스로 실행해 읽은 값: 고치기 전 {"MAX_RENTALS":3}, domain/index.js를 고친 뒤(다시 설치하지 않음) {"MAX_RENTALS":5}

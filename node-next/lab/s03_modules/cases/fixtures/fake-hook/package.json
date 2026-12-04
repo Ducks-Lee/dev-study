@@ -1,0 +1,10 @@
+{
+  "name": "fake-hook",
+  "version": "1.0.0",
+  "description": "설치 스크립트가 실행되는지 보는 실험용 가짜 패키지. 설치한 프로젝트 폴더에 글자 파일 하나만 쓴다.",
+  "scripts": {
+    "postinstall": "node hook.js"
+  },
+  "files": ["hook.js", "index.js"],
+  "main": "index.js"
+}

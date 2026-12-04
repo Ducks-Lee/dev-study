@@ -1,0 +1,22 @@
+{
+  "name": "nn-s03-modules",
+  "private": true,
+  "type": "module",
+  "description": "3단계 모듈과 패키지 관리 실험",
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test",
+    "experiment": "node experiment.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "semver": "7.8.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/semver": "7.8.0",
+    "typescript": "7.0.2"
+  }
+}
