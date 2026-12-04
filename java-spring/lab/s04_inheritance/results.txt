@@ -1,0 +1,188 @@
+# 4단계 실험 결과
+- 운영체제: win32, Python 3.14.6
+- JDK 25: ~\.gradle\jdks\eclipse_adoptium-25-amd64-windows.2 (openjdk version "25.0.5.1" 2026-11-17 LTS)
+
+## 실험 1. 어느 메서드가 불리는가
+- Java
+    a. p.describe()              = Premium.describe
+    b. pick(p)                   = pick(Policy)
+    b. pick(q)                   = pick(Premium)
+    b. pick((Premium) p)         = pick(Premium)
+    c. p.label                   = 부모 필드
+    c. ((Premium) p).label       = 자식 필드
+    d. p.kind()                  = Policy.kind(static)
+    d. q.kind()                  = Premium.kind(static)
+    e. p.callSecret()            = Policy.secret(private)
+    e. q.secret()                = Premium.secret
+    f. (Premium) new Regular()   = ClassCastException
+    f. r instanceof Premium      = false
+    f. p instanceof Premium prem → prem.label = 자식 필드
+- Java: 컴파일에 실패해야 하는 예제
+- javac dispatch/bad/OverridePrivate.java: 종료 코드 1
+    .\plain\dispatch\bad\OverridePrivate.java:10: error: method does not override or implement a method from a supertype
+            @Override
+            ^
+    1 error
+- javac dispatch/bad/OverrideTypo.java: 종료 코드 1
+    .\plain\dispatch\bad\OverrideTypo.java:10: error: method does not override or implement a method from a supertype
+            @Override
+            ^
+    1 error
+- javac dispatch/bad/WeakerAccess.java: 종료 코드 1
+    .\plain\dispatch\bad\WeakerAccess.java:11: error: rentalLimit() in Child cannot override rentalLimit() in Parent
+            int rentalLimit() {
+                ^
+      attempting to assign weaker access privileges; was public
+- Python
+    a. p.describe()       = Premium.describe
+    b. pick(Policy())     = pick(Premium) (타입 표시는 고르는 데 쓰이지 않는다)
+    c. p.label            = 자식 속성
+    e. p.call_secret()    = Policy.__secret
+    f. AttributeError: 'Policy' object has no attribute 'not_there'
+- 이 단계의 예제 프로그램(library.App, Gradle로 컴파일한 본 코드)
+    기준 날짜 2026-12-06, 정가 23500원, 연체 3일, 지금 빌린 3권
+    A 상속      일반: 한도 3권, 더 빌림 false, 연체료 353원
+    A 상속      우수: 한도 5권, 더 빌림 true, 연체료 247원
+    A 상속      학생: 한도 3권, 더 빌림 false, 연체료 176원
+    B 인터페이스 일반: 한도 3권, 더 빌림 false, 연체료 353원
+    B 인터페이스 우수: 한도 5권, 더 빌림 true, 연체료 247원
+    B 인터페이스 학생: 한도 3권, 더 빌림 false, 연체료 176원
+    C enum      일반: 한도 3권, 더 빌림 false, 연체료 353원
+    C enum      우수: 한도 5권, 더 빌림 true, 연체료 247원
+    C enum      학생: 한도 3권, 더 빌림 false, 연체료 176원
+    D sealed    일반: 한도 3권, 더 빌림 false, 연체료 353원
+    D sealed    우수: 한도 5권, 더 빌림 true, 연체료 247원
+    D sealed    학생: 한도 3권, 더 빌림 false, 연체료 176원
+    학생증 만료일 2027-02-28 당일 할인율 50%, 다음 날 0%
+    등급을 바꾼 회원: Member[M000001, Premium[]], 같은 번호 다른 객체와 equals true
+    오늘 2026-11-20, OnLoan[rentedOn=2026-11-01] → 우수 회원이 낼 돈 411원
+    오늘 2026-11-20, Returned[rentedOn=2026-11-01, returnedOn=2026-11-17, lateFeeWon=165] → 우수 회원이 낼 돈 165원
+    오늘 2026-11-20, Lost[rentedOn=2026-11-01, reportedOn=2026-11-18] → 우수 회원이 낼 돈 23500원
+    일반 등급으로 반납한 뒤 우수로 승급: 낼 돈 100원(반납 때 정한 금액), 지금 등급으로 다시 계산하면 70원
+
+## 실험 2. 새 종류(학생)를 더했을 때 컴파일러가 알려 주는가
+- 가. 처음 판(v1)으로 모두 컴파일하고 우수 회원을 넣어 실행
+    넣은 값: PREMIUM, Premium[]
+    1. if-else 사슬 → 5
+    2. 옛 switch 문(콜론), default 없음 → 5
+    3. switch 식, default 없음 → 5
+    4. switch 식, default 있음 → 5
+    6. sealed 패턴 switch 식, default 없음 → 5
+    7. instanceof 사슬 → 5
+    8. enum 화살표 switch 문(패턴 없음), default 없음 → 5
+    9. sealed 패턴 switch 문, default 없음 → 5
+    8곳 모두 기대한 결과
+- 나. 바뀐 판(v2)에 대해 고르는 곳을 하나씩 따로 컴파일(-Xlint:all)
+  - v2/GradeWithLimit.java(학생 상수에 한도 메서드 없음): 종료 코드 1
+    .\plain\exhaustive\v2\GradeWithLimit.java:15: error: GradeWithLimit is abstract; cannot be instantiated
+        STUDENT;
+        ^
+  - 1. if-else 사슬: 종료 코드 0, (경고 없음)
+  - 2. 옛 switch 문(콜론), default 없음: 종료 코드 0, (경고 없음)
+  - 3. switch 식, default 없음: 종료 코드 1, .\plain\exhaustive\sites\Site3SwitchExpr.java:4: error: the switch expression does not cover all possible input values
+  - 4. switch 식, default 있음: 종료 코드 0, (경고 없음)
+  - 5. enum 상수 안의 메서드 (부르는 곳은 v1 GradeWithLimit에 대해 컴파일. v2에서 실패하는 것은 위의 enum 선언): 종료 코드 0, (경고 없음)
+  - 6. sealed 패턴 switch 식, default 없음: 종료 코드 1, .\plain\exhaustive\sites\Site6SealedSwitch.java:4: error: the switch expression does not cover all possible input values
+  - 7. instanceof 사슬: 종료 코드 0, (경고 없음)
+  - 8. enum 화살표 switch 문(패턴 없음), default 없음: 종료 코드 0, (경고 없음)
+  - 9. sealed 패턴 switch 문, default 없음: 종료 코드 1, .\plain\exhaustive\sites\Site9SealedSwitchStatement.java:5: error: the switch statement does not cover all possible input values
+  - 확인: 3, 6, 9번만 기대한 빠짐 검사 오류로 실패, 나머지 여섯 곳은 종료 코드 0에 경고 없음
+- 다. 한 번에 모두 컴파일하면(v2 + 모든 고르는 곳, GradeWithLimit 빼고) 보이는 오류
+  - 종료 코드 1
+    .\plain\exhaustive\sites\Site3SwitchExpr.java:4: error: the switch expression does not cover all possible input values
+            return switch (g) {
+                   ^
+    1 error
+- 라. 고르는 곳은 처음 판(v1)으로 컴파일한 그대로 두고, 등급 클래스만 바뀐 판(v2)으로 바꿔 학생을 넣어 실행
+    넣은 값: STUDENT, Student[]
+    1. if-else 사슬 → 5
+    2. 옛 switch 문(콜론), default 없음 → 0
+    3. switch 식, default 없음 → java.lang.MatchException
+    4. switch 식, default 있음 → 5
+    6. sealed 패턴 switch 식, default 없음 → java.lang.MatchException
+    7. instanceof 사슬 → 5
+    8. enum 화살표 switch 문(패턴 없음), default 없음 → 0
+    9. sealed 패턴 switch 문, default 없음 → java.lang.MatchException
+    8곳 모두 기대한 결과
+- 마. 이 단계의 본 코드(src/main)를 복사해 새 등급(경로 우대, 한도 3권, 할인 20%)을 방법마다 더하고 컴파일
+  - A. 상속: 고친 것은 새 파일 1개(SeniorPolicy), 기존 파일 0개, 종료 코드 0, 컴파일 오류 0개
+  - B. 인터페이스: 고친 것은 새 파일 1개(SeniorMembership), 기존 파일 0개, 종료 코드 0, 컴파일 오류 0개
+  - C. enum: 고친 것은 기존 파일 1개(GradeRule에 상수 한 줄), 종료 코드 0, 컴파일 오류 0개
+  - D. sealed: 고친 것은 기존 파일 1개(Membership에 종류만 더하고 규칙은 아직 안 씀), 종료 코드 1, 컴파일 오류 3개
+      <복사본>\src\library\sealed\MembershipRules.java:36: error: the switch expression does not cover all possible input values
+      <복사본>\src\library\sealed\MembershipRules.java:44: error: the switch expression does not cover all possible input values
+      <복사본>\src\library\sealed\MembershipRules.java:53: error: the switch expression does not cover all possible input values
+- Python
+    match, 빠진 경우 → None
+    if-else 사슬 → 5
+
+## 실험 3. 상속이 부모의 내부 구현에 묶이는 곳
+- 가. 넣은 횟수 세기(Java)
+    상속: addAll(3권) 뒤 센 횟수 = 6, 실제 크기 = 3
+    합성: addAll(3권) 뒤 센 횟수 = 3, 실제 크기 = 3
+- 가. 넣은 횟수 세기(Python)
+    list 상속, append만 셈: extend(3권) 뒤 센 횟수 = 0 , 실제 길이 = 3
+    += 1권 뒤 센 횟수 = 0 , 실제 길이 = 4
+- 나. 부모 클래스에 메서드가 새로 생김: 자식(CheckedShelf, ComposedShelf)은 처음 판 Shelf로 컴파일한 그대로 두고, Shelf만 바뀐 판으로 바꿈
+    상속: add(" ") → IllegalArgumentException
+    상속: 부모에 새로 생긴 addAll([토비의 스프링, " "]) 뒤 목록 = [토비의 스프링,  ] (빈 제목 1개)
+    합성: 바깥에서 부를 수 있는 메서드 = add, titles (addAll은 Shelf에 생겼지만 열리지 않음). 목록 = [토비의 스프링]
+
+## 실험 4. 생성자에서 다시 정의한 메서드를 부를 때
+- Java
+    생성자 안에서 만든 요약 = 학교=null, 한도=3, 할인=0, 메모 목록=null
+    다 만든 뒤 describe() = 학교=한국대, 한도=3, 할인=50, 메모 목록=[]
+    생성자 안에서 아직 null인 목록 필드의 size()를 부르면 = NullPointerException: Cannot invoke "java.util.List.size()" because "this.notes" is null
+- Python
+    AttributeError: 'StudentPolicy' object has no attribute 'school'
+
+## 실험 5. 칸을 더한 자식 클래스와 equals
+- Java
+    a. paper.equals(pdf) = true, pdf.equals(paper) = false
+    a. paper.hashCode() == pdf.hashCode() = false
+    a. [paper].contains(pdf) = false, [pdf].contains(paper) = true
+    b. s.equals(logged) = false, logged.equals(s) = false
+    b. {s}.contains(logged) = false
+    c. info.equals(e) = false, e.equals(info) = false, e.book().equals(따로 만든 같은 ISBN) = true, 같은 객체인가 = false
+
+## 실험 6. default 메서드가 겹칠 때
+- Java
+    a. Both.channel() = 메일+문자
+    b. Service.channel() = 부모 클래스의 앱 알림
+    c. Urgent.channel() = 전화
+- Java: 컴파일에 실패해야 하는 예제
+- javac defaults/bad/Conflict.java: 종료 코드 1
+    .\plain\defaults\bad\Conflict.java:15: error: types Notifier and Messenger are incompatible;
+        static class Both implements Notifier, Messenger {
+               ^
+      class Both inherits unrelated defaults for channel() from types Notifier and Messenger
+- javac defaults/bad/InterfaceState.java: 종료 코드 1
+    .\plain\defaults\bad\InterfaceState.java:7: error: cannot assign a value to static final variable count
+                count++;
+                ^
+    1 error
+- Python
+    Both(Notifier, Messenger).channel() = 메일
+    Both2(Messenger, Notifier).channel() = 문자
+    Both의 찾는 순서 = ['Both', 'Notifier', 'Messenger', 'object']
+
+## 실험 7. 등급을 회원의 클래스로 둘 때와 회원이 가진 값으로 둘 때
+- Java
+    상속: 승급한 새 객체의 할인율 = 30, 대여 기록이 들고 있는 회원의 할인율 = 0
+    상속: 대여 수 사전에서 새 객체로 찾기 = 1 (equals가 번호로만 비교하므로 찾음)
+    상속: 사전의 키는 여전히 옛 객체인가 = 옛 일반 회원 객체
+    상속: new PremiumMember("M000001").equals(kim) = true, kim.equals(upgraded) = true
+    합성: 등급을 바꾼 뒤 대여 기록이 들고 있는 회원의 할인율 = 30, 같은 객체인가 = true
+
+## 실험 8. 고르는 방법에 따른 호출 비용
+- Java (원소 100만 개 × 20바퀴를 25회 재고 앞 5회를 버린 뒤 20회의 중앙값(가운데 두 값의 평균)을 호출 한 번당 ns로)
+    ① 인터페이스, 1종: 0.197 ns/호출 (최소 0.187, 최대 0.238)
+    ② 인터페이스, 2종: 0.335 ns/호출 (최소 0.307, 최대 0.607)
+    ③ 인터페이스, 4종: 2.749 ns/호출 (최소 2.484, 최대 2.916)
+    ④ sealed 패턴 switch, 4종: 0.835 ns/호출 (최소 0.789, 최대 0.972)
+    ⑤ enum 필드, 4종: 0.235 ns/호출 (최소 0.223, 최대 0.266)
+    (결과를 버리지 않게 모은 값: 9875000000)
+- Python (원소 100만 개 × 1바퀴, 5회의 중앙값)
+    ① 1종: 59.5 ns/호출 (최소 58.4, 최대 61.1)
+    ③ 4종: 82.3 ns/호출 (최소 80.4, 최대 85.5)
+

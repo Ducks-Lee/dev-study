@@ -12,3 +12,4 @@ rootProject.name = "java-spring-lab"
 include("s01_setup")
 include("s02_types")
 include("s03_objects")
+include("s04_inheritance")

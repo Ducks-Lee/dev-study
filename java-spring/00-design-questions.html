@@ -148,6 +148,10 @@
 <li>학습할 단계: 4. 상속, 인터페이스, 다형성</li>
 <li>학습할 주제: 추상 클래스와 인터페이스, <code>default</code> 메서드, 다형성, 합성, 부모 클래스를 바꿨을 때 자식이 깨지는 문제</li>
 <li>내 답: <em>직접 쓰기</em></li>
+<li>참고 답 (4단계):</li>
+<li>무엇이 자주 늘어나는지로 고른다. 새 등급을 더해 보니 상속과 인터페이스는 새 파일 하나로 끝났고, sealed는 규칙의 <code>switch</code> 세 곳이 컴파일 오류로 드러났다. 등급마다 값이 다른 새 동작을 더할 때는 반대로 상속과 인터페이스가 부모와 모든 자식을 고쳐야 하고(공통값이 있으면 일부만), sealed는 한 파일이다(소스를 읽고 센 값). 숫자만 다르면 enum이 가장 짧지만, 학생증 만료일처럼 회원마다 다른 값을 담지 못해 규칙을 물을 때마다 따로 넘겨야 했다.</li>
+<li>상속은 부모의 내부 구현과 미래 변경에 묶였다. <code>HashSet</code>을 상속해 넣은 개수를 세자 3권에 6을 셌고, 부모에 새로 생긴 <code>addAll</code>이 자식의 검사를 건너뛰어 빈 제목이 들어갔다. 부모 생성자에서 부른 자식 메서드는 자식 필드를 <code>null</code>과 0으로 봤다. 상속은 상속을 위해 설계하고 흐름을 <code>final</code>로 막을 때만 쓰고, 그 밖에는 합성한다.</li>
+<li>등급처럼 객체의 수명 안에서 바뀌는 성질은 클래스로 나누지 않고 값으로 둔다. 등급별 회원 클래스로 승급하자 옛 객체를 든 대여 기록이 옛 할인율(0%)을 봤다. 값으로 둘 때는 반납한 대여의 연체료처럼 이미 끝난 일을 그때의 등급으로 정해 기록에 담는다.</li>
 </ul>
 </section>
 <section class="card">
@@ -156,6 +160,11 @@
 <li>학습할 단계: 4. 상속, 인터페이스, 다형성</li>
 <li>학습할 주제: <code>enum</code>, <code>sealed</code> 인터페이스, <code>switch</code>의 빠진 경우 검사, <code>instanceof</code> 패턴</li>
 <li>내 답: <em>직접 쓰기</em></li>
+<li>참고 답 (4단계):</li>
+<li>종류를 enum이나 sealed로 닫고, 갈라지는 곳을 <code>default</code> 없는 <code>switch</code> 식이나 확장 <code>switch</code> 문(패턴이나 <code>case null</code>을 쓴 <code>switch</code> 문)으로 쓴다. 학생을 더했을 때 분기 코드에서 컴파일 오류가 난 곳은 이 둘뿐이었고, 추상 메서드를 가진 enum은 enum 선언 자체가 오류였다.</li>
+<li>나머지는 경고도 없었다. if-else와 <code>instanceof</code> 사슬, <code>default</code>가 있는 <code>switch</code>는 학생에게 우수 회원 한도를 줬고, 패턴도 <code>case null</code>도 없는 enum <code>switch</code> 문은 화살표를 써도 아무 갈래도 타지 않아 0을 냈다.</li>
+<li>검사는 컴파일할 때의 일이다. 분기 코드를 다시 컴파일하지 않고 종류만 늘어난 판으로 바꾸면, 검사하던 <code>switch</code>도 실행 중에 <code>MatchException</code>을 던졌다.</li>
+<li>sealed가 막는 것은 직접 하위 타입이다. 하위 타입이 record처럼 <code>final</code>이어야 종류 전체가 닫힌다.</li>
 </ul>
 </section>
 <h2>컬렉션</h2>
