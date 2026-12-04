@@ -87,6 +87,10 @@
 <li>학습할 단계: 2. 타입과 기본 문법</li>
 <li>학습할 주제: 기본 타입(<code>int</code>, <code>long</code>, <code>boolean</code>)과 참조 타입(<code>Integer</code>, <code>String</code>), 자동 박싱, <code>Integer</code> 캐시(-128부터 127까지), <code>null</code>이 들어갈 수 있는 곳</li>
 <li>내 답: <em>직접 쓰기</em></li>
+<li>참고 답 (2단계):</li>
+<li>고르기: 값이 반드시 있는 숫자와 참·거짓은 기본 타입(<code>int</code>, <code>long</code>, <code>boolean</code>)을 쓰고, 컬렉션에 넣거나 "값 없음(<code>null</code>)"이 필요할 때만 참조 타입(<code>Integer</code>, <code>Long</code>)을 쓴다. 글자는 참조 타입인 <code>String</code>을 쓴다. 참조 타입을 기본 타입 자리에 쓰면 컴파일러가 몰래 풀어서(언박싱) <code>null</code>일 때 NPE가 난다. <code>Map.get</code> 결과를 <code>int</code>로 받을 때와, <code>int</code>와 <code>Integer</code>를 섞은 삼항 연산자, <code>null</code>인 <code>Integer</code>와 <code>int</code>의 <code>==</code> 비교에서 실제로 났다.</li>
+<li><code>==</code>와 <code>equals</code>: <code>==</code>는 기본 타입에서는 값을, 같은 참조 타입끼리는 "같은 객체인가"를 비교한다(<code>Integer</code>와 <code>Long</code>을 <code>==</code>로 비교하면 컴파일 오류). <code>Integer</code> 127끼리는 <code>true</code>, 128끼리는 <code>false</code>였고, 실행 옵션으로 캐시를 늘리자 128도 <code>true</code>가 됐다. 명세가 보장하는 것은 -128부터 127까지의 상수 박싱이 같은 객체라는 것뿐이다. 실행 중에 이어 붙인 글자도 리터럴과 <code>==</code>로 달랐다. 참조 타입의 값 비교는 <code>equals</code>로 한다.</li>
+<li>예외: <code>BigDecimal</code>의 <code>equals</code>는 자리 수까지 비교해서 2.0과 2.00이 달랐고 <code>HashSet</code>에 둘 다 들어갔다(Python <code>Decimal</code>은 하나로 합쳤다). 금액의 값만 비교할 때는 <code>compareTo</code>를 쓴다.</li>
 </ul>
 </section>
 <section class="card">
@@ -95,6 +99,10 @@
 <li>학습할 단계: 2. 타입과 기본 문법</li>
 <li>학습할 주제: 정수 넘침(overflow), <code>double</code>의 오차, <code>BigDecimal</code>과 반올림 규칙, <code>java.time</code>(<code>LocalDate</code>, <code>Instant</code>, <code>ZonedDateTime</code>), 시간대</li>
 <li>내 답: <em>직접 쓰기</em></li>
+<li>참고 답 (2단계):</li>
+<li>돈: <code>double</code>로 계산하지 않는다. 연체료를 120만 가지(정가 10원 간격, 1–30일)로 바꿔 계산했을 때 <code>double</code>은 2,433가지에서 틀렸고, 모두 정확한 값이 x.5원인데 1원 적게 낸 경우였다(61.5원이 61.49999999999999가 되어 61원). 계산은 글자나 정수로 만든 <code>BigDecimal</code>로 하고, 반올림 방식(<code>RoundingMode</code>), 계산 순서(할인 → 반올림 → 상한), 반올림하는 시점(매일 하면 354원, 마지막에 한 번 하면 353원), 입력 범위를 규칙으로 적는다.</li>
+<li>원처럼 소수 단위가 없는 금액을 저장하고 주고받을 때는 <code>long</code>(원 단위 정수)도 맞다. 홀수 정가와 상한을 지나는 일수까지 넣은 두 비교(120만 가지, 200만 가지)에서 <code>BigDecimal</code>과 모두 같았다. 넘치지 않는 것은 입력 범위(정가 10억 원 이하, 3,650일 이하) 덕분이다. 정수는 넘침이 조용하므로 <code>Math.multiplyExact</code>로 곱한다.</li>
+<li>날짜: 순간(<code>Instant</code>)과 달력 날짜(<code>LocalDate</code>)를 나누고, 순간을 날짜로 바꿀 때는 도서관 시간대를 코드에 적는다. JVM 기본 시간대를 따르는 "오늘"은 서버 시간대가 UTC일 때 서울 0시 30분 반납의 연체 일수를 1에서 0으로 바꿨다(고정 시계로 기본 시간대만 바꿔 확인). 그래서 "지금"은 <code>Clock</code>으로 받는다. 뉴욕 시간대로 계산하면 달력의 하루(<code>plusDays</code>)와 경과 시간 24시간이 일광 절약 시간이 시작되는 날 달랐고, 1월 31일 + 1개월은 2월 28일이었다.</li>
 </ul>
 </section>
 <section class="card">
@@ -103,6 +111,9 @@
 <li>학습할 단계: 2. 타입과 기본 문법</li>
 <li>학습할 주제: 정적 타입 검사, <code>var</code>(지역 변수 타입 추론), 형 변환, <code>NullPointerException</code>, <code>switch</code> 식과 패턴 매칭</li>
 <li>내 답: <em>직접 쓰기</em></li>
+<li>참고 답 (2단계):</li>
+<li>컴파일 오류가 되는 것: 값을 잃을 수 있는 좁히는 자동 변환(<code>double</code>이나 <code>long</code> 변수를 <code>int</code>에 넣기. 범위 안의 상수는 된다), 명세의 규칙상 값이 안 들어갈 수 있는 변수 읽기, <code>var</code>로 정한 타입에 넣을 수 없는 값 넣기와 <code>var x = null</code>, <code>default</code> 없는 <code>switch</code> 식에서 <code>enum</code> 값 빠뜨리기, <code>Integer</code>와 <code>Long</code>의 <code>==</code> 비교. Python에서는 변수 읽기가 그 줄을 지날 때만 <code>NameError</code>였고, 빠진 <code>match</code> 경우는 조용히 <code>None</code>이었다.</li>
+<li>여전히 실행 중에야 드러나는 것: <code>null</code> 언박싱의 NPE, 참조 타입 형 변환의 <code>ClassCastException</code>, 정수 0 나누기, 끝나지 않는 <code>BigDecimal</code> 나눗셈. 예외조차 없이 틀린 값을 만드는 것도 있다: 정수 넘침(<code>int</code> 곱셈을 <code>long</code>에 담아도 먼저 넘침), 직접 쓴 형 변환(<code>(int) 3_000_000_000L</code>은 -1,294,967,296), <code>long</code>에서 <code>double</code>로 넓힐 때 잃는 정밀도, 옛 <code>switch</code> 문의 빠진 <code>break</code>(<code>-Xlint:fallthrough</code>를 줘야 경고). 넘칠 수 있는 곳은 <code>Math.multiplyExact</code>, <code>Math.toIntExact</code>처럼 예외를 던지는 메서드를 쓴다.</li>
 </ul>
 </section>
 <h2>객체</h2>

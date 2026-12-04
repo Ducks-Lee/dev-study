@@ -10,3 +10,4 @@ plugins {
 rootProject.name = "java-spring-lab"
 
 include("s01_setup")
+include("s02_types")

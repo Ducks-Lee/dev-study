@@ -1,0 +1,1908 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2. 타입과 기본 문법 — Java와 Spring 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">Java와 Spring 학습</a></nav>
+<h1>2. 타입과 기본 문법</h1>
+<p>1부(Java 핵심)의 두 번째 단계다. Python은 변수에 아무 값이나 넣을 수 있고, 정수는 얼마든지 커지며, 실수와 정수를 섞어 계산해도 알아서 맞춰 준다. Java는 변수마다 타입이 정해져 있고, 타입마다 크기와 규칙이 다르다. 이 단계에서는 연체료와 반납 기한을 계산하면서, Python에서는 신경 쓰지 않던 타입 규칙이 어디서 결과를 바꾸는지 직접 겪어 본다. 돈 계산에서 1원이 틀리는 곳, 날짜 계산에서 하루가 틀리는 곳을 찾아내고 막는 것이 목표다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q4. 숫자와 글자를 담을 때 기본 타입과 참조 타입 중 무엇을 쓰고, <code>==</code>와 <code>equals</code>는 언제 다른 답을 내는가?</li>
+<li>Q5. 돈과 날짜를 다룰 때 어떤 타입을 써야 틀리지 않는가?</li>
+<li>Q6. Python에서는 신경 쓰지 않던 어떤 실수가 Java에서는 컴파일 오류가 되고, 어떤 실수는 여전히 실행 중에야 드러나는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 세 질문에 대한 답을 내 말로 한두 문장씩 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 연체료를 계산한다. 규칙은 아래와 같다.</li>
+<li>반납 기한은 빌린 날에서 14일 뒤다. 빌린 날도 서울 달력의 날짜다. 기한 당일에 반납하면 연체가 아니다.</li>
+<li>연체 일수는 도서관이 있는 서울의 달력으로 센다.</li>
+<li>하루 연체료는 책 정가의 0.5%다. 정가 23,500원이면 하루 117.5원이다.</li>
+<li>계산 순서는 아래 네 걸음이다. 반올림은 3번에서 한 번만 한다.<ol>
+<li>정가 × 0.5% × 연체 일수</li>
+<li>우수 회원이면 30% 할인</li>
+<li>원 단위로 반올림(0.5는 올림)</li>
+<li>반올림한 청구액이 정가의 50%를 원 단위로 내린 값보다 크면 그 값으로 자른다(상한)</li>
+</ol>
+</li>
+<li>받는 입력의 범위: 정가는 0원 이상 10억 원 이하, 연체 일수는 0일 이상 3,650일(약 10년) 이하. 범위 밖이면 계산하지 않고 거부한다.</li>
+<li>지금 코드에서 불편한 점: 1단계 프로그램은 책 목록을 출력할 뿐이라 숫자 계산이 없다. Python 습관대로 금액을 <code>double</code>(Python의 <code>float</code>)로 계산하고, 날짜를 "오늘"(<code>LocalDate.now()</code>)로 바로 읽으면 어디가 틀리는지 모른다. 그래서 같은 규칙을 세 가지 타입으로 만들어 결과를 비교하고, 날짜는 시간대를 바꿔 가며 계산해 본다.</li>
+</ul>
+<p>계산 순서를 이렇게 정한 이유는 순서마다 청구액이 달라지기 때문이다. 아래 세 경우는 시험으로 남겼다.</p>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>이 단계의 순서로 계산한 청구액</th>
+<th>순서를 바꾸면</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>정가 100원, 1일, 우수 회원</td>
+<td>0.5 × 0.7 = 0.35 → 0원</td>
+<td>반올림을 먼저 하면 0.5 → 1원, × 0.7 = 0.7 → 1원</td>
+</tr>
+<tr>
+<td>정가 10,000원, 200일, 우수 회원</td>
+<td>10,000 × 0.7 = 7,000 → 상한 5,000원</td>
+<td>상한을 먼저 걸고 할인하면 5,000 × 0.7 = 3,500원</td>
+</tr>
+<tr>
+<td>정가 1원, 100일</td>
+<td>0.5 → 반올림 1원 → 상한(0.5를 내린 0원) → 0원</td>
+<td>상한을 반올림 전에 걸면 min(0.5, 0.5) = 0.5 → 반올림 1원. 정가의 절반을 넘는다</td>
+</tr>
+</tbody>
+</table>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>기본 타입과 참조 타입</h3>
+<p>Java의 값은 두 종류다. Python에는 이 구분이 없다. Python에서는 <code>3</code>도 객체다.</p>
+<table>
+<thead>
+<tr>
+<th>종류</th>
+<th>무엇을 담나</th>
+<th>예</th>
+<th><code>null</code>을 담을 수 있나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>기본 타입(primitive type)</td>
+<td>값 자체</td>
+<td><code>int</code>, <code>long</code>, <code>double</code>, <code>boolean</code>, <code>char</code></td>
+<td>없다</td>
+</tr>
+<tr>
+<td>참조 타입(reference type)</td>
+<td>객체가 있는 곳을 가리키는 값(참조)</td>
+<td><code>Integer</code>, <code>Long</code>, <code>String</code>, <code>BigDecimal</code>, 직접 만든 클래스</td>
+<td>있다</td>
+</tr>
+</tbody>
+</table>
+<p>(언어 명세에는 이름 없는 "<code>null</code> 타입"도 따로 있지만, 코드에서 직접 쓸 일은 없다.)</p>
+<p>기본 타입은 여덟 개뿐이다. 숫자 타입의 범위와 정밀도는 언어 명세가 정해 두어서 컴퓨터나 운영체제에 따라 달라지지 않는다.</p>
+<table>
+<thead>
+<tr>
+<th>기본 타입</th>
+<th>크기</th>
+<th>담는 범위</th>
+<th>대응하는 참조 타입</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>byte</code></td>
+<td>8비트</td>
+<td>-128부터 127까지</td>
+<td><code>Byte</code></td>
+</tr>
+<tr>
+<td><code>short</code></td>
+<td>16비트</td>
+<td>-32,768부터 32,767까지</td>
+<td><code>Short</code></td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td>32비트</td>
+<td>약 -21억부터 21억까지 (-2,147,483,648부터 2,147,483,647까지)</td>
+<td><code>Integer</code></td>
+</tr>
+<tr>
+<td><code>long</code></td>
+<td>64비트</td>
+<td>약 -922경부터 922경까지</td>
+<td><code>Long</code></td>
+</tr>
+<tr>
+<td><code>float</code></td>
+<td>32비트</td>
+<td>유효 숫자 약 7자리의 실수</td>
+<td><code>Float</code></td>
+</tr>
+<tr>
+<td><code>double</code></td>
+<td>64비트</td>
+<td>유효 숫자 약 15–16자리의 실수. 이번에 쓴 CPython의 <code>float</code>도 같은 64비트 형식이다</td>
+<td><code>Double</code></td>
+</tr>
+<tr>
+<td><code>boolean</code></td>
+<td>명세가 저장 크기를 정하지 않음</td>
+<td><code>true</code>, <code>false</code></td>
+<td><code>Boolean</code></td>
+</tr>
+<tr>
+<td><code>char</code></td>
+<td>16비트</td>
+<td>UTF-16 단위 하나. 0부터 65,535까지의 숫자이기도 하다. 이모지처럼 이 범위를 넘는 글자는 <code>char</code> 두 개로 담긴다(<code>"😀".length()</code>는 2)</td>
+<td><code>Character</code></td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 문서: Java 언어 명세 4.1–4.2절, <code>String.length</code> 문서. <code>"😀".length()</code>는 직접 확인(실행: 실험 4))</p>
+</section>
+<section class="card">
+<h3>자동 박싱과 언박싱</h3>
+<p><code>List&lt;int&gt;</code>처럼 컬렉션에는 기본 타입을 넣을 수 없다. 그래서 기본 타입마다 그 값을 객체로 감싼 참조 타입(<code>Integer</code> 등)이 있다. 컴파일러는 둘 사이를 자동으로 바꿔 준다.</p>
+<table>
+<thead>
+<tr>
+<th>이름</th>
+<th>방향</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>자동 박싱(autoboxing)</td>
+<td><code>int</code> → <code>Integer</code></td>
+<td>값을 객체로 감싼다. 이번에 쓴 <code>javac</code>는 <code>Integer.valueOf(값)</code> 호출을 넣는다</td>
+</tr>
+<tr>
+<td>자동 언박싱(unboxing)</td>
+<td><code>Integer</code> → <code>int</code></td>
+<td>객체에서 값을 꺼낸다(<code>값.intValue()</code>). 값이 <code>null</code>이면 여기서 <code>NullPointerException</code>이 난다</td>
+</tr>
+</tbody>
+</table>
+<p>같은 객체가 나오는지는 세 단계로 나눠 봐야 한다.</p>
+<table>
+<thead>
+<tr>
+<th>무엇이 정하나</th>
+<th>내용</th>
+<th>근거</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>언어 명세</td>
+<td>-128부터 127까지의 <code>int</code> <strong>상수 식</strong>을 박싱한 결과는 언제나 같은 객체다</td>
+<td>문서: Java 언어 명세 5.1.7절</td>
+</tr>
+<tr>
+<td><code>Integer.valueOf</code> 계약</td>
+<td>-128부터 127까지는 언제나 미리 만든 객체를 돌려준다. 그 밖의 값도 미리 만들어 둘 수 있다</td>
+<td>문서: <code>Integer.valueOf</code> 문서</td>
+</tr>
+<tr>
+<td>이번 실행</td>
+<td>128을 박싱한 두 값은 다른 객체였다. 실행 옵션으로 캐시를 1000까지 늘리자 같은 객체가 됐다</td>
+<td>직접 확인(실행: 실험 1)</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3><code>==</code>와 <code>equals</code></h3>
+<table>
+<thead>
+<tr>
+<th>비교</th>
+<th>기본 타입끼리</th>
+<th>참조 타입끼리</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>==</code></td>
+<td>값이 같은가</td>
+<td>같은 객체인가(Python의 <code>is</code>)</td>
+</tr>
+<tr>
+<td><code>equals</code></td>
+<td>(쓸 수 없음)</td>
+<td>그 클래스가 정한 "같은 값"인가(Python의 <code>==</code>). 클래스가 정하지 않았으면 <code>Object.equals</code>를 물려받아 "같은 객체인가"를 본다</td>
+</tr>
+</tbody>
+</table>
+<p>한쪽이 숫자 기본 타입이고 다른 쪽이 그 감싼 타입이면, 감싼 쪽을 풀어서(언박싱) 값으로 비교한다. 그래서 <code>Integer</code>와 <code>int</code>를 <code>==</code>로 비교하면 값 비교가 된다. 이때 <code>Integer</code>가 <code>null</code>이면 푸는 순간 NPE가 난다. <code>Integer</code>와 <code>Long</code>처럼 서로 다른 참조 타입을 <code>==</code>로 비교하면 컴파일 오류다. 같은 참조 타입끼리 <code>==</code>를 쓰는 것이 실수의 출발점이다. (근거: 문서: Java 언어 명세 15.21절, <code>Object.equals</code> 문서. 세 경우 모두 직접 확인(실행: 실험 1, 2))</p>
+</section>
+<section class="card">
+<h3>정수의 크기는 정해져 있다</h3>
+<p>Python의 <code>int</code>는 메모리가 허락하는 만큼 커진다. Java의 <code>int</code>와 <code>long</code>은 크기가 정해져 있어서, 범위를 넘으면 오류 없이 반대쪽 끝으로 돈다(넘침, overflow). <code>int</code>의 가장 큰 값에 1을 더하면 가장 작은 음수가 되고, 가장 작은 값에서 1을 빼면 가장 큰 양수가 된다.</p>
+<p>넘치는 순간 알고 싶으면 <code>Math.addExact</code>, <code>Math.multiplyExact</code>, <code>Math.toIntExact</code>를 쓴다. 이 메서드들은 넘치면 <code>ArithmeticException</code>을 던진다. (근거: 문서: Java 언어 명세 4.2.2절, <code>Math</code> 문서. 직접 확인(실행: 실험 3))</p>
+</section>
+<section class="card">
+<h3>실수(double)와 BigDecimal</h3>
+<p><code>double</code>은 수를 2진수로 담는다. 0.1, 0.005, 0.7 같은 10진 소수는 2진수로 끝나지 않아서 가장 가까운 값이 대신 들어간다. 그래서 <code>0.1 + 0.2</code>가 <code>0.30000000000000004</code>가 된다. 이번에 쓴 CPython의 <code>float</code>도 같은 64비트 형식이라 같은 결과가 나왔다. (근거: 문서: Java 언어 명세 4.2.3절, Python 부동소수점 문서. 직접 확인(실행: 실험 5))</p>
+<p><code>BigDecimal</code>은 "정수 값 + 자리 수(scale)"로 10진 소수를 담는다. 117.5는 (정수 1175, 자리 수 1)이다. 자리 수는 음수일 수도 있다. 1.2E+3은 (정수 12, 자리 수 -2)다. 10진 소수를 오차 없이 담고, 반올림을 할 때마다 방식을 직접 고른다. Python의 <code>decimal.Decimal</code>에 해당한다. (근거: 문서: <code>BigDecimal</code> 문서)</p>
+<table>
+<thead>
+<tr>
+<th>반올림 방식(<code>RoundingMode</code>)</th>
+<th>하는 일</th>
+<th>예</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HALF_UP</code></td>
+<td>딱 절반이면 0에서 먼 쪽으로 보낸다. 학교에서 배운 반올림</td>
+<td>2.5 → 3, -2.5 → -3</td>
+</tr>
+<tr>
+<td><code>HALF_EVEN</code></td>
+<td>딱 절반이면 짝수 쪽으로 보낸다. 은행가 반올림이라고 부른다. 절반인 값이 짝수 쪽과 홀수 쪽에 고르게 나오면 많이 더해도 한쪽으로 치우치지 않는다. 입력이 2.5만 계속 나오면 계속 내려간다</td>
+<td>2.5 → 2, 3.5 → 4</td>
+</tr>
+<tr>
+<td><code>DOWN</code></td>
+<td>0 쪽으로 버린다</td>
+<td>2.7 → 2, -2.7 → -2</td>
+</tr>
+<tr>
+<td><code>FLOOR</code></td>
+<td>음의 무한대 쪽으로 버린다(내림)</td>
+<td>2.7 → 2, -2.7 → -3</td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 문서: <code>RoundingMode</code> 문서)</p>
+</section>
+<section class="card">
+<h3>날짜와 시각: java.time</h3>
+<p>Java 8부터 들어온 <code>java.time</code> 패키지가 날짜와 시각을 다룬다. 옛 <code>java.util.Date</code>, <code>Calendar</code>는 새 코드에서 쓰지 않는다. 타입을 네 가지로 나눠 둔 것이 핵심이다.</p>
+<table>
+<thead>
+<tr>
+<th>타입</th>
+<th>담는 것</th>
+<th>예</th>
+<th>쓰는 곳</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>LocalDate</code></td>
+<td>시간대 없는 달력 날짜</td>
+<td>2026-12-05</td>
+<td>반납 기한, 생일</td>
+</tr>
+<tr>
+<td><code>LocalDateTime</code></td>
+<td>시간대 없는 날짜와 시각. 벽시계에 적힌 값</td>
+<td>2026-12-05T09:00</td>
+<td>어느 도시의 시각인지 정해져 있을 때만</td>
+</tr>
+<tr>
+<td><code>Instant</code></td>
+<td>세계 공통의 한 순간. UTC 기준</td>
+<td>2026-12-04T15:30:00Z</td>
+<td>반납한 순간, 로그 시각, DB 저장</td>
+</tr>
+<tr>
+<td><code>ZonedDateTime</code></td>
+<td>어느 시간대의 날짜와 시각</td>
+<td>2026-12-05T00:30+09:00[Asia/Seoul]</td>
+<td>순간을 그 지역의 달력으로 볼 때</td>
+</tr>
+</tbody>
+</table>
+<p>"순간"(<code>Instant</code>)과 "달력 날짜"(<code>LocalDate</code>)는 다른 것이다. 같은 순간이라도 서울에서는 12월 5일, UTC에서는 12월 4일일 수 있다. 순간을 날짜로 바꾸려면 반드시 시간대가 필요하다. (근거: 문서: <code>java.time</code> 패키지 문서. 직접 확인(실행: 실험 6))</p>
+<p><code>LocalDate.now()</code>처럼 인자 없이 "지금"을 읽으면 JVM 기본 시간대와 시스템 시계를 쓴다. JVM 기본 시간대는 서버 컴퓨터 설정(또는 <code>-Duser.timezone</code> 옵션)이 정한다. 인자 없는 호출에는 시계를 바꿔 끼울 방법이 없어서 시험에서 날짜를 고정할 수 없다. 그래서 "오늘"을 읽는 코드는 <code>Clock</code>을 받아 쓰고, 시간대를 직접 적는다. (근거: 문서: <code>LocalDate.now()</code> 문서. 실험 6은 <code>LocalDate.now(고정 시계)</code>로 기본 시간대만 바꿔 직접 확인했다)</p>
+</section>
+<section class="card">
+<h3>컴파일러가 막는 것과 막지 못하는 것</h3>
+<p>1단계에서 컴파일러가 타입 실수를 그 줄이 실행될지와 상관없이 잡는 것을 봤다. 이 단계에서 다루는 문법 중 컴파일러와 관계있는 것은 아래와 같다.</p>
+<table>
+<thead>
+<tr>
+<th>문법</th>
+<th>하는 일</th>
+<th>컴파일러가 막는 것</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>넓히는 변환</td>
+<td><code>int</code> → <code>long</code>, <code>long</code> → <code>double</code>처럼 더 큰 타입으로는 자동으로 바뀐다</td>
+<td>막지 않는다. <code>long</code> → <code>double</code>은 자동이지만 정밀도를 잃을 수 있다(9,007,199,254,740,993이 …992가 됐다)</td>
+</tr>
+<tr>
+<td>좁히는 변환</td>
+<td><code>long</code> → <code>int</code>, <code>double</code> → <code>int</code>는 <code>(int)</code>라고 직접 써야 한다. 범위 안의 상수는 예외다(<code>byte b = 42</code>는 된다)</td>
+<td>직접 쓰지 않으면 컴파일 오류. 직접 쓰면 값이 잘려도 막지 않는다</td>
+</tr>
+<tr>
+<td><code>var</code> (Java 10부터)</td>
+<td>오른쪽 값을 보고 지역 변수 타입을 컴파일러가 정한다</td>
+<td>정한 타입에 넣을 수 없는 값을 넣으면 오류(<code>int</code>로 정한 변수에 글자). 넣을 수 있는 값은 된다(<code>long</code>으로 정한 변수에 <code>2</code>). <code>var x = null</code>처럼 타입을 정할 수 없으면 오류</td>
+</tr>
+<tr>
+<td>확정 대입 검사</td>
+<td>지역 변수를 읽기 전에 값이 반드시 들어갔는지 명세의 규칙으로 따진다. 실제로 실행될 수 있는 길을 모두 계산하는 것은 아니다</td>
+<td>규칙상 값이 안 들어갈 수 있는 길이 있으면 컴파일 오류</td>
+</tr>
+<tr>
+<td>화살표 <code>case</code> (Java 14부터)</td>
+<td><code>case X -&gt; ...</code>는 다음 <code>case</code>로 흘러내리지 않는다. <code>switch</code> 식과 <code>switch</code> 문 모두에서 쓸 수 있다</td>
+<td></td>
+</tr>
+<tr>
+<td><code>switch</code> 식 (Java 14부터)</td>
+<td>값을 돌려주는 <code>switch</code>. 모든 입력을 다뤄야 한다</td>
+<td><code>enum</code> 값을 하나라도 빠뜨리고 <code>default</code>도 없으면 오류. <code>default</code>가 있으면 빠뜨려도 통과한다</td>
+</tr>
+<tr>
+<td><code>instanceof</code> 패턴 (Java 16부터)</td>
+<td><code>if (o instanceof String s)</code>로 검사와 형 변환을 한 번에 한다</td>
+<td></td>
+</tr>
+<tr>
+<td>패턴 <code>switch</code> (Java 21부터)</td>
+<td>타입별로 나누고, <code>case null</code>, <code>when</code> 조건을 쓴다. 패턴을 쓴 <code>switch</code> 문도 모든 입력을 다뤄야 한다</td>
+<td>빠진 경우가 있으면 오류</td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 문서: Java 언어 명세 5.1–5.2절, 14.11절, 15.28절, 16장, JEP 286, 361, 394, 441. 직접 확인(실행: 실험 4, 7))</p>
+</section>
+<h2>Python과 비교</h2>
+<table>
+<thead>
+<tr>
+<th>하는 일</th>
+<th>Python</th>
+<th>Java</th>
+<th>다른 점</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>정수</td>
+<td><code>int</code>. 크기 제한 없음</td>
+<td><code>int</code>(32비트), <code>long</code>(64비트)</td>
+<td>Java는 넘치면 조용히 반대쪽 끝으로 돈다</td>
+</tr>
+<tr>
+<td>정수 나눗셈</td>
+<td>① <code>7 / 2</code>는 3.5<br>② <code>7 // 2</code>는 3<br>③ <code>-7 // 2</code>는 -4</td>
+<td>① <code>7 / 2</code>는 3<br>② <code>-7 / 2</code>는 -3</td>
+<td>Java는 정수끼리 <code>/</code>이면 몫만 남기고, 0 쪽으로 자른다</td>
+</tr>
+<tr>
+<td>나머지</td>
+<td><code>-7 % 3</code>은 2</td>
+<td><code>-7 % 3</code>은 -1</td>
+<td>Java 나머지의 부호는 나뉘는 수(-7)를 따른다. Python식은 <code>Math.floorMod</code></td>
+</tr>
+<tr>
+<td>0으로 나누기</td>
+<td>정수와 실수 모두 <code>ZeroDivisionError</code></td>
+<td>① 정수는 <code>ArithmeticException</code><br>② 실수는 <code>Infinity</code></td>
+<td>Java 실수 계산은 예외 없이 무한대나 <code>NaN</code>을 만든다</td>
+</tr>
+<tr>
+<td>같은 객체인가</td>
+<td><code>is</code></td>
+<td>참조 타입의 <code>==</code></td>
+<td></td>
+</tr>
+<tr>
+<td>같은 값인가</td>
+<td><code>==</code></td>
+<td><code>equals</code></td>
+<td>Java에서 참조 타입을 <code>==</code>로 비교하는 것이 흔한 실수다</td>
+</tr>
+<tr>
+<td>돈</td>
+<td><code>decimal.Decimal</code></td>
+<td><code>BigDecimal</code></td>
+<td>Python <code>Decimal("2.0") == Decimal("2.00")</code>은 참이다. Java <code>equals</code>는 거짓이다</td>
+</tr>
+<tr>
+<td>기본 반올림</td>
+<td><code>round(2.5)</code>는 2 (짝수 쪽)</td>
+<td><code>Math.round(2.5)</code>는 3 (양의 무한대 쪽)</td>
+<td>언어마다 기본 반올림이 다르다</td>
+</tr>
+<tr>
+<td>값 없음</td>
+<td><code>None</code></td>
+<td><code>null</code>. 기본 타입에는 못 넣는다</td>
+<td><code>Integer</code>가 <code>null</code>인 채로 <code>int</code>에 넣으면 NPE</td>
+</tr>
+<tr>
+<td>날짜</td>
+<td><code>datetime.date</code>, <code>datetime</code>, <code>zoneinfo</code></td>
+<td><code>LocalDate</code>, <code>Instant</code>, <code>ZonedDateTime</code></td>
+<td>Java 표준 라이브러리에는 "1개월 더하기"(<code>plusMonths</code>)가 있다</td>
+</tr>
+<tr>
+<td>변수 타입</td>
+<td>적지 않음. 타입 힌트는 실행에 영향 없음</td>
+<td>반드시 적거나 <code>var</code>로 컴파일러가 정함</td>
+<td>Java는 정한 타입이 바뀌지 않는다</td>
+</tr>
+<tr>
+<td>경우 나누기</td>
+<td><code>match</code></td>
+<td><code>switch</code> 식</td>
+<td>Java는 <code>default</code> 없이 <code>enum</code> 값을 빠뜨리면 컴파일 오류</td>
+</tr>
+</tbody>
+</table>
+<h2>비교한 방식</h2>
+<p>같은 연체료 규칙을 세 가지 타입으로 만들었다. 규칙의 숫자(천분의 5, 30%, 50%)와 입력 범위, 범위 검사, 상한 계산은 <code>LateFeeRule</code> 한곳에 정수로 모아 두고 세 방식이 모두 이것을 읽는다. 소수(0.005)로 적으면 그 숫자를 <code>double</code>로 바꾸는 순간 오차가 규칙 자체에 섞이기 때문이다.</p>
+<p>상한(정가의 50%를 원 단위로 내린 값)은 정가가 0 이상이라 <code>정가 × 50 / 100</code> 정수 나눗셈 한 번으로 구한다. 정수 나눗셈은 0 쪽으로 자르므로, 0 이상에서는 내림과 같다. <code>BigDecimal</code> 방식은 이 값을 쓰지 않고 <code>FLOOR</code>로 따로 계산해서 두 계산이 서로를 확인하게 했다.</p>
+<section class="card">
+<h3>방식 A: <code>double</code></h3>
+<ul>
+<li>파일: <code>lab/s02_types/src/main/java/library/DoubleLateFee.java</code></li>
+<li>Python에서 하던 대로 실수로 계산하고 <code>Math.round</code>로 반올림한다. 코드는 가장 짧다.</li>
+</ul>
+<pre><code class="language-java">double fee = listPriceWon * (DAILY_RATE_PER_MILLE / 1000.0) * overdueDays;   // 0.005
+if (premium) {
+    fee = fee * ((100 - DISCOUNT_PERCENT) / 100.0);                          // 0.7
+}
+return Math.min(Math.round(fee), LateFeeRule.capWon(listPriceWon));
+</code></pre>
+</section>
+<section class="card">
+<h3>방식 B: <code>long</code> (원 단위 정수)</h3>
+<ul>
+<li>파일: <code>lab/s02_types/src/main/java/library/LongLateFee.java</code></li>
+<li>비율을 분수(5/1000, 70/100)로 바꾸고, 분자끼리 먼저 곱한 뒤 마지막에 한 번 나눈다. 나눗셈 반올림은 직접 한다. 곱셈과 덧셈은 넘치면 예외를 던지는 <code>Math.multiplyExact</code>, <code>Math.addExact</code>로 한다.</li>
+</ul>
+<pre><code class="language-java">// 정가 × 5 × 일수 × (100 - 할인) / (1000 × 100)
+long numerator = Math.multiplyExact(Math.multiplyExact(listPriceWon, 5), overdueDays);
+long denominator = 1000;
+if (premium) {
+    numerator = Math.multiplyExact(numerator, 70);
+    denominator *= 100;
+}
+long rounded = Math.addExact(numerator, denominator / 2) / denominator;   // 0 이상의 반올림(0.5는 올림)
+return Math.min(rounded, LateFeeRule.capWon(listPriceWon));
+</code></pre>
+<p>입력 범위 안에서는 넘치지 않는다. 가장 큰 분자는 우수 회원일 때 10억 × 5 × 3,650 × 70 = 1.2775 × 10¹⁵이고, 반올림에 더하는 50,000을 합쳐도 <code>long</code>의 최댓값(약 9.22 × 10¹⁸)보다 약 7,200배 작다. 상한 계산의 10억 × 50 = 5 × 10¹⁰도 마찬가지다. 그래도 <code>multiplyExact</code>를 남겨 둔 이유는, 나중에 범위를 넓히거나 비율을 바꿔 넘치게 되면 조용히 틀린 값을 내지 않고 바로 예외로 드러나게 하기 위해서다. (근거: 계산은 위 식. 범위 끝의 결과는 직접 확인(실행: 시험))</p>
+</section>
+<section class="card">
+<h3>방식 C: <code>BigDecimal</code></h3>
+<ul>
+<li>파일: <code>lab/s02_types/src/main/java/library/DecimalLateFee.java</code></li>
+<li>10진 소수로 정확히 계산하고, 반올림 방식을 적어 원 단위로 맞춘 뒤 상한으로 자른다.</li>
+</ul>
+<pre><code class="language-java">private static final BigDecimal DAILY_RATE = BigDecimal.valueOf(5, 3);      // 0.005
+private static final BigDecimal PREMIUM_PAYS = BigDecimal.valueOf(70, 2);   // 0.70
+
+BigDecimal fee = BigDecimal.valueOf(listPriceWon)
+        .multiply(DAILY_RATE)
+        .multiply(BigDecimal.valueOf(overdueDays));
+if (premium) {
+    fee = fee.multiply(PREMIUM_PAYS);
+}
+BigDecimal rounded = fee.setScale(0, RoundingMode.HALF_UP);
+BigDecimal cap = BigDecimal.valueOf(listPriceWon)
+        .multiply(BigDecimal.valueOf(50, 2))
+        .setScale(0, RoundingMode.FLOOR);
+return rounded.min(cap);
+</code></pre>
+<p>세 방식 모두 맨 처음에 입력 범위를 확인하고, 범위 밖이면 <code>IllegalArgumentException</code>을 던진다.</p>
+</section>
+<section class="card">
+<h3>날짜: "오늘"을 바로 읽기 대 <code>Clock</code>과 시간대를 받기</h3>
+<ul>
+<li>파일: <code>lab/s02_types/src/main/java/library/OverdueDays.java</code></li>
+<li>바로 읽는 방식은 <code>LocalDate.now()</code> 한 줄이다. 대신 결과가 서버 컴퓨터의 시간대 설정에 따라 달라지고, 시험에서 날짜를 고정할 수 없다.</li>
+<li>이 단계의 코드는 도서관 시간대(<code>ZoneId</code>)와 시계(<code>Clock</code>)를 생성자로 받는다. 반납 시각은 <code>Instant</code>로 받아 서울 날짜로 바꾼 뒤 센다. 빌린 날은 이미 서울 날짜라고 전제한다.</li>
+</ul>
+<pre><code class="language-java">public long overdueDays(LocalDate dueDate, Instant returnedAt) {
+    LocalDate returnedOn = returnedAt.atZone(libraryZone).toLocalDate();
+    return Math.max(0, ChronoUnit.DAYS.between(dueDate, returnedOn));
+}
+
+public LocalDate today() {
+    return LocalDate.now(clock.withZone(libraryZone));
+}
+</code></pre>
+<p>날짜 범위는 따로 막지 않았다. <code>LocalDate.MAX</code>에 14일을 더하거나 <code>Instant.MAX</code>를 서울 날짜로 바꾸는 것처럼 <code>java.time</code>이 담을 수 없는 값이 되면 <code>DateTimeException</code>이 난다. (근거: 문서: <code>LocalDate.plusDays</code>, <code>Instant.atZone</code> 문서. 이번에 실행하지 않았다)</p>
+<p>예제 프로그램(<code>App</code>)은 반납 날짜가 빌린 날보다 앞서면 계산하지 않고 멈춘다.</p>
+</section>
+<section class="card">
+<h3>실습 코드 구조</h3>
+<pre><code>lab/s02_types/
+├── build.gradle.kts
+├── src/main/java/library/
+│   ├── LateFeeRule.java        # 규칙의 숫자, 계산 순서, 입력 범위와 검사, 상한
+│   ├── DoubleLateFee.java      # 방식 A
+│   ├── LongLateFee.java        # 방식 B
+│   ├── DecimalLateFee.java     # 방식 C
+│   ├── OverdueDays.java        # 반납 기한, 연체 일수, 오늘 날짜
+│   ├── FeeScan.java            # 실험 5: 세 방식의 결과가 다른 경우를 센다
+│   └── App.java                # 시작점: 세 방식의 결과를 나란히 출력
+├── src/test/java/library/
+│   ├── LateFeeTest.java        # 연체료 규칙(시험 15개, 범위 밖 입력 5가지 포함)
+│   ├── OverdueDaysTest.java    # 날짜 규칙(시험 5개)
+│   └── TypeBasicsTest.java     # 실험에서 본 타입 규칙(시험 11개)
+├── plain/                      # 실험 1–8의 Java 예제와 같은 일을 하는 Python 예제
+│   └── casts/bad/, nulls/bad/, switches/bad/   # 컴파일에 실패해야 하는 예제
+├── experiment.py               # 실험 1–8
+└── results.txt                 # 실험 원본 출력
+</code></pre>
+<p>이 단계의 본 코드는 모두 계산 규칙(도메인)이다. 입출력은 <code>App</code> 하나뿐이고, 시계(<code>Clock</code>)는 바깥에서 받는다. 그래서 시험은 Spring도 파일도 없이 규칙만 따로 돌린다.</p>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에 예상을 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. <code>Integer</code> 127끼리, 128끼리를 <code>==</code>로 비교하면 각각 무엇이 나오는가. <code>BigDecimal</code> 2.0과 2.00을 <code>HashSet</code>에 넣으면 몇 개인가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2. 없는 회원의 대여 수를 <code>Map&lt;String, Integer&gt;</code>에서 꺼내 <code>int</code>로 받으면 무슨 일이 생기는가. 오류 메시지에 변수 이름이 나오는가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3. 회원 150만 명 × 2,000원을 <code>int</code>끼리 곱해 <code>long</code> 변수에 넣으면 얼마가 되는가. <code>-7 / 2</code>와 <code>-7 % 3</code>은</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. <code>(int) 3,000,000,000L</code>과 <code>(int) -3.99</code>는. 값을 넣지 않은 변수를 읽는 코드는 언제 오류가 나는가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 정가 10원부터 200,000원까지, 연체 1–30일, 일반과 우수 회원(120만 가지)에서 <code>double</code> 방식이 <code>BigDecimal</code>과 다른 답을 내는 경우는 몇 가지인가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>6. 서버 시간대를 UTC로 바꾸면 서울 0시 30분에 반납한 책의 연체 일수가 바뀌는가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>7. <code>enum</code>에 새 값을 추가하고 <code>switch</code>에서 빠뜨리면 옛 <code>switch</code> 문과 <code>switch</code> 식은 각각 어떻게 되는가</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>8. 값 500만 개 합계: <code>long[]</code> 대비 <code>List&lt;Long&gt;</code>, <code>BigDecimal[]</code>은 몇 배 느린가. 값 100만 개를 담는 메모리는 몇 배인가</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Windows 11 Pro, Eclipse Temurin JDK 25.0.5.1, Python 3.14.6, Gradle 9.9.3, JUnit 6.1.3. 이 컴퓨터의 시간대는 서울(Asia/Seoul)이다</li>
+<li>방법: 실험 스크립트가 <code>plain/</code>의 예제를 JDK 25의 <code>javac</code>로 컴파일해 실행하고, 같은 일을 하는 Python 예제도 실행해 출력을 기록한다. 컴파일에 실패해야 하는 예제는 기대한 오류 문구로 실패하는지 확인하고 오류 첫 줄을 적는다. 실험 5는 Gradle로 본 코드를 컴파일한 뒤 비교 프로그램(<code>FeeScan</code>)을 실행한다. 실험 스크립트는 JUnit 시험을 돌리지 않는다. 시험은 <code>./gradlew :s02_types:test</code>로 따로 돌렸다(31개 통과).</li>
+<li>실행한 명령 (<code>java-spring/lab/s02_types</code> 폴더에서):</li>
+</ul>
+<pre><code>python experiment.py --out results.txt
+</code></pre>
+<ul>
+<li>원본 출력: <code>lab/s02_types/results.txt</code>. 아래 표의 수치는 따로 밝힌 곳을 빼고 모두 이 파일의 값이다.</li>
+<li>시간 측정의 한계: 다른 Docker 컨테이너 여러 개가 돌고 있는 컴퓨터에서 <code>System.nanoTime</code>으로 회차를 잰 값이다. 실험 8을 세 번 돌렸는데, 앞의 두 번(원본 없음)은 <code>long[]</code> 합계 중앙값이 3,643µs와 2,895µs였고 이번에는 2,595µs였다. 그래서 몇 배 차이인지와 순서를 결론으로 삼는다.</li>
+</ul>
+<section class="card">
+<h3>실험 1. <code>==</code>와 <code>equals</code></h3>
+<table>
+<thead>
+<tr>
+<th>비교</th>
+<th>Java 결과</th>
+<th>같은 일을 하는 Python</th>
+<th>Python 결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Integer</code> 127 <code>==</code> 127</td>
+<td><code>true</code></td>
+<td><code>int("256") is int("256")</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>Integer</code> 128 <code>==</code> 128</td>
+<td><code>false</code></td>
+<td><code>int("257") is int("257")</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td><code>Integer</code> 128 <code>equals</code> 128</td>
+<td><code>true</code></td>
+<td><code>int("257") == int("257")</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>Integer</code> 128 <code>==</code> <code>int</code> 128</td>
+<td><code>true</code> (풀어서 값 비교)</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>실행 옵션 <code>-XX:AutoBoxCacheMax=1000</code>을 주고 <code>Integer</code> 128 <code>==</code> 128</td>
+<td><code>true</code></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td><code>Long</code> 128 <code>equals</code> <code>Integer</code> 128</td>
+<td><code>false</code></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>리터럴 <code>"Effective Java"</code> <code>==</code> 리터럴</td>
+<td><code>true</code></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>리터럴 <code>==</code> 실행 중에 이어 붙인 글자(<code>prefix + " Java"</code>)</td>
+<td><code>false</code></td>
+<td><code>is</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td>리터럴 <code>==</code> 컴파일러가 미리 붙인 글자(<code>"Effective" + " Java"</code>)</td>
+<td><code>true</code></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>리터럴 <code>equals</code> 실행 중에 이어 붙인 글자</td>
+<td><code>true</code></td>
+<td><code>==</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>BigDecimal</code> 2.0 <code>equals</code> 2.00</td>
+<td><code>false</code></td>
+<td><code>Decimal("2.0") == Decimal("2.00")</code></td>
+<td><code>True</code></td>
+</tr>
+<tr>
+<td><code>BigDecimal</code> 2.0 <code>compareTo</code> 2.00</td>
+<td><code>0</code> (같음)</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td><code>HashSet</code>에 2.0과 2.00을 넣은 뒤 크기</td>
+<td>2</td>
+<td><code>set</code>에 넣은 뒤 크기</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>NaN == NaN</code></td>
+<td><code>false</code></td>
+<td><code>float("nan") == float("nan")</code></td>
+<td><code>False</code></td>
+</tr>
+<tr>
+<td><code>0.0 == -0.0</code></td>
+<td><code>true</code></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td><code>Double</code> 0.0 <code>equals</code> -0.0</td>
+<td><code>false</code></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>실험 2. <code>null</code>과 자동 언박싱</h3>
+<p><code>Map&lt;String, Integer&gt;</code>에서 없는 회원(<code>m2</code>)의 대여 수를 꺼내 <code>int</code>로 돌려주는 메서드를 불렀다.</p>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>counts.get("m1")</code> (있는 회원)</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>counts.getOrDefault("m2", 0)</code> (없는 키)</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>int</code> 반환 메서드에서 <code>return counts.get("m2")</code></td>
+<td><code>NullPointerException</code>. 메시지: <code>Cannot invoke "java.lang.Integer.intValue()" because the return value of "java.util.Map.get(Object)" is null</code></td>
+</tr>
+<tr>
+<td><code>Integer result = useDefault ? 0 : missing;</code> (<code>missing</code>은 <code>null</code>)</td>
+<td><code>NullPointerException</code>. 결과를 <code>Integer</code>에 담는데도 언박싱이 일어났다</td>
+</tr>
+<tr>
+<td><code>missing == 0</code> (<code>Integer</code> <code>null</code>과 <code>int</code> 비교)</td>
+<td><code>NullPointerException</code></td>
+</tr>
+<tr>
+<td>값이 <code>null</code>로 들어 있는 키(<code>m4</code>)에 <code>getOrDefault("m4", 0)</code> 후 <code>int</code>로 받기</td>
+<td><code>NullPointerException</code>. 키가 있으면 기본값 대신 <code>null</code>을 돌려준다</td>
+</tr>
+<tr>
+<td><code>String title = null; title.length()</code></td>
+<td><code>NullPointerException</code></td>
+</tr>
+<tr>
+<td><code>"Effective Java".equals(title)</code></td>
+<td><code>false</code> (예외 없음)</td>
+</tr>
+<tr>
+<td><code>Integer a = 128; Long b = 128L; a == b</code></td>
+<td>컴파일 실패: <code>incomparable types: Integer and Long</code></td>
+</tr>
+</tbody>
+</table>
+<p>NPE 메시지는 컴파일 옵션과 실행 옵션에 따라 달랐다.</p>
+<table>
+<thead>
+<tr>
+<th>컴파일</th>
+<th>실행 옵션</th>
+<th>삼항 연산자 줄의 메시지</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>javac</code> 기본</td>
+<td>없음</td>
+<td><code>... because "&lt;local2&gt;" is null</code></td>
+</tr>
+<tr>
+<td><code>javac -g</code></td>
+<td>없음</td>
+<td><code>... because "missing" is null</code></td>
+</tr>
+<tr>
+<td><code>javac -g</code></td>
+<td><code>-XX:-ShowCodeDetailsInExceptionMessages</code></td>
+<td><code>null</code> (메시지 없음)</td>
+</tr>
+</tbody>
+</table>
+<p>이 저장소의 Gradle이 컴파일한 이 단계의 class 파일을 <code>javap -c -l</code>로 열어 보면 지역 변수 이름 표(<code>LocalVariableTable</code>)가 들어 있었다(실험 스크립트 밖에서 한 번 확인, 원본 출력 없음).</p>
+<p>Python에서는 <code>counts["m2"]</code>가 <code>KeyError: 'm2'</code>, <code>counts.get("m2") + 1</code>이 <code>TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'</code>였다.</p>
+</section>
+<section class="card">
+<h3>실험 3. 정수: 넘침, 나눗셈, 나머지</h3>
+<table>
+<thead>
+<tr>
+<th>계산</th>
+<th>Java</th>
+<th>Python</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>int</code> 최댓값 + 1</td>
+<td>-2,147,483,648</td>
+<td>2,147,483,648</td>
+</tr>
+<tr>
+<td><code>int</code> 최솟값 - 1</td>
+<td>2,147,483,647</td>
+<td></td>
+</tr>
+<tr>
+<td>회원 150만 명 × 2,000원 (<code>int</code>끼리 곱해 <code>long</code> 변수에 담음)</td>
+<td>-1,294,967,296</td>
+<td>3,000,000,000</td>
+</tr>
+<tr>
+<td>같은 곱셈, 한쪽을 <code>(long)</code>으로 바꿈</td>
+<td>3,000,000,000</td>
+<td></td>
+</tr>
+<tr>
+<td>같은 곱셈, <code>Math.multiplyExact(int, int)</code></td>
+<td><code>ArithmeticException: integer overflow</code></td>
+<td></td>
+</tr>
+<tr>
+<td>25일을 밀리초로 (<code>25 * 24 * 60 * 60 * 1000</code>, 모두 <code>int</code>)</td>
+<td>-2,134,967,296</td>
+<td>2,160,000,000</td>
+</tr>
+<tr>
+<td>같은 계산, <code>24L</code>로 시작</td>
+<td>2,160,000,000</td>
+<td></td>
+</tr>
+<tr>
+<td><code>7 / 2</code></td>
+<td>3</td>
+<td>3.5 (<code>7 // 2</code>는 3)</td>
+</tr>
+<tr>
+<td><code>-7 / 2</code></td>
+<td>-3</td>
+<td><code>-7 // 2</code>는 -4</td>
+</tr>
+<tr>
+<td><code>-7 % 3</code></td>
+<td>-1</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>Math.floorDiv(-7, 2)</code></td>
+<td>-4</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Math.floorMod(-7, 3)</code></td>
+<td>2</td>
+<td></td>
+</tr>
+<tr>
+<td><code>7 / 0</code> (정수)</td>
+<td><code>ArithmeticException: / by zero</code></td>
+<td><code>ZeroDivisionError</code></td>
+</tr>
+<tr>
+<td><code>7 / 0.0</code> (실수)</td>
+<td><code>Infinity</code></td>
+<td><code>ZeroDivisionError</code></td>
+</tr>
+<tr>
+<td><code>Math.abs(Integer.MIN_VALUE)</code></td>
+<td>-2,147,483,648 (음수 그대로)</td>
+<td></td>
+</tr>
+<tr>
+<td><code>"Java Concurrency in Practice".hashCode() % 16</code></td>
+<td>-5 (<code>Math.floorMod</code>로는 11)</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>실험 4. 형 변환과 컴파일러가 막는 실수</h3>
+<p>직접 <code>(타입)</code>을 써서 바꾸거나 자동으로 바뀐 경우(실행됨):</p>
+<table>
+<thead>
+<tr>
+<th>변환</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>(int) 3_000_000_000L</code></td>
+<td>-1,294,967,296</td>
+</tr>
+<tr>
+<td><code>(int) 3.99</code></td>
+<td>3 (0 쪽으로 자름)</td>
+</tr>
+<tr>
+<td><code>(int) -3.99</code></td>
+<td>-3 (0 쪽으로 자름)</td>
+</tr>
+<tr>
+<td><code>(int) 1e20</code></td>
+<td>2,147,483,647</td>
+</tr>
+<tr>
+<td><code>(int) Double.NaN</code></td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>Math.toIntExact(3_000_000_000L)</code></td>
+<td><code>ArithmeticException: integer overflow</code></td>
+</tr>
+<tr>
+<td><code>long</code> 9,007,199,254,740,993을 <code>double</code>에 자동으로 넣었다가 <code>long</code>으로 되돌림</td>
+<td>9,007,199,254,740,992 (1을 잃음)</td>
+</tr>
+<tr>
+<td><code>byte small = 42;</code></td>
+<td>42 (범위 안의 상수라 직접 쓰지 않아도 됨)</td>
+</tr>
+<tr>
+<td><code>var total = 1L; total = 2;</code></td>
+<td>2 (<code>long</code> 변수에 <code>int</code> 값을 넣을 수 있음)</td>
+</tr>
+<tr>
+<td><code>"😀".length()</code> / 글자 수(<code>codePointCount</code>)</td>
+<td>2 / 1</td>
+</tr>
+<tr>
+<td><code>Math.round(2.5)</code> / <code>Math.round(-2.5)</code></td>
+<td>3 / -2</td>
+</tr>
+<tr>
+<td><code>'A' + 1</code></td>
+<td>66</td>
+</tr>
+<tr>
+<td><code>(char) ('A' + 1)</code></td>
+<td><code>B</code></td>
+</tr>
+<tr>
+<td><code>"A" + 1</code></td>
+<td><code>A1</code></td>
+</tr>
+<tr>
+<td><code>1 + 2 + "권"</code></td>
+<td><code>3권</code></td>
+</tr>
+<tr>
+<td><code>"권" + 1 + 2</code></td>
+<td><code>권12</code></td>
+</tr>
+<tr>
+<td><code>(byte) 200</code></td>
+<td>-56</td>
+</tr>
+<tr>
+<td><code>List&lt;Object&gt;</code>에 든 <code>Integer</code>를 <code>(String)</code>으로 바꿈</td>
+<td><code>ClassCastException: class java.lang.Integer cannot be cast to class java.lang.String</code></td>
+</tr>
+</tbody>
+</table>
+<p>컴파일에 실패해야 하는 예제(모두 종료 코드 1, class 파일 만들지 않음):</p>
+<table>
+<thead>
+<tr>
+<th>예제</th>
+<th><code>javac</code> 오류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>int fee = 117.5;</code></td>
+<td><code>incompatible types: possible lossy conversion from double to int</code></td>
+</tr>
+<tr>
+<td><code>long total = ...; int shown = total;</code></td>
+<td><code>incompatible types: possible lossy conversion from long to int</code></td>
+</tr>
+<tr>
+<td>연체일 때만 값을 넣은 <code>int fee;</code>를 읽음</td>
+<td><code>variable fee might not have been initialized</code></td>
+</tr>
+<tr>
+<td><code>var title = null;</code></td>
+<td><code>cannot infer type for local variable title</code></td>
+</tr>
+<tr>
+<td><code>var count = 3; count = "three";</code></td>
+<td><code>incompatible types: String cannot be converted to int</code></td>
+</tr>
+</tbody>
+</table>
+<p>Python에서는 같은 "값을 넣지 않은 변수 읽기"가 연체가 아닐 때 실행 중에 <code>NameError: name 'fee' is not defined</code>로 드러났다. <code>x: int = 117.5</code>는 오류 없이 117.5가 들어갔다.</p>
+<p>이 단계 시험 코드를 처음 컴파일할 때도 컴파일 오류가 하나 났다. 반복문 변수(<code>price</code>, 값이 바뀜)를 람다(실패 메시지를 만드는 짧은 함수) 안에서 쓰자 <code>local variables referenced from a lambda expression must be final or effectively final</code>이 났다. 람다는 값을 다시 넣지 않는 지역 변수만 쓸 수 있다. 바뀌지 않는 변수로 옮겨 담아 고쳤다(7단계에서 다룬다).</p>
+</section>
+<section class="card">
+<h3>실험 5. 돈: <code>double</code>과 <code>BigDecimal</code></h3>
+<table>
+<thead>
+<tr>
+<th>계산</th>
+<th>Java</th>
+<th>Python</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0.1 + 0.2</code></td>
+<td>0.30000000000000004</td>
+<td>0.30000000000000004</td>
+</tr>
+<tr>
+<td>0.1을 10번 더함</td>
+<td>0.9999999999999999</td>
+<td></td>
+</tr>
+<tr>
+<td><code>1.10 - 1.00</code> (<code>double</code>)</td>
+<td>0.10000000000000009</td>
+<td></td>
+</tr>
+<tr>
+<td><code>new BigDecimal(0.1)</code> / <code>Decimal(0.1)</code></td>
+<td>0.1000000000000000055511151231257827021181583404541015625</td>
+<td>같음</td>
+</tr>
+<tr>
+<td><code>new BigDecimal("0.1")</code></td>
+<td>0.1</td>
+<td><code>Decimal("0.1")</code>은 0.1</td>
+</tr>
+<tr>
+<td><code>BigDecimal.valueOf(0.1)</code></td>
+<td>0.1</td>
+<td></td>
+</tr>
+<tr>
+<td>23500 × 0.005 (<code>BigDecimal</code>)</td>
+<td>117.500 (자리 수 3)</td>
+<td></td>
+</tr>
+<tr>
+<td>1 ÷ 3, 자리 수와 반올림 방식 없음</td>
+<td><code>ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.</code></td>
+<td><code>Decimal(1) / Decimal(3)</code>은 오류 없이 유효 숫자 28자리로 반올림한 0.3333…</td>
+</tr>
+<tr>
+<td>1 ÷ 3, 소수 2자리 <code>HALF_UP</code></td>
+<td>0.33</td>
+<td></td>
+</tr>
+<tr>
+<td>1 ÷ 3, <code>MathContext.DECIMAL64</code>(유효 숫자 16자리)</td>
+<td>0.3333333333333333</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>반올림 방식:</p>
+<table>
+<thead>
+<tr>
+<th>값</th>
+<th><code>HALF_UP</code></th>
+<th><code>HALF_EVEN</code></th>
+<th>Java <code>Math.round</code></th>
+<th>Python <code>round</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0.5</td>
+<td>1</td>
+<td>0</td>
+<td>1</td>
+<td>0</td>
+</tr>
+<tr>
+<td>1.5</td>
+<td>2</td>
+<td>2</td>
+<td></td>
+<td>2</td>
+</tr>
+<tr>
+<td>2.5</td>
+<td>3</td>
+<td>2</td>
+<td>3</td>
+<td>2</td>
+</tr>
+<tr>
+<td>-2.5</td>
+<td>-3</td>
+<td>-2</td>
+<td>-2</td>
+<td></td>
+</tr>
+<tr>
+<td>117.5</td>
+<td>118</td>
+<td>118</td>
+<td></td>
+<td>118</td>
+</tr>
+<tr>
+<td>118.5</td>
+<td>119</td>
+<td>118</td>
+<td></td>
+<td>118</td>
+</tr>
+</tbody>
+</table>
+<p>언제 반올림하는가: 하루 117.5원을 3일 연체했을 때, 매일 반올림해서 더하면 354원(118 × 3), 마지막에 한 번 반올림하면 353원(352.5 → 353)이었다.</p>
+<p>연체료 세 방식을 <code>BigDecimal</code> 방식과 비교했다(<code>FeeScan</code>). 두 범위를 쟀다.</p>
+<table>
+<thead>
+<tr>
+<th>범위</th>
+<th>경우 수</th>
+<th>상한에 걸린 경우</th>
+<th><code>double</code>이 다른 답</th>
+<th>그중 "정확한 값이 x.5원이고 <code>double</code>이 1원 적음"</th>
+<th><code>long</code>이 다른 답</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>비교 1: 정가 10원부터 200,000원까지 10원 간격 × 연체 1일부터 30일까지 × 일반과 우수 회원</td>
+<td>1,200,000</td>
+<td>0</td>
+<td>2,433 (약 0.2%)</td>
+<td>2,433</td>
+<td>0</td>
+</tr>
+<tr>
+<td>비교 2: 정가 1원부터 5,000원까지 1원 간격(홀수 정가 포함) × 연체 1일부터 200일까지 × 일반과 우수 회원</td>
+<td>2,000,000</td>
+<td>791,514</td>
+<td>449</td>
+<td>449</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>비교 1은 30일까지라서 상한에 한 번도 닿지 않는다. 일반 회원은 100일, 우수 회원은 143일부터 상한에 닿는다. 그래서 홀수 정가와 상한을 지나는 일수를 비교 2로 따로 쟀다.</p>
+<p><code>double</code>이 다른 답을 낸 처음 다섯 경우(비교 1):</p>
+<table>
+<thead>
+<tr>
+<th>정가</th>
+<th>연체 일수</th>
+<th>정확한 값</th>
+<th><code>double</code> 계산값</th>
+<th><code>double</code> 결과</th>
+<th><code>BigDecimal</code> 결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>410</td>
+<td>30</td>
+<td>61.500</td>
+<td>61.49999999999999</td>
+<td>61</td>
+<td>62</td>
+</tr>
+<tr>
+<td>820</td>
+<td>15</td>
+<td>61.500</td>
+<td>61.49999999999999</td>
+<td>61</td>
+<td>62</td>
+</tr>
+<tr>
+<td>820</td>
+<td>25</td>
+<td>102.500</td>
+<td>102.49999999999999</td>
+<td>102</td>
+<td>103</td>
+</tr>
+<tr>
+<td>1,690</td>
+<td>30</td>
+<td>253.500</td>
+<td>253.49999999999997</td>
+<td>253</td>
+<td>254</td>
+</tr>
+<tr>
+<td>3,230</td>
+<td>30</td>
+<td>484.500</td>
+<td>484.49999999999994</td>
+<td>484</td>
+<td>485</td>
+</tr>
+</tbody>
+</table>
+<p>예제 프로그램(정가 23,500원, 2026-11-20 대여, 기한 2026-12-04, 2026-12-06T15:30Z 반납 = 서울 12월 7일 0시 30분)은 연체 3일, 반올림 전 정확한 값 352.500원, 상한 11,750원, 세 방식 모두 353원이었다.</p>
+</section>
+<section class="card">
+<h3>실험 6. 날짜와 시각</h3>
+<table>
+<thead>
+<tr>
+<th>계산</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2026-01-31 + 1개월</td>
+<td>2026-02-28</td>
+</tr>
+<tr>
+<td>2028-01-31 + 1개월 (윤년)</td>
+<td>2028-02-29</td>
+</tr>
+<tr>
+<td>2026-01-31 + 1개월 + 1개월</td>
+<td>2026-03-28</td>
+</tr>
+<tr>
+<td>2026-01-31 + 2개월</td>
+<td>2026-03-31</td>
+</tr>
+<tr>
+<td>2026-01-25부터 2026-03-03까지 일수(<code>ChronoUnit.DAYS.between</code>)</td>
+<td>37</td>
+</tr>
+<tr>
+<td>같은 두 날짜의 <code>Period.between</code></td>
+<td><code>P1M6D</code> (1개월 6일). <code>getDays()</code>는 6</td>
+</tr>
+<tr>
+<td>뉴욕 2026-03-07 12:00 + 1일</td>
+<td>2026-03-08T12:00-04:00</td>
+</tr>
+<tr>
+<td>뉴욕 2026-03-07 12:00 + 24시간</td>
+<td>2026-03-08T13:00-04:00</td>
+</tr>
+<tr>
+<td>뉴욕 2026-03-08 02:30 (일광 절약 시간 시작으로 없는 시각)</td>
+<td>2026-03-08T03:30-04:00 (한 시간 뒤로 밀림)</td>
+</tr>
+<tr>
+<td>서울 2026-03-07 12:00 + 1일</td>
+<td>2026-03-08T12:00+09:00</td>
+</tr>
+<tr>
+<td>순간 2026-12-04T15:30:00Z의 서울 날짜</td>
+<td>2026-12-05</td>
+</tr>
+<tr>
+<td>같은 순간의 UTC 날짜</td>
+<td>2026-12-04</td>
+</tr>
+<tr>
+<td>벽시계 2026-12-05T09:00을 서울 시각으로 본 순간</td>
+<td>2026-12-05T00:00:00Z</td>
+</tr>
+<tr>
+<td>같은 벽시계를 뉴욕 시각으로 본 순간</td>
+<td>2026-12-05T14:00:00Z</td>
+</tr>
+<tr>
+<td><code>LocalDate.parse("2026-02-30")</code></td>
+<td><code>DateTimeParseException: ... Invalid date 'FEBRUARY 30'</code></td>
+</tr>
+</tbody>
+</table>
+<p>같은 순간(2026-12-04T15:30Z = 서울 12월 5일 0시 30분)에 JVM 기본 시간대만 바꿔 "오늘"과 연체 일수(기한 2026-12-04)를 계산했다.</p>
+<table>
+<thead>
+<tr>
+<th>JVM 기본 시간대</th>
+<th><code>LocalDate.now(고정 시계)</code></th>
+<th>그 날짜로 센 연체 일수</th>
+<th>서울 시간대를 직접 준 "오늘"</th>
+<th>그 날짜로 센 연체 일수</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>이 컴퓨터 설정(서울)</td>
+<td>2026-12-05</td>
+<td>1</td>
+<td>2026-12-05</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>-Duser.timezone=UTC</code></td>
+<td>2026-12-04</td>
+<td>0</td>
+<td>2026-12-05</td>
+<td>1</td>
+</tr>
+</tbody>
+</table>
+<p>Python에서는 아래와 같았다.</p>
+<ul>
+<li><code>date(2026, 1, 31).replace(month=2)</code>는 <code>ValueError: day 31 must be in range 1..28</code>이었다. 2월 31일이 없어서다. 표준 라이브러리에는 "1개월 더하기" 메서드가 없다.</li>
+<li>뉴욕 시각에 <code>timedelta(days=1)</code>을 더하면 12:00으로 Java의 <code>plusDays(1)</code>과 같았고, UTC로 바꿔 24시간을 더하면 13:00이었다.</li>
+<li>시간대 없는 값과 있는 값을 <code>&lt;</code>로 비교하면 <code>TypeError: can't compare offset-naive and offset-aware datetimes</code>, <code>==</code>로 비교하면 오류 없이 <code>False</code>였다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>실험 7. <code>switch</code> 문과 <code>switch</code> 식</h3>
+<p>회원 등급(<code>REGULAR</code>, <code>PREMIUM</code>, <code>STAFF</code>)별 대여 한도를 두 방식으로 짰다. 옛 <code>switch</code> 문에는 일부러 <code>REGULAR</code> 뒤의 <code>break</code>를 빠뜨리고 <code>STAFF</code>를 다루지 않았다.</p>
+<table>
+<thead>
+<tr>
+<th>등급</th>
+<th>옛 <code>switch</code> 문</th>
+<th><code>switch</code> 식</th>
+<th>의도한 값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>REGULAR</code></td>
+<td>5권 (다음 <code>case</code>로 흘러내림)</td>
+<td>3권</td>
+<td>3권</td>
+</tr>
+<tr>
+<td><code>PREMIUM</code></td>
+<td>5권</td>
+<td>5권</td>
+<td>5권</td>
+</tr>
+<tr>
+<td><code>STAFF</code></td>
+<td>0권 (빠진 <code>case</code>, 처음 값 그대로)</td>
+<td>10권</td>
+<td>10권</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>경우</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>옛 <code>switch</code> 문의 빠진 <code>case</code>와 빠진 <code>break</code>, 기본 컴파일</td>
+<td>컴파일 성공. 경고 없음</td>
+</tr>
+<tr>
+<td>같은 파일을 <code>javac -Xlint:fallthrough</code>로 컴파일</td>
+<td>컴파일 성공. 경고 <code>[fallthrough] possible fall-through into case</code></td>
+</tr>
+<tr>
+<td><code>switch</code> 식에서 <code>STAFF</code>를 빠뜨리고 <code>default</code>도 없음</td>
+<td>컴파일 실패. <code>the switch expression does not cover all possible input values</code></td>
+</tr>
+<tr>
+<td><code>switch</code> 식에서 <code>STAFF</code>를 빠뜨리고 <code>default -&gt; 0</code>을 둠</td>
+<td>컴파일 성공. <code>STAFF</code>는 0권</td>
+</tr>
+<tr>
+<td>패턴 <code>switch</code>에 <code>null</code>, 45, 3, <code>"Effective Java"</code>, 1.5</td>
+<td>① <code>값 없음</code><br>② <code>장기 연체 45일</code><br>③ <code>연체 3일</code><br>④ <code>책 제목 Effective Java</code><br>⑤ <code>모르는 값 1.5</code></td>
+</tr>
+<tr>
+<td><code>case null</code> 없는 글자 <code>switch</code>에 <code>null</code></td>
+<td><code>NullPointerException</code></td>
+</tr>
+<tr>
+<td>Python <code>match</code>에서 <code>STAFF</code>를 빠뜨림</td>
+<td>오류 없이 <code>None</code>. 맞는 <code>case</code>가 없어 함수 끝까지 가서 돌려준 값이다</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>실험 8. 타입 선택과 속도, 메모리</h3>
+<p>값 500만 개의 합계를 15회 재고, 앞 5회를 데우는 회차로 버린 뒤 나머지 10회의 중앙값(가운데 두 값의 평균)을 적었다(단위 µs). Python은 5회의 중앙값이다. 이 실험이 잰 것은 "배열과 목록의 합계"다. 연체료 메서드의 속도나 API 응답 시간을 잰 것이 아니다.</p>
+<table>
+<thead>
+<tr>
+<th>방식</th>
+<th>첫 회차</th>
+<th>중앙값</th>
+<th><code>long[]</code> 대비</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Java <code>long[]</code></td>
+<td>6,194</td>
+<td>2,595</td>
+<td>1배</td>
+</tr>
+<tr>
+<td>Java <code>double[]</code></td>
+<td>5,769</td>
+<td>2,905</td>
+<td>약 1.1배</td>
+</tr>
+<tr>
+<td>Java <code>List&lt;Long&gt;</code> (꺼낼 때 풀어서 더함)</td>
+<td>17,127</td>
+<td>8,426</td>
+<td>약 3.2배</td>
+</tr>
+<tr>
+<td>Java <code>Long</code> 변수에 누적 (더할 때마다 풀고 다시 감쌈)</td>
+<td>55,953</td>
+<td>17,321</td>
+<td>약 6.7배</td>
+</tr>
+<tr>
+<td>Java <code>BigDecimal[]</code></td>
+<td>31,230</td>
+<td>26,955</td>
+<td>약 10배</td>
+</tr>
+<tr>
+<td>Python <code>sum(int 목록)</code></td>
+<td>21,733</td>
+<td>22,530</td>
+<td>약 8.7배</td>
+</tr>
+<tr>
+<td>Python <code>int</code> 목록 <code>for</code> 반복</td>
+<td>185,142</td>
+<td>185,142</td>
+<td>약 71배</td>
+</tr>
+<tr>
+<td>Python <code>sum(float 목록)</code></td>
+<td>24,320</td>
+<td>21,685</td>
+<td>약 8.4배</td>
+</tr>
+<tr>
+<td>Python <code>sum(Decimal 목록)</code></td>
+<td>273,951</td>
+<td>293,729</td>
+<td>약 113배</td>
+</tr>
+</tbody>
+</table>
+<p>값 100만 개를 담는 데 늘어난 메모리(GC를 부른 뒤 사용 중인 힙 크기의 차이로 어림. 1MiB = 1,048,576바이트):</p>
+<table>
+<thead>
+<tr>
+<th>담는 방식</th>
+<th>늘어난 메모리</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Java <code>long[1,000,000]</code></td>
+<td>7.9MiB</td>
+</tr>
+<tr>
+<td>Java <code>ArrayList&lt;Long&gt;</code> 100만 개</td>
+<td>27.5MiB</td>
+</tr>
+<tr>
+<td>Java <code>BigDecimal[1,000,000]</code></td>
+<td>42.7MiB</td>
+</tr>
+<tr>
+<td>Python <code>int</code> 목록 100만 개 (<code>tracemalloc</code>)</td>
+<td>38.6MiB</td>
+</tr>
+</tbody>
+</table>
+<p>글자 이어 붙이기(한 글자를 20,000번, 5회 중 앞 1회 버리고 4회의 중앙값): <code>String +=</code>는 59,934µs, <code>StringBuilder.append</code>는 578µs로 약 100배 차이였다. <code>String +=</code>의 4회 값은 37,695µs부터 86,394µs까지 흔들렸다.</p>
+</section>
+<h2>결과 해석</h2>
+<p>근거 종류 중 "직접 확인"은 둘로 나눠 적는다. "실행"은 실험에서 직접 본 것이고, "소스"는 코드나 class 파일을 읽어서 확인한 것이다.</p>
+<section class="card">
+<h3>1. 참조 타입의 <code>==</code>는 "같은 객체인가"다. 그 답은 캐시와 컴파일러에 달려 있다</h3>
+<p><code>Integer</code> 127은 <code>==</code>로 같았고 128은 달랐다. JVM 옵션으로 캐시를 1000까지 늘리자 128도 같아졌다. 같은 코드의 결과가 실행 옵션 하나로 바뀌었으니, <code>Integer</code>를 <code>==</code>로 비교하는 코드는 "우연히 맞는" 코드다. 명세와 API가 보장하는 것은 -128부터 127까지가 같은 객체라는 것뿐이다. (근거: 직접 확인(실행), 문서: Java 언어 명세 5.1.7절, <code>Integer.valueOf</code> 문서)</p>
+<p>추측: 실무에서 이 실수가 드러나는 전형적인 모양은 이렇다. 시험 데이터의 ID가 1, 2, 3처럼 작아서 <code>Long</code> ID를 <code>==</code>로 비교해도 시험이 통과하고, 운영 데이터의 ID가 128을 넘으면서 틀리기 시작한다. JPA 엔티티의 ID는 보통 <code>Long</code>이다(16단계).</p>
+<p>글자도 숫자처럼 "어떻게 만들었는가"에 따라 <code>==</code> 결과가 달랐다. 소스에 그대로 쓴 글자(리터럴)와 컴파일러가 미리 계산할 수 있는 글자(<code>"Effective" + " Java"</code>)는 한 객체를 함께 썼고, 실행 중에 이어 붙인 글자는 새 객체였다. (근거: 직접 확인(실행), 문서: Java 언어 명세 3.10.5절, 15.18.1절, 15.29절)</p>
+<p>Python도 <code>is</code>로 보면 똑같이 캐시(256까지)에 따라 답이 달랐다. 차이는 Python에서는 값 비교가 <code>==</code>라서 실수할 일이 적고, Java에서는 같은 <code>==</code>가 기본 타입에서는 값 비교, 참조 타입에서는 객체 비교라서 헷갈린다는 것이다. (근거: 직접 확인(실행). CPython이 -5부터 256까지 미리 만든다는 것은 문서: CPython C API 문서의 <code>PyLong_FromLong</code>)</p>
+<p><code>BigDecimal</code>은 <code>equals</code>조차 자리 수를 따진다. 2.0과 2.00은 <code>equals</code>로 달랐고, <code>HashSet</code>에 두 개로 들어갔다. Python <code>Decimal</code>은 같다고 보고 하나로 합쳤다. 금액을 <code>Map</code>의 키나 집합의 원소로 쓸 때, 또는 시험에서 <code>assertEquals(new BigDecimal("353"), 결과)</code>처럼 비교할 때 자리 수가 다르면 값이 같아도 실패한다. 값만 비교하려면 <code>compareTo</code>를 쓰고, 키로 쓰려면 자리 수를 맞춘다(<code>setScale</code>이나 <code>stripTrailingZeros</code>). (근거: 직접 확인(실행), 문서: <code>BigDecimal.equals</code> 문서)</p>
+</section>
+<section class="card">
+<h3>2. NPE는 언박싱과 삼항 연산자에 숨는다. 메시지는 컴파일 옵션에 따라 자세해진다</h3>
+<p><code>int</code>를 돌려주는 메서드에서 <code>Map.get</code>의 결과를 그대로 돌려주자, 없는 키에서 NPE가 났다. 소스에는 <code>.intValue()</code>가 없지만 실행된 코드에는 있었다. 메시지에 <code>Integer.intValue()</code>가 나오는 이유다. (근거: 직접 확인(실행), 문서: Java 언어 명세 5.1.8절)</p>
+<p><code>Integer result = useDefault ? 0 : missing;</code>은 결과를 <code>Integer</code>에 담는데도 NPE가 났다. 삼항 연산자의 한쪽이 <code>int</code>(0)이고 다른 쪽이 <code>Integer</code>이면 결과 타입이 <code>int</code>로 정해져서, <code>missing</code>을 먼저 풀기 때문이다. 겉으로는 박싱만 보이는데 실제로는 언박싱이 일어난다. <code>missing == 0</code>도 같은 이유로 NPE가 났다. (근거: 직접 확인(실행), 문서: Java 언어 명세 15.25절, 15.21.1절)</p>
+<p>NPE 메시지는 어느 값이 <code>null</code>이었는지 알려 줬다. 이 기능은 Java 14에 들어왔고, Java 15부터 기본으로 켜져 있다. 지역 변수 이름은 class 파일에 이름 표가 있을 때만 나왔다. <code>javac</code> 기본은 <code>&lt;local2&gt;</code>, <code>-g</code>는 <code>missing</code>이었다. 이 저장소의 Gradle 빌드는 이름 표를 넣었다. 반대로 실행 옵션으로 자세한 메시지를 끄면 메시지가 <code>null</code>이 됐다. (근거: 직접 확인(실행, 소스: <code>javap -c -l</code>), 문서: JEP 358, JDK 15 릴리스 노트. 추측: Spring Boot 프로젝트도 Gradle이나 Maven의 기본 설정이면 이름 표가 들어가서 이름이 나올 것이다. 11단계에서 확인한다)</p>
+<p>막는 방법은 세 가지다.</p>
+<table>
+<thead>
+<tr>
+<th>방법</th>
+<th>효과</th>
+<th>남는 구멍</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>null</code>이 올 수 없는 값은 기본 타입(<code>int</code>, <code>long</code>)으로 받는다</td>
+<td>받는 쪽은 <code>null</code> 걱정이 없다</td>
+<td>꺼내는 순간 NPE가 날 수 있으므로 꺼내는 곳에서 처리한다</td>
+</tr>
+<tr>
+<td>없을 수 있는 값을 꺼낼 때 기본값을 준다(<code>getOrDefault</code>)</td>
+<td>키가 없는 회원은 0권으로 본다</td>
+<td>키가 있고 값이 <code>null</code>이면 <code>null</code>을 돌려준다(실험 2)</td>
+</tr>
+<tr>
+<td>상수 쪽에서 <code>equals</code>를 부른다(<code>"상수".equals(변수)</code>)</td>
+<td>변수가 <code>null</code>이어도 <code>false</code>다</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p><code>Optional</code>로 "없을 수 있음"을 알리는 방법은 7단계에서 다룬다.</p>
+</section>
+<section class="card">
+<h3>3. 정수 넘침은 조용하다. 특히 "곱한 뒤 넓히기"에 숨는다</h3>
+<p><code>int</code> 최댓값에 1을 더하면 오류 없이 가장 작은 음수가 됐고, 최솟값에서 1을 빼면 가장 큰 양수가 됐다. Python은 그냥 커졌다. (근거: 직접 확인(실행))</p>
+<p>가장 찾기 어려운 경우는 결과를 <code>long</code> 변수에 담는 경우다. 두 <code>int</code>를 먼저 곱하면, 더 큰 타입(<code>long</code>)에 담기 전에 이미 넘칠 수 있다. 150만 × 2,000을 <code>long wrong = members * fee;</code>로 쓰면 오른쪽 곱셈은 <code>int</code>끼리라서 <code>int</code>로 먼저 계산하고 넘친 뒤(-1,294,967,296) <code>long</code>으로 넓혀 담는다. 왼쪽이 <code>long</code>이라는 사실은 오른쪽 계산에 영향을 주지 않는다. 25일을 밀리초로 바꾸는 계산도 같은 이유로 음수가 됐다. 한쪽을 <code>long</code>으로 시작하면(<code>24L</code>, <code>(long) members</code>) 처음부터 <code>long</code>으로 계산한다. (근거: 직접 확인(실행), 문서: Java 언어 명세 5.6절 숫자 승격)</p>
+<p>정수 나눗셈은 0 쪽으로 잘랐고(<code>-7 / 2</code>는 -3), 나머지의 부호는 나뉘는 수를 따랐다(<code>-7 % 3</code>은 -1). Python은 둘 다 아래쪽(음의 무한대 쪽)을 택해서 -4와 2였다. 해시값으로 칸 번호를 고를 때 <code>hash % 16</code>을 쓰면 음수 칸(-5)이 나와 배열 범위를 벗어난다. <code>Math.floorMod</code>는 Python과 같은 답을 준다. (근거: 직접 확인(실행), 문서: Java 언어 명세 15.17.2절, 15.17.3절)</p>
+<p><code>Math.abs(Integer.MIN_VALUE)</code>는 음수 그대로였다. <code>int</code>의 가장 작은 값(-2,147,483,648)에 대응하는 양수(2,147,483,648)가 <code>int</code> 범위에 없기 때문이다. (근거: 직접 확인(실행), 문서: <code>Math.abs</code> 문서)</p>
+</section>
+<section class="card">
+<h3>4. 컴파일러는 "값을 잃을 수 있는 좁히기"와 "규칙상 정해지지 않은 값"을 막는다. 직접 쓴 형 변환은 막지 않는다</h3>
+<p><code>int fee = 117.5;</code>와 <code>int shown = total;</code>(<code>long</code>)은 컴파일되지 않았다. 컴파일러는 값을 잃을 수 있는 좁히는 변환을 자동으로 해 주지 않는다. 다만 범위 안의 상수(<code>byte small = 42</code>)는 자동으로 좁혔다. (근거: 직접 확인(실행), 문서: Java 언어 명세 5.2절)</p>
+<p>넓히는 변환이라고 늘 안전한 것도 아니었다. <code>long</code> 9,007,199,254,740,993을 <code>double</code>에 넣는 것은 자동이었지만, 되돌리면 …992로 1을 잃었다. <code>double</code>의 유효 숫자(2진수 53자리)보다 큰 정수는 정확히 담지 못하기 때문이다. (근거: 직접 확인(실행), 문서: Java 언어 명세 5.1.2절)</p>
+<p><code>(int)</code>라고 직접 쓰면 컴파일러는 막지 않았고, 값은 조용히 바뀌었다. 30억은 -12억 9천만이 됐고, -3.99는 -3이 됐고, 10²⁰은 <code>int</code> 최댓값이 됐고, <code>NaN</code>은 0이 됐다. 직접 쓴 형 변환은 컴파일러에게 "결과는 내가 책임진다"고 말하는 것이다. 넘칠 수 있으면 <code>Math.toIntExact</code>처럼 예외를 던지는 메서드를 쓴다. (근거: 직접 확인(실행), 문서: Java 언어 명세 5.1.3절)</p>
+<p>값을 넣지 않은 지역 변수를 읽는 길이 있으면 컴파일되지 않았다. Python은 그 길로 실행이 지나갈 때만 <code>NameError</code>가 났다. 1단계 실험 4와 같은 차이다. 다만 컴파일러가 실제로 실행될 수 있는 길을 모두 계산하는 것은 아니다. 명세가 정한 규칙(<code>if</code>, 반복문, <code>return</code> 같은 문법 구조)을 따라 따진다. 그래서 사람이 보기에 늘 값이 들어가는 코드도 규칙상 아니면 오류가 난다. (근거: 직접 확인(실행), 문서: Java 언어 명세 16장)</p>
+<p><code>var</code>는 타입을 없애는 것이 아니라 컴파일러가 대신 적는 것이었다. <code>var count = 3</code>은 <code>int</code>로 정해졌고, 나중에 글자를 넣자 컴파일 오류가 났다. <code>var total = 1L</code>로 정한 <code>long</code> 변수에 <code>2</code>(<code>int</code>)를 넣는 것은 됐다. <code>var title = null</code>은 타입을 정할 수 없어 오류가 났다. (근거: 직접 확인(실행), 문서: JEP 286)</p>
+<p>참조 타입끼리의 형 변환(<code>(String) o</code>)은 컴파일은 되고 실행 중에 검사했다. 맞지 않으면 <code>ClassCastException</code>이 났다. <code>instanceof</code> 패턴(<code>o instanceof String s</code>)은 검사와 변환을 한 번에 해서, 검사하지 않고 변환하는 실수를 문법으로 막는다. (근거: 직접 확인(실행), 문서: JEP 394)</p>
+<p>글자와 숫자를 <code>+</code>로 섞으면 왼쪽부터 계산한다. <code>1 + 2 + "권"</code>은 <code>3권</code>, <code>"권" + 1 + 2</code>는 <code>권12</code>였다. <code>'A' + 1</code>은 글자가 아니라 숫자 66이었다. <code>char</code>는 숫자이기도 하기 때문이다. (근거: 직접 확인(실행), 문서: Java 언어 명세 15.18절)</p>
+</section>
+<section class="card">
+<h3>5. 돈은 <code>double</code>로 계산하지 않는다. 반올림 경계에서 1원이 틀린다</h3>
+<p><code>double</code>로 계산한 연체료는 비교 1의 120만 가지 중 2,433가지, 비교 2의 200만 가지 중 449가지에서 <code>BigDecimal</code>과 달랐다. 다른 경우는 두 비교 모두 빠짐없이 "정확한 값이 x.5원이고 <code>double</code>이 1원 적게 낸" 경우였다. 정확한 값 61.5가 <code>double</code>로는 61.49999999999999가 되어 61로 내려갔다. (근거: 직접 확인(실행: <code>FeeScan</code>이 두 조건을 함께 셌다))</p>
+<p>약 0.2%라는 비율보다 중요한 것은 "어느 경우가 틀리는지 미리 알 수 없다"는 점이다. 23,500원 × 3일(352.5원)은 <code>double</code>로도 맞았지만 410원 × 30일(61.5원)은 틀렸다. 시험 몇 개로는 잡히지 않는다. (근거: 직접 확인(실행: 실험 5와 예제 프로그램))</p>
+<p><code>BigDecimal</code>을 써도 세 가지는 직접 챙겨야 했다.</p>
+<table>
+<thead>
+<tr>
+<th>챙길 것</th>
+<th>틀리면 생기는 일</th>
+<th>실험</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>double</code>이 아니라 글자나 정수로 만든다</td>
+<td><code>new BigDecimal(0.1)</code>에는 <code>double</code>의 오차가 55자리까지 그대로 담겼다</td>
+<td>실험 5</td>
+</tr>
+<tr>
+<td>끝나지 않는 나눗셈에는 결과의 자리 수와 반올림 방식, 또는 유효 숫자 수를 정한 <code>MathContext</code>를 준다</td>
+<td>1 ÷ 3에서 <code>ArithmeticException</code>. Python <code>Decimal</code>은 기본 설정(유효 숫자 28자리)으로 조용히 반올림했다</td>
+<td>실험 5</td>
+</tr>
+<tr>
+<td>값만 비교할 때는 <code>compareTo</code>를 쓴다</td>
+<td><code>equals</code>는 자리 수까지 비교한다</td>
+<td>실험 1, 시험</td>
+</tr>
+</tbody>
+</table>
+<p><code>long</code>(원 단위 정수) 방식은 두 비교 모두에서 <code>BigDecimal</code>과 같았다. 비교 2는 홀수 정가와 상한을 지나는 일수(일반 회원 100일, 우수 회원 143일부터)를 포함한다. 비율을 분수로 바꿔 분자를 먼저 곱하고 마지막에 한 번 나눴기 때문이다. 정수 계산이라 빠르고(실험 8), DB의 정수 칸과 그대로 맞는다. 대신 반올림 식을 직접 써야 하고, 규칙에 비율이 늘어날수록 분모 관리가 복잡해진다. (근거: 직접 확인(실행: 비교 1, 2와 시험))</p>
+<p><code>long</code> 방식이 넘치지 않는 것은 입력 범위(정가 10억 원 이하, 3,650일 이하) 덕분이다. 범위를 없애면 넘칠 수 있다. 예를 들어 정가 100조 원(10¹⁴)인 우수 회원이 3,650일 연체하면, 청구액은 상한 50조 원(5 × 10¹³)으로 <code>long</code>에 충분히 들어간다. 그런데 중간 분자 10¹⁴ × 5 × 3,650 × 70 = 약 1.28 × 10²⁰은 <code>long</code>의 최댓값(약 9.22 × 10¹⁸)을 넘는다. 이 단계 코드라면 그때 <code>multiplyExact</code>가 예외를 던진다. 범위를 넓혀야 한다면 정가를 분모로 나눈 몫과 나머지로 나눠 계산하는 방법이 있다(아래 "얻는 것과 포기하는 것"). (근거: 범위 안은 위 "방식 B"의 계산과 시험. 범위 밖의 예는 계산이고, 입력 범위 검사가 먼저 거부하므로 지금 코드로는 실행하지 않았다)</p>
+<p>반올림 방식은 언어마다 기본이 달랐다. Java <code>Math.round(2.5)</code>는 3, Python <code>round(2.5)</code>는 2였다. 규칙에 "반올림"이라고만 적혀 있으면 어느 쪽인지 정해야 하고, 코드에는 <code>RoundingMode</code>로 이름을 적어 남긴다. (근거: 직접 확인(실행), 문서: <code>Math.round</code> 문서, Python <code>round</code> 문서)</p>
+<p>"언제 반올림하는가"와 "상한을 어디에 거는가"도 규칙이다. 매일 반올림해서 더하면 354원, 마지막에 한 번 반올림하면 353원이었다. 할인과 상한의 순서도 요구사항 표처럼 청구액을 바꾼다. 이 단계의 규칙은 순서를 <code>LateFeeRule</code>에 적고, 순서를 구별하는 시험 세 개(100원 1일 우수, 10,000원 200일 우수, 1원 100일)로 지킨다. (근거: 직접 확인(실행: 실험 5와 시험))</p>
+</section>
+<section class="card">
+<h3>6. 날짜는 "순간"과 "달력 날짜"를 나누고, 시간대를 코드에 적는다</h3>
+<p>같은 순간(UTC 2026-12-04 15:30)이 서울에서는 12월 5일, UTC에서는 12월 4일이었다. 기한이 12월 4일인 책은 서울 기준으로 1일 연체, UTC 기준으로 연체가 아니다. 서울 도서관의 규칙이므로 서울 달력으로 세야 맞다. (근거: 직접 확인(실행))</p>
+<p><code>LocalDate.now(고정 시계)</code>는 JVM 기본 시간대를 따랐다. 같은 순간, 같은 코드에서 서버 시간대만 UTC로 바꾸자 연체 일수가 1에서 0으로 바뀌었다. 서울 시간대를 직접 준 계산은 서버 설정과 상관없이 1이었다. 인자 없는 <code>LocalDate.now()</code>도 같은 기본 시간대를 쓴다(문서). 추측: 따로 시간대를 정하지 않은 Linux 컨테이너와 클라우드 서버는 UTC인 경우가 많다고 알고 있다. 21단계에서 컨테이너로 확인한다. 그래서 "오늘"을 읽는 코드는 <code>Clock</code>과 <code>ZoneId</code>를 받아 쓴다. (근거: 직접 확인(실행), 문서: <code>LocalDate.now()</code> 문서)</p>
+<p>시험(<code>OverdueDaysTest</code>)은 기본 시간대를 UTC로 바꾼 채 <code>Clock</code>을 고정하고 두 가지를 확인한다. 서울 도서관의 "오늘"은 12월 5일이고, 같은 시각 UTC 도서관의 "오늘"은 12월 4일이다. 두 번째 확인이 있어야 "받은 시간대를 무시하고 서울로 고정한 코드"를 잡는다. 이 시험은 JVM 전체의 기본 시간대를 바꾸므로, 시험을 병렬로 돌려도 시간대를 쓰는 다른 시험과 겹치지 않게 JUnit의 자원 잠금(<code>@ResourceLock(Resources.TIME_ZONE)</code>)을 붙였다. (근거: 직접 확인(실행: 시험), 문서: JUnit <code>Resources</code> 문서)</p>
+<p>달력 계산에는 직관과 다른 규칙이 있었다.</p>
+<table>
+<thead>
+<tr>
+<th>계산</th>
+<th>결과</th>
+<th>뜻</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1월 31일 + 1개월</td>
+<td>2월 28일</td>
+<td>없는 날(2월 31일)이면 그 달의 마지막 날로 맞춘다</td>
+</tr>
+<tr>
+<td>(1월 31일 + 1개월) + 1개월</td>
+<td>3월 28일</td>
+<td>한 번 줄어든 날은 돌아오지 않는다. "+2개월"(3월 31일)과 다르다</td>
+</tr>
+<tr>
+<td>1월 25일부터 3월 3일까지 <code>Period</code></td>
+<td>1개월 6일, <code>getDays()</code>는 6</td>
+<td><code>getDays()</code>는 "전체 일수"가 아니다. 전체 일수는 <code>ChronoUnit.DAYS.between</code>(37)</td>
+</tr>
+<tr>
+<td>뉴욕 3월 7일 12시 + 1일</td>
+<td>3월 8일 12시</td>
+<td>"1일"은 달력의 하루다</td>
+</tr>
+<tr>
+<td>뉴욕 3월 7일 12시 + 24시간</td>
+<td>3월 8일 13시</td>
+<td>"24시간"은 경과 시간이다. 일광 절약 시간이 시작되는 날은 23시간이다</td>
+</tr>
+<tr>
+<td>뉴욕 3월 8일 2시 30분</td>
+<td>3시 30분</td>
+<td>그날 2시대는 존재하지 않아서 한 시간 뒤로 밀었다</td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 직접 확인(실행), 문서: <code>LocalDate.plusMonths</code>, <code>Period</code>, <code>ZonedDateTime.of</code> 문서)</p>
+<p>"1일"과 "24시간"이 갈리는 것은 계산에 쓰는 시간대의 규칙 때문이다. 서버가 어디 있든 서울 시간대를 직접 적으면 서울 규칙으로 계산한다. 2026년 서울에는 일광 절약 시간이 없어서 서울끼리는 "1일"과 "24시간"이 같았다. 다만 한국도 1987–1988년에는 일광 절약 시간을 썼으므로, 그 시기의 날짜를 계산하면 다를 수 있다. 반납 기한처럼 "달력의 날"이 규칙인 곳은 <code>LocalDate</code>로, 대여 시간 제한처럼 "흐른 시간"이 규칙인 곳은 <code>Instant</code>와 <code>Duration</code>으로 계산한다. (근거: 2026년 서울 + 1일이 같은 시각인 것은 직접 확인(실행). 1987–1988년은 문서: IANA 시간대 자료. 나머지는 추측)</p>
+<p>Python 표준 라이브러리에는 "1개월 더하기" 메서드가 없어서 <code>replace(month=2)</code>로 바꿔 보면 2월 31일이 없어 <code>ValueError</code>가 났다. 실무에서는 <code>dateutil</code> 같은 외부 라이브러리를 쓴다(추측: 이번에 쓰지 않았다). Java는 표준 라이브러리 안에 달력 계산이 있다. (근거: 직접 확인(실행))</p>
+</section>
+<section class="card">
+<h3>7. <code>switch</code> 식은 빠진 경우를 컴파일러가 찾게 한다. <code>default</code>는 그 검사를 끈다</h3>
+<p>옛 <code>switch</code> 문은 <code>break</code>를 빠뜨린 실수(<code>REGULAR</code>가 5권)와 빠진 <code>case</code>(<code>STAFF</code>가 0권)를 기본 설정으로는 경고 없이 컴파일했다. <code>-Xlint:fallthrough</code>를 주자 빠진 <code>break</code>에는 경고가 나왔다. <code>switch</code> 식은 모든 입력을 다뤄야 해서 <code>enum</code> 값을 하나 빠뜨리자 컴파일 오류가 났다. 흘러내림이 없는 것은 <code>switch</code> 식이라서가 아니라 화살표 <code>case</code>의 성질이고, 화살표는 <code>switch</code> 문에서도 쓸 수 있다. Python <code>match</code>는 빠진 경우에 함수 끝까지 가서 <code>None</code>을 돌려줬다. (근거: 직접 확인(실행), 문서: JEP 361, Java 언어 명세 14.11절, 15.28절, <code>javac</code> 문서)</p>
+<p><code>default -&gt; 0</code>을 넣으면 <code>STAFF</code>를 빠뜨려도 컴파일됐고, <code>STAFF</code>는 0권이 됐다. <code>default</code>도 "모든 입력을 다룸"을 채우기 때문이다. 이것이 Q10(4단계)의 출발점이다. 새 등급이 생겼을 때 고칠 곳을 컴파일러가 알려 주게 하려면, 등급을 <code>enum</code>이나 <code>sealed</code> 타입으로 두고 <code>default</code> 없이 <code>switch</code> 식으로 나눈다. (근거: 직접 확인(실행), 문서: Java 언어 명세 15.28.1절)</p>
+<p>패턴 <code>switch</code>는 <code>case null</code>을 받을 수 있었다. <code>case null</code>이 없는 글자 <code>switch</code>에 <code>null</code>을 넣으면 NPE가 났다. (근거: 직접 확인(실행), 문서: JEP 441)</p>
+</section>
+<section class="card">
+<h3>8. 타입 선택은 속도와 메모리에도 영향을 준다. 그래도 돈은 정확성이 먼저다</h3>
+<p>이 해석의 수치는 "값 500만 개의 배열·목록 합계"를 잰 것이다. 연체료 메서드 하나의 속도, 객체를 만들고 복사하는 비용, API 응답 시간은 따로 재지 않았다. 아래에서 "왜 느린가"는 모두 추측이다. 24단계(JMH)와 31단계(메모리 도구)에서 확인한다.</p>
+<p><code>long[]</code> 합계가 가장 빨랐고(2,595µs), <code>double[]</code>도 비슷했다(약 1.1배). <code>List&lt;Long&gt;</code>은 약 3.2배 느렸다. 추측: 값마다 따로 떨어진 <code>Long</code> 객체를 찾아가 풀어야 하기 때문이다. <code>Long</code> 변수에 누적하면 약 6.7배 느렸다. 소스에는 <code>s += v</code> 한 줄뿐이지만 매번 풀고, 더하고, 다시 감싼다. 다시 감쌀 때 합계가 127을 넘으면 <code>Long.valueOf</code>가 미리 만든 객체를 쓸 수 없다. 추측: 그래서 대부분의 회차에서 새 객체를 만들 것이다. JIT이 객체 만들기를 없애는 경우도 있다고 알려져 있어 실제로 몇 개를 만들었는지는 재지 않았다. (근거: 수치는 직접 확인(실행). 원인은 추측. 다시 감싸는 동작은 문서: Java 언어 명세 15.26.2절, <code>Long.valueOf</code> 문서)</p>
+<p><code>BigDecimal[]</code> 합계는 약 10배 느렸다. 그래도 500만 개를 더하는 데 약 27ms다. 추측: 연체료 계산은 요청 하나에 몇 번이므로, 이 차이가 API 응답 시간에 보일 가능성은 낮다. 돈에서는 정확성을 먼저 고르고, 수백만 건을 계산하는 배치처럼 속도가 문제가 될 때 <code>long</code> 방식을 검토한다. (근거: 수치는 직접 확인(실행). 판단은 추측)</p>
+<p>메모리는 <code>long[]</code> 100만 개가 7.9MiB(값 하나에 8바이트)였고, <code>ArrayList&lt;Long&gt;</code>은 27.5MiB로 약 3.5배였다. <code>BigDecimal</code>은 42.7MiB였다. Python <code>int</code> 목록은 38.6MiB였다. 추측: 값마다 객체 머리 부분과 참조가 붙기 때문이다. 측정 방법이 힙 사용량 차이로 한 어림이라 정확한 객체 크기는 31단계에서 도구로 다시 본다. (근거: 수치는 직접 확인(실행). 원인은 추측)</p>
+<p>Python과 비교하면, 같은 합계를 Python <code>sum</code>(C로 짠 내장 함수)은 22.5ms, <code>for</code> 반복은 185ms로 했다. Java <code>long[]</code> 반복보다 각각 약 8.7배, 71배 느렸다. Python에서는 "반복문을 내장 함수로 바꾸기"가 빨라지는 방법이지만, Java에서는 반복문 자체가 JIT으로 기계어가 되어 빠르다. (근거: 수치는 직접 확인(실행). JIT 부분은 1단계 실험 7)</p>
+<p>글자를 <code>+=</code>로 20,000번 이어 붙이는 것은 <code>StringBuilder</code>보다 약 100배 느렸다. 추측: <code>String</code>은 바뀌지 않는 객체라서 <code>+=</code>마다 새 글자를 만들고 앞의 내용을 복사하기 때문이다. 반복문 안에서 글자를 쌓을 때는 <code>StringBuilder</code>를 쓴다. 반복문 밖의 <code>"정가 " + price + "원"</code> 같은 한 줄 이어 붙이기는 한 번에 처리되므로 바꿀 필요가 없다. (근거: 수치는 직접 확인(실행). 한 줄 이어 붙이기의 처리 방식은 문서: JEP 280. <code>String</code>이 바뀌지 않는 객체라는 것은 문서: <code>String</code> 문서)</p>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<p>돈 계산:</p>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. <code>double</code></td>
+<td>① 코드가 가장 짧다<br>② 빠르다</td>
+<td>① x.5 경계에서 1원이 틀렸다(비교 1에서 120만 가지 중 2,433가지)<br>② 어느 경우가 틀릴지 미리 알 수 없다</td>
+<td>돈이 아닌 값(통계 평균, 비율 표시, 과학 계산)</td>
+<td>직접 확인(실행)</td>
+</tr>
+<tr>
+<td>B. <code>long</code>(원 단위)</td>
+<td>① 두 비교 모두에서 <code>BigDecimal</code>과 같았다<br>② 빠르고 메모리가 작다<br>③ DB 정수 칸, 외부 결제 API의 정수 금액과 그대로 맞는다</td>
+<td>① 반올림과 분모를 직접 관리한다<br>② 지금 반올림 식은 0 이상에서만 맞다<br>③ 넘치지 않는 것은 입력 범위 덕분이다. 범위를 없애면 중간 곱셈이 넘칠 수 있다. 그때 대안은 정가를 분모로 나눈 몫과 나머지를 따로 곱해 합치는 방식이다. 중간 값이 작아지는 대신 식이 길어진다</td>
+<td>원처럼 소수 단위가 없는 통화. 범위가 정해진 금액. 금액을 저장하고 주고받는 칸</td>
+<td>①②는 직접 확인(실행). ③의 넘침 계산은 위 "방식 B", 몫과 나머지 방식은 추측(구현하지 않았다)</td>
+</tr>
+<tr>
+<td>C. <code>BigDecimal</code></td>
+<td>① 10진 소수를 정확히 담는다<br>② 반올림 방식이 코드에 이름으로 남는다<br>③ 비율이 늘어도 식이 규칙과 비슷하게 읽힌다<br>④ 범위가 커져도 넘치지 않는다</td>
+<td>① 합계 실험에서 약 10배 느렸고 메모리도 컸다<br>② <code>equals</code>와 자리 수, 나눗셈 반올림을 챙겨야 한다<br>③ 코드가 길다</td>
+<td>비율, 할인, 세금, 환율처럼 계산 중간에 소수가 생기는 금액 계산</td>
+<td>①②③은 직접 확인(실행). ④는 문서: <code>BigDecimal</code> 문서</td>
+</tr>
+</tbody>
+</table>
+<p>이 단계의 결론은 "계산은 <code>BigDecimal</code>로 하고, 결과 금액은 원 단위 정수로 저장하고 주고받는다"이다. 계산 중간의 소수와 반올림은 <code>BigDecimal</code>이 다루고, 저장과 전송에서는 소수가 없는 정수가 다루기 쉽다. (근거: 추측. 저장과 전송은 15단계와 12단계에서 확인한다)</p>
+<p>어느 방식이든 입력 범위와 계산 순서를 규칙에 적는다. 범위가 없으면 <code>long</code>은 넘침을, 세 방식 모두 음수 정가나 음수 일수 같은 뜻 없는 입력을 어떻게 다룰지 정해야 한다. 이 단계는 범위 밖을 거부하는 쪽을 골랐다.</p>
+<p>날짜:</p>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>LocalDate.now()</code>를 바로 읽기</td>
+<td>한 줄로 끝난다</td>
+<td>① 서버 시간대에 따라 결과가 달라진다<br>② 시험에서 날짜를 고정할 수 없다</td>
+<td>짧은 스크립트</td>
+<td>①은 직접 확인(실행: 고정 시계로 기본 시간대만 바꿈). ②는 문서</td>
+</tr>
+<tr>
+<td><code>Clock</code>과 <code>ZoneId</code>를 받기</td>
+<td>① 서버 설정과 상관없이 결과가 같았다<br>② 시험에서 시각을 고정한다</td>
+<td>생성자 인자가 둘 늘어난다</td>
+<td>서버 코드. 추측: Spring에서는 <code>Clock</code>을 객체로 등록해 주입하는 방식이 쓰인다(11단계에서 확인)</td>
+<td>직접 확인(실행: 시험)</td>
+</tr>
+</tbody>
+</table>
+<h2>실무에서 흔히 하는 것</h2>
+<ul>
+<li>외부 결제 API는 금액을 정수로 주고받는 경우가 있다. 예를 들어 Stripe는 금액을 통화의 가장 작은 단위의 정수로 받고, 원(KRW)은 소수 단위가 없는 통화로 분류해 1원을 1로 적는다. 같은 문서에 몇몇 통화(예: ISK, HUF)의 특별 규칙도 따로 있다. (근거: 문서: Stripe 통화 문서)</li>
+<li>DB에서 금액은 PostgreSQL의 <code>numeric</code>(정확한 10진수)이나 범위가 맞는 정수 칸(<code>bigint</code> 등)에 둔다. PostgreSQL 문서는 <code>real</code>, <code>double precision</code>을 정확하지 않은 실수형이라고 밝힌다. (근거: 문서: PostgreSQL 숫자 타입 문서. JPA에서 <code>BigDecimal</code> 필드를 어떻게 맞추는지는 15–16단계에서 확인한다)</li>
+<li>추측: 서버는 시각을 <code>Instant</code>(UTC)로 저장하고, 화면이나 규칙에서 지역 날짜가 필요할 때 시간대를 붙여 바꾸는 방식을 흔히 권한다. JSON으로 주고받는 날짜 형식은 12단계(Jackson)와 13단계(입력 검증)에서 다룬다.</li>
+<li>추측: Spring 앱에서는 <code>Clock</code>을 객체 하나로 등록하고 필요한 곳에 주입한다. 시험에서는 고정된 <code>Clock</code>으로 바꿔 끼운다. 11단계에서 직접 해 본다.</li>
+<li>추측: 코드 검사 도구(IntelliJ 검사, SpotBugs, Error Prone)는 참조 타입의 <code>==</code> 비교, <code>BigDecimal(double)</code> 생성, 정수 곱셈 넘침 같은 실수 중 일부를 경고한다. 도구마다 규칙 이름과 기본 켜짐 여부가 다르다. 9단계에서 도구 하나를 붙여 확인한다.</li>
+</ul>
+<h2>자주 하는 실수</h2>
+<table>
+<thead>
+<tr>
+<th>실수</th>
+<th>증상</th>
+<th>이 단계의 실험</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Long</code>이나 <code>Integer</code> ID를 <code>==</code>로 비교</td>
+<td>추측: 작은 값(127 이하)으로 한 시험은 통과하고, 큰 값에서 틀린다</td>
+<td>실험 1 (128에서 <code>false</code>)</td>
+</tr>
+<tr>
+<td>금액(<code>BigDecimal</code>)을 <code>equals</code>로 비교하거나 집합의 원소로 씀</td>
+<td>같은 금액인데 다르다고 나오거나 두 번 들어간다</td>
+<td>실험 1, 시험</td>
+</tr>
+<tr>
+<td>없을 수 있는 값을 <code>Map</code>에서 꺼내 <code>int</code>로 받음</td>
+<td>NPE. 메시지에 <code>intValue()</code>가 보인다</td>
+<td>실험 2</td>
+</tr>
+<tr>
+<td>삼항 연산자에서 <code>int</code>와 <code>Integer</code>를 섞음</td>
+<td><code>Integer</code>에 담는데도 NPE</td>
+<td>실험 2</td>
+</tr>
+<tr>
+<td>두 <code>int</code>를 곱한 결과를 <code>long</code>에 담음</td>
+<td>곱셈이 먼저 넘쳐서 큰 합계나 밀리초 계산이 엉뚱한 값이 된다</td>
+<td>실험 3</td>
+</tr>
+<tr>
+<td>해시값의 나머지(<code>hash % n</code>)로 칸 번호를 고름</td>
+<td>음수 칸 번호로 <code>ArrayIndexOutOfBoundsException</code></td>
+<td>실험 3 (나머지 -5까지만 확인, 배열은 만들지 않음)</td>
+</tr>
+<tr>
+<td>돈을 <code>double</code>로 계산</td>
+<td>가끔 1원이 틀린다. 어느 경우인지 미리 모른다</td>
+<td>실험 5</td>
+</tr>
+<tr>
+<td><code>double</code> 값으로 <code>BigDecimal</code>을 만듦(<code>new BigDecimal(0.1)</code>)</td>
+<td>0.1000000000000000055…가 들어간다</td>
+<td>실험 5</td>
+</tr>
+<tr>
+<td>나누어떨어지지 않을 수 있는 <code>BigDecimal</code> 나눗셈에 반올림 방식을 안 줌</td>
+<td>실행 중 <code>ArithmeticException</code></td>
+<td>실험 5</td>
+</tr>
+<tr>
+<td>할인, 반올림, 상한의 순서를 정하지 않음</td>
+<td>같은 입력에 구현마다 다른 청구액이 나온다</td>
+<td>요구사항 표, 시험</td>
+</tr>
+<tr>
+<td>"오늘"을 <code>LocalDate.now()</code>로 바로 읽음</td>
+<td>서버 시간대가 UTC면 자정 근처에 하루가 틀린다. 시험에서 날짜를 고정할 수 없다</td>
+<td>실험 6</td>
+</tr>
+<tr>
+<td>두 날짜 사이의 전체 일수를 <code>Period.getDays()</code>로 셈</td>
+<td>37일이어야 할 연체가 6일로 계산된다</td>
+<td>실험 6</td>
+</tr>
+<tr>
+<td>옛 <code>switch</code> 문에서 <code>break</code>를 빠뜨림</td>
+<td>다음 <code>case</code> 값으로 덮인다. 기본 컴파일에서는 경고도 없다</td>
+<td>실험 7</td>
+</tr>
+<tr>
+<td><code>switch</code> 식에 습관적으로 <code>default</code>를 둠</td>
+<td>새 <code>enum</code> 값이 생겨도 컴파일러가 알려 주지 않는다</td>
+<td>실험 7</td>
+</tr>
+<tr>
+<td>반복문 안에서 <code>String +=</code></td>
+<td>반복이 늘면 느려진다</td>
+<td>실험 8</td>
+</tr>
+</tbody>
+</table>
+<h2>손으로 해 보기 (직접 쓰기)</h2>
+<p>정답 코드는 없다. 확인 방법만 적는다. 시험과 Gradle 명령은 <code>java-spring/lab</code> 폴더에서 실행한다.</p>
+<ol>
+<li>연체료 규칙의 입력 범위를 넓혀 환불처럼 음수 금액도 받는다고 해 본다. 먼저 <code>LateFeeTest</code>에 정가 -410원, 30일, 일반 회원의 기대값을 <code>BigDecimal</code>(<code>HALF_UP</code>)로 계산해 적고, <code>LateFeeRule.requireInRange</code>의 정가 하한을 고쳐 세 방식을 돌린다. 확인: <code>./gradlew :s02_types:test</code>에서 어느 방식이 기대값과 다른지, 왜 다른지(정수 나눗셈이 0 쪽으로 자르는 것, 상한의 내림)를 적는다. 고친다면 음수에서 "0.5는 0에서 먼 쪽"을 어떻게 구현할지 정한다. 끝나면 범위를 원래대로 되돌린다.</li>
+<li>같은 정확한 금액에 <code>HALF_UP</code>과 <code>HALF_EVEN</code>을 각각 적용하면 몇 가지의 결과가 바뀌는지 센다. <code>FeeScan</code>에서 <code>DecimalLateFee.exactFee</code>의 값에 두 방식을 직접 적용해 비교한다(<code>double</code>, <code>long</code> 결과와 섞지 않는다). 확인: 바뀐 경우가 모두 정확한 값 x.5원이고, 그중 정수 부분이 짝수인 경우만 바뀌는지 본다.</li>
+<li><code>TypeBasicsTest</code>에 <code>Long</code> ID 두 개를 <code>==</code>로 비교하는 시험을 쓴다. ID 100은 <code>assertSame</code>으로 쓰고, ID 1000은 "같은 객체가 아닐 수도 있다"는 것을 확인하려면 어떤 시험이 맞는지 생각해 본다. 확인: ID 1000에 <code>assertNotSame</code>을 쓰면 <code>-XX:AutoBoxCacheMax</code>를 준 JVM에서 실패한다는 것을 설명할 수 있다.</li>
+<li><code>OverdueDays</code>에 "대여 시간이 72시간을 넘으면 연체"라는 규칙을 하나 더 만든다. <code>Instant</code>와 <code>Duration</code>을 쓴다. 확인: 뉴욕 시간대 도서관으로 바꾸고 2026년 3월 7일 12시에 빌린 경우, 달력 기준(3일 뒤 같은 시각)은 3월 10일 12시, 시간 기준(72시간 뒤)은 3월 10일 13시로 다르게 나오는 시험을 쓴다.</li>
+<li><code>plain/switches/Switches.java</code>의 옛 <code>switch</code> 문을 화살표 <code>case</code>를 쓰는 <code>switch</code> 문으로 바꿔 본다. 확인: <code>break</code>를 쓰지 않아도 흘러내리지 않는지, <code>STAFF</code>를 빠뜨려도 컴파일되는지(<code>switch</code> 문은 <code>enum</code>에 대해 모든 값을 요구하지 않는다) 적는다.</li>
+<li><code>jshell</code>에서 <code>Integer a = 1000, b = 1000; a == b</code>를 입력하고, <code>jshell -R-XX:AutoBoxCacheMax=2000</code>으로 다시 띄워 같은 줄을 입력한다. 확인: 두 결과와 그 이유를 적는다.</li>
+</ol>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<p>1부의 확인 목록 중 이 단계와 직접 관련된 항목이다.</p>
+<ul>
+<li>[ ] 금액 계산(연체료, 할인)을 <code>BigDecimal</code>로 구현하고, <code>double</code>로 했을 때 틀리는 예를 시험으로 보여 줄 수 있다. 계산 순서(할인, 반올림, 상한)와 입력 범위를 규칙으로 적고 순서를 구별하는 시험을 쓸 수 있다.</li>
+<li>[ ] 오류 메시지를 보고 원인과 고칠 곳을 말할 수 있다. 이 단계에서는 <code>NullPointerException</code>(언박싱, 삼항 연산자)과 <code>ArithmeticException</code>(넘침, 0으로 나누기, 끝나지 않는 나눗셈)까지 확인한다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li><code>List&lt;Long&gt;</code>과 <code>Long</code> 누적이 느린 정확한 원인. 객체를 찾아가는 비용인지, 객체를 만드는 비용인지 나눠서 재야 한다. JIT이 객체 만들기를 없애는 경우(탈출 분석)가 이번 측정에 영향을 줬는지도 모른다(24단계 JMH, 31단계).</li>
+<li>객체 하나의 정확한 메모리 크기. 이번 값은 힙 사용량 차이로 한 어림이다(31단계).</li>
+<li>음수 금액까지 받을 때 <code>long</code> 방식의 반올림과 상한(손으로 해 보기 1).</li>
+<li>서버와 DB, JSON 사이에서 <code>Instant</code>와 <code>BigDecimal</code>이 어떻게 바뀌는지. 12단계(Jackson), 15–16단계(JDBC와 JPA)에서 확인한다.</li>
+<li>컨테이너와 클라우드 서버의 기본 시간대(21단계).</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>Q4. 값이 반드시 있는 숫자와 참·거짓은 기본 타입(<code>int</code>, <code>long</code>, <code>boolean</code>)을 쓰고, 컬렉션에 넣거나 "값 없음(<code>null</code>)"이 필요할 때만 참조 타입(<code>Integer</code>, <code>Long</code>)을 쓴다. 글자는 참조 타입인 <code>String</code>을 쓴다.</p>
+<p><code>==</code>는 기본 타입에서는 값을, 같은 참조 타입끼리는 "같은 객체인가"를 비교한다. 그래서 <code>Integer</code> 127끼리는 <code>true</code>, 128끼리는 <code>false</code>였고, 실행 옵션으로 캐시를 늘리자 128도 <code>true</code>가 됐다. 명세가 보장하는 것은 -128부터 127까지뿐이다. 실행 중에 이어 붙인 글자도 리터럴과 <code>==</code>로 달랐다. 참조 타입의 값 비교는 <code>equals</code>로 한다.</p>
+<p>다만 <code>BigDecimal</code>의 <code>equals</code>는 자리 수까지 비교해서 2.0과 2.00이 달랐고 <code>HashSet</code>에 둘 다 들어갔다. 금액의 값만 비교할 때는 <code>compareTo</code>를 쓴다.</p>
+<p>Q5. 돈은 <code>double</code>로 계산하지 않는다. 연체료를 120만 가지로 바꿔 계산했을 때 <code>double</code>은 2,433가지에서 x.5원 경계의 1원이 틀렸다. 계산은 글자나 정수로 만든 <code>BigDecimal</code>로 하고, 반올림 방식(<code>RoundingMode</code>)과 계산 순서(할인, 반올림, 상한), 입력 범위를 규칙으로 적는다.</p>
+<p>원처럼 소수 단위가 없는 금액을 저장하고 주고받을 때는 <code>long</code>(원 단위 정수)도 맞다. 정해 둔 범위(정가 10억 원 이하, 3,650일 이하) 안에서는 넘치지 않고, 홀수 정가와 상한을 포함한 두 비교에서 <code>BigDecimal</code>과 모두 같았다. 범위를 없애면 중간 곱셈이 넘칠 수 있으므로 <code>Math.multiplyExact</code>로 곱한다.</p>
+<p>날짜는 순간(<code>Instant</code>)과 달력 날짜(<code>LocalDate</code>)를 나누고, 순간을 날짜로 바꿀 때는 도서관 시간대를 코드에 적는다. 서버 기본 시간대가 UTC면 기본 시간대로 센 "오늘"이 하루 앞서 서울 0시 30분 반납의 연체 일수가 1에서 0으로 바뀌었다. 그래서 "지금"은 <code>Clock</code>으로 받는다.</p>
+<p>Q6. 컴파일 오류가 되는 것: 값을 잃을 수 있는 좁히는 자동 변환(<code>double</code>이나 <code>long</code>을 <code>int</code>에 넣기), 명세의 규칙상 값이 안 들어갈 수 있는 변수 읽기, <code>var</code>로 정한 타입에 넣을 수 없는 값 넣기와 <code>var x = null</code>, <code>default</code> 없는 <code>switch</code> 식에서 <code>enum</code> 값 빠뜨리기, <code>Integer</code>와 <code>Long</code>을 <code>==</code>로 비교하기. Python에서는 변수 읽기가 그 줄을 지날 때만 <code>NameError</code>였고, 빠진 <code>match</code> 경우는 조용히 <code>None</code>이었다.</p>
+<p>여전히 실행 중에야 드러나는 것: <code>null</code> 언박싱(<code>Map.get</code> 결과를 <code>int</code>로 받기, 삼항 연산자)의 NPE, 참조 타입 형 변환의 <code>ClassCastException</code>, 정수 0 나누기, 끝나지 않는 <code>BigDecimal</code> 나눗셈.</p>
+<p>예외조차 없이 틀린 값을 만드는 것도 있다: 정수 넘침, 직접 쓴 형 변환으로 잘린 값, <code>long</code>에서 <code>double</code>로 넓힐 때 잃는 정밀도, 옛 <code>switch</code> 문의 빠진 <code>break</code>. 넘칠 수 있는 곳은 <code>Math.multiplyExact</code>, <code>Math.toIntExact</code>처럼 예외를 던지는 메서드를 쓴다.</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li><a href="https://docs.oracle.com/javase/specs/jls/se25/html/jls-4.html">Java 언어 명세 4장 타입, 값, 변수</a>: 타입의 종류와 <code>null</code> 타입(4.1절), 기본 타입의 범위(4.2절), 정수 연산(4.2.2절), 실수(4.2.3절)</li>
+<li><a href="https://docs.oracle.com/javase/specs/jls/se25/html/jls-5.html">Java 언어 명세 5장 변환과 승격</a>: 넓히는 변환(5.1.2절), 좁히는 변환(5.1.3절), 박싱과 상수 박싱의 동일성(5.1.7절), 언박싱(5.1.8절), 대입 변환(5.2절), 숫자 승격(5.6절)</li>
+<li><a href="https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.11">Java 언어 명세 14.11절 switch 문</a></li>
+<li><a href="https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html">Java 언어 명세 15장 식</a>: 나눗셈(15.17.2절), 나머지(15.17.3절), 글자 이어 붙이기(15.18절), <code>==</code>(15.21절), 삼항 연산자(15.25절), 복합 대입(15.26.2절), <code>switch</code> 식(15.28절), 상수 식(15.29절)</li>
+<li><a href="https://docs.oracle.com/javase/specs/jls/se25/html/jls-16.html">Java 언어 명세 16장 확정 대입</a>: 값을 넣지 않은 변수 검사</li>
+<li><a href="https://openjdk.org/jeps/286">JEP 286: Local-Variable Type Inference</a>: <code>var</code>(Java 10)</li>
+<li><a href="https://openjdk.org/jeps/358">JEP 358: Helpful NullPointerExceptions</a>: 어느 값이 <code>null</code>이었는지 알려 주는 NPE 메시지(Java 14)</li>
+<li><a href="https://www.oracle.com/java/technologies/javase/15all-relnotes.html">JDK 15 릴리스 노트</a>: 자세한 NPE 메시지를 기본으로 켬</li>
+<li><a href="https://openjdk.org/jeps/361">JEP 361: Switch Expressions</a>: <code>switch</code> 식과 화살표 <code>case</code>(Java 14)</li>
+<li><a href="https://openjdk.org/jeps/394">JEP 394: Pattern Matching for instanceof</a>: <code>instanceof</code> 패턴(Java 16)</li>
+<li><a href="https://openjdk.org/jeps/441">JEP 441: Pattern Matching for switch</a>: 패턴 <code>switch</code>와 <code>case null</code>(Java 21)</li>
+<li><a href="https://openjdk.org/jeps/280">JEP 280: Indify String Concatenation</a>: 한 줄 글자 이어 붙이기를 처리하는 방식(Java 9)</li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/specs/man/javac.html"><code>javac</code> 문서</a>: <code>-g</code>, <code>-Xlint:fallthrough</code></li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Integer.html#valueOf(int)"><code>Integer.valueOf</code> 문서</a>: -128부터 127까지 미리 만든 객체</li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html#equals(java.lang.Object)"><code>Object.equals</code> 문서</a>: 기본 <code>equals</code>는 같은 객체인가를 본다</li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Map.html#getOrDefault(java.lang.Object,V)"><code>Map.getOrDefault</code> 문서</a>: 키가 없을 때만 기본값</li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html#length()"><code>String.length</code> 문서</a>: UTF-16 단위의 개수</li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/math/BigDecimal.html"><code>BigDecimal</code> 문서</a>: 자리 수, <code>equals</code>와 <code>compareTo</code>, <code>valueOf(double)</code>, 나눗셈</li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/math/RoundingMode.html"><code>RoundingMode</code> 문서</a>: 반올림 방식별 표</li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Math.html"><code>Math</code> 문서</a>: <code>round</code>, <code>floorDiv</code>, <code>floorMod</code>, <code>multiplyExact</code>, <code>toIntExact</code>, <code>abs</code></li>
+<li><a href="https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/time/package-summary.html"><code>java.time</code> 패키지 문서</a>: <code>LocalDate</code>, <code>Instant</code>, <code>ZonedDateTime</code>, <code>Clock</code>, <code>Period</code></li>
+<li><a href="https://docs.junit.org/6.1.3/api/org.junit.jupiter.api/org/junit/jupiter/api/parallel/Resources.html">JUnit <code>Resources</code> 문서</a>: 시험을 병렬로 돌릴 때 기본 시간대 같은 공용 자원 잠그기</li>
+<li><a href="https://github.com/eggert/tz/blob/main/asia">IANA 시간대 자료(asia 파일)</a>: 한국의 1987–1988년 일광 절약 시간</li>
+<li><a href="https://docs.python.org/3/tutorial/floatingpoint.html">Python 부동소수점 문서</a></li>
+<li><a href="https://docs.python.org/3/library/functions.html#round">Python <code>round</code> 문서</a>: 짝수 쪽 반올림</li>
+<li><a href="https://docs.python.org/3/library/decimal.html">Python <code>decimal</code> 문서</a>: 기본 정밀도 28자리</li>
+<li><a href="https://docs.python.org/3/c-api/long.html#c.PyLong_FromLong">CPython <code>PyLong_FromLong</code> 문서</a>: -5부터 256까지 미리 만든 정수</li>
+<li><a href="https://docs.stripe.com/currencies#zero-decimal">Stripe 통화 문서</a>: 금액을 가장 작은 단위의 정수로 주고받기, 소수 단위가 없는 통화, 특별 규칙</li>
+<li><a href="https://www.postgresql.org/docs/current/datatype-numeric.html">PostgreSQL 숫자 타입 문서</a>: <code>numeric</code>, 정수형, <code>double precision</code></li>
+</ul>
+</main>
+</body>
+</html>
