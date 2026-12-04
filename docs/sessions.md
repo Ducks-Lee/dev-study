@@ -12,6 +12,8 @@
 | study-90 | `db/` | ① DB 선택 기준 질문을 목차로 삼아 2–10단계를 학습하고 실험한다<br>② md 원본을 HTML로 만든다<br>③ 최종 선택 가이드(`db/99-selection-guide.md`)를 쓴다 | 단계마다 직접 | 하지 않는다 |
 | API 학습 | `api/` | 백엔드 API 설계와 운영을 단계별로 학습하고 실험한다 | 단계마다 직접 | 하지 않는다 |
 | 디자인 패턴 및 아키텍쳐 학습 | ① `patterns/`<br>② `architecture/` | ① 디자인 패턴을 단원별로 학습한다<br>② 프로그램 하나 안의 구조(계층, 포트와 어댑터 등)를 단원별로 학습한다 | 단위마다 사용자 허가를 받아 직접 | 하지 않는다 |
+| Java와 Spring 학습 | `java-spring/` | Java 핵심(1부), Spring Boot로 혼자 만들기(2부), 실무 2–3년차 수준 심화(3부)를 단계별로 학습하고 실험한다. 개념이 겹치는 곳은 `api/` 단계 문서로 연결한다 | 단계마다 직접 | 하지 않는다 |
+| study-0d (Node.js와 Next.js 학습) | `node-next/` | 백엔드 중심으로 TypeScript, Node.js 서버 기본기, NestJS, Next.js(내가 만든 API를 쓰는 화면 수준)를 단계별로 학습하고 실험한다. 개념이 겹치는 곳은 `api/` 단계 문서로 연결하고, 같은 기능을 `java-spring/`의 Spring 구현과 비교한다 | 단계마다 직접 | 하지 않는다 |
 
 ### 세션별 참고 사항
 
@@ -21,6 +23,16 @@
   - 단계별 실습 서버는 8071–8082번 근처 포트를, 가짜 결제 서버는 8175번 근처 포트를 쓴다.
   - 다른 세션의 DB 컨테이너(`lab-postgres-1`, 5432번 포트 등)는 건드리지 않는다.
   - 커밋은 `api/` 폴더와 최상위 README의 api 줄만 한다.
+- Java와 Spring 학습:
+  - 실험용 PostgreSQL은 Docker 프로젝트 이름 `js-lab`으로 띄우고 `127.0.0.1:5480`으로 접속한다.
+  - 단계별 실습 서버는 "8090 + 단계 번호" 포트를 쓴다(실습 서버가 있는 11–36단계면 8101–8126).
+  - 다른 세션의 컨테이너(`lab-postgres-1`, `api-lab-*`, `books-observe-*`)는 건드리지 않는다.
+  - 커밋은 `java-spring/` 폴더와 최상위 README의 java-spring 줄만 한다.
+- study-0d (Node.js와 Next.js 학습):
+  - 실험용 PostgreSQL은 Docker 프로젝트 이름 `nn-lab`으로 띄우고 `127.0.0.1:5590`으로 접속한다.
+  - 단계별 Node.js 실습 서버는 8140–8149 포트를, Next.js 화면은 3010번대 포트를 쓴다.
+  - 다른 세션의 컨테이너(`lab-postgres-1`, `api-lab-*`, `books-observe-*`, `js-lab-*`)는 건드리지 않는다.
+  - 커밋은 `node-next/` 폴더와 최상위 README의 node-next 줄만 한다.
 
 ## 지킬 것
 
