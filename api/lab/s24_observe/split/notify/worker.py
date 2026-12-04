@@ -76,7 +76,7 @@ def connect_db(connect, sleep=time.sleep, first_wait: float = 1.0, max_wait: flo
 
 
 def main() -> None:
-    from split.kernel.reconnect import EXIT_GAVE_UP, GaveUp, Reconnect
+    from split.kernel.reconnect import EXIT_GAVE_UP, HEALTHY_AFTER, GaveUp, Reconnect
     from split.observe import metrics, tracing
 
     tracing.configure_logging()
@@ -101,8 +101,9 @@ def main() -> None:
             for key in ROUTING_KEYS:
                 ch.queue_bind(QUEUE, "rental.events", routing_key=key)
             ch.basic_qos(prefetch_count=50)
-            reconnect.healthy()
             metrics.CONNECTED.labels("notify").set(1)
+            # 연결·선언만으로는 실패 수를 되돌리지 않는다. 메시지를 하나 처리하거나(아래) 오류 없이 HEALTHY_AFTER 초 붙어 있으면 되돌린다
+            conn.call_later(HEALTHY_AFTER, reconnect.healthy)
 
             def on_message(channel, method, props, body):
                 with tracing.consumer_span(props.headers, f"{method.routing_key} process",
@@ -118,8 +119,10 @@ def main() -> None:
                     stats["dropped"] += 1
                     log.error("읽을 수 없는 메시지를 버림: %s", type(e).__name__)
                     channel.basic_nack(method.delivery_tag, requeue=False)
+                    reconnect.healthy()
                     return
                 channel.basic_ack(method.delivery_tag)
+                reconnect.healthy()             # 메시지 하나를 처리했다
 
             ch.basic_consume(QUEUE, on_message)
             log.info("알림 소비 시작")

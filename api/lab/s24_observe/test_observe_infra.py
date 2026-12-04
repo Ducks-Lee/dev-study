@@ -231,6 +231,103 @@ class GiveUpAfterLimit(unittest.TestCase):
         self.assertFalse(c.is_alive())
         self.assertEqual(exact("amqp_gave_up", component="consumer-giveup"), 1)
 
+    def test_relay_gives_up_when_connect_works_but_publish_keeps_failing(self):
+        # 교차검토 반례: 연결과 선언은 매번 되는데 같은 행 발행이 계속 실패하면, 선언 직후 실패 수를 0 으로 되돌려 상한에 닿지 않았다
+        relay = outbox_relay.OutboxRelay(pool=None, amqp_url="amqp://127.0.0.1:1/%2F", reconnect=self.tiny(3))
+        tries = []
+
+        def publish_fails(ch):
+            tries.append(1)
+            if len(tries) >= 10:
+                relay.stop_event.set()          # 고치기 전 코드가 끝없이 돌지 않게
+            raise pika.exceptions.AMQPChannelError("시험: 발행 실패")
+        with mock.patch.object(outbox_relay.pika, "BlockingConnection", return_value=mock.MagicMock()),                 mock.patch.object(relay, "_one_batch", side_effect=publish_fails):
+            relay.run()
+        self.assertTrue(relay.gave_up)
+        self.assertEqual(len(tries), 3)
+
+    def test_relay_resets_count_after_a_confirmed_publish(self):
+        relay = outbox_relay.OutboxRelay(pool=None, amqp_url="amqp://127.0.0.1:1/%2F", reconnect=self.tiny(3))
+        plan = iter(["fail", "fail", "sent", "fail", "fail", "stop"])
+
+        def batch(ch):
+            step = next(plan)
+            if step == "sent":
+                return 1                        # 한 건 보내고 확인을 받았다
+            if step == "stop":
+                relay.stop_event.set()
+                return 0
+            raise pika.exceptions.AMQPChannelError("시험")
+        with mock.patch.object(outbox_relay.pika, "BlockingConnection", return_value=mock.MagicMock()),                 mock.patch.object(relay, "_one_batch", side_effect=batch):
+            relay.run()
+        self.assertFalse(relay.gave_up)         # 보내기에 성공해 셈이 처음으로 돌아갔으므로 실패 2번 + 2번은 상한(3)에 닿지 않는다
+
+    def test_consumer_gives_up_when_connect_works_but_consume_keeps_failing(self):
+        c = readmodel_worker.Consumer("amqp://127.0.0.1:1/%2F", "readmodel.test", board=None, name="consumer-consume-fail",
+                                      reconnect=self.tiny(3))
+        tries = []
+
+        def conn_factory(params):
+            conn = mock.MagicMock()
+
+            def consume(*a, **kw):
+                tries.append(1)
+                if len(tries) >= 10:
+                    c.stop_event.set()
+                raise pika.exceptions.AMQPChannelError("시험: 구독 실패")
+            conn.channel.return_value.consume.side_effect = consume
+            return conn
+        with mock.patch.object(readmodel_worker.pika, "BlockingConnection", side_effect=conn_factory):
+            c.run()
+        self.assertTrue(c.gave_up)
+        self.assertEqual(len(tries), 3)
+
+    def test_notify_gives_up_when_connect_works_but_consume_keeps_failing(self):
+        env = {"NOTIFY_RECONNECT_MAX": "3", "NOTIFY_DB_URL_FILE": "x", "NOTIFY_AMQP_URL_FILE": "y"}
+        tries = []
+
+        def conn_factory(params):
+            conn = mock.MagicMock()
+
+            def start(*a, **kw):
+                tries.append(1)
+                if len(tries) >= 10:
+                    raise KeyboardInterrupt        # 고치기 전 코드가 끝없이 돌지 않게
+                raise pika.exceptions.AMQPChannelError("시험: 구독 실패")
+            conn.channel.return_value.start_consuming.side_effect = start
+            return conn
+        with mock.patch.dict("os.environ", env),                 mock.patch.object(notify_worker, "_secret", return_value="amqp://127.0.0.1:1/%2F"),                 mock.patch.object(notify_worker.psycopg, "connect", return_value=mock.Mock()),                 mock.patch.object(notify_worker.pika, "BlockingConnection", side_effect=conn_factory),                 mock.patch.object(notify_worker.time, "sleep"),                 mock.patch("split.observe.metrics.serve"), mock.patch("split.observe.tracing.setup"),                 mock.patch("split.observe.tracing.configure_logging"):
+            with self.assertRaises(SystemExit) as cm:
+                notify_worker.main()
+        self.assertEqual(cm.exception.code, EXIT_GAVE_UP)
+        self.assertEqual(len(tries), 3)
+
+    def test_supervisor_stops_others_and_reports_one_still_alive(self):
+        # 교차검토: 감독 함수는 멈춤을 요청하고 제한 시간까지만 기다린다. 그래도 살아 있는 소비자가 있으면 알려 준다
+        class Stuck:
+            gave_up = False
+            stopped = False
+            def stop(self):
+                self.stopped = True
+            def join(self, timeout=None):
+                pass
+            def is_alive(self):
+                return True                     # 처리 중에 막혀 끝나지 않는다
+        class Quit:
+            gave_up = True
+            def stop(self):
+                pass
+            def join(self, timeout=None):
+                pass
+            def is_alive(self):
+                return False
+        stuck = Stuck()
+        with self.assertLogs("readmodel", level="ERROR") as logs:
+            code = readmodel_worker.supervise([Quit(), stuck], every=0, join_timeout=0.01)
+        self.assertEqual(code, EXIT_GAVE_UP)
+        self.assertTrue(stuck.stopped)
+        self.assertTrue(any("끝나지 않은 소비자 1" in line for line in logs.output))
+
     def test_supervisor_returns_zero_when_all_end_normally(self):
         class Done:
             gave_up = False

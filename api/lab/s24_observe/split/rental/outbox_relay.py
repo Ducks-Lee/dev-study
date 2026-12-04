@@ -22,7 +22,7 @@ import pika
 from psycopg_pool import ConnectionPool
 
 from split.events.envelope import routing_key
-from split.kernel.reconnect import GaveUp, Reconnect
+from split.kernel.reconnect import HEALTHY_AFTER, GaveUp, Reconnect
 from split.observe import metrics, tracing
 
 EXCHANGE = "rental.events"
@@ -72,13 +72,18 @@ class OutboxRelay(threading.Thread):
                 ch.confirm_delivery()
                 declare(ch)
                 metrics.CONNECTED.labels("outbox-relay").set(1)
-                self.reconnect.healthy()                # 붙어서 선언까지 끝났다(한가해도 실패 수를 처음으로)
+                connected_at = time.monotonic()
                 while not self.stop_event.is_set():
                     if self._one_batch(ch) == 0:
+                        # 보낼 것이 없다. 오류 없이 HEALTHY_AFTER 초 붙어 있었으면 실패 수를 처음으로
+                        if time.monotonic() - connected_at >= HEALTHY_AFTER:
+                            self.reconnect.healthy()
                         conn.sleep(self.idle)       # pika 의 심장 박동을 처리하며 기다린다
                     else:
+                        self.reconnect.healthy()    # 발행 확인을 받았다(연결·선언만으로는 되돌리지 않는다)
                         metrics.BLOCKED.labels("outbox-relay").set(0)     # 보냈으면 막히지 않았다
-            except Exception as e:  # 브로커가 없거나 끊김, 막힌 채 시간이 지남: 늘려 가며 기다린 뒤 다시
+            except Exception as e:  # 브로커가 없거나 끊김, 막힌 채 시간이 지남, DB 오류: 늘려 가며 기다린 뒤 다시
+                # DB 오류도 같은 실패 수에 센다(어느 쪽이든 중계는 일을 못 한다). 그래서 DB 가 오래 멈춰도 중계는 상한에서 멈춘다
                 self.publishing_since = None
                 metrics.CONNECTED.labels("outbox-relay").set(0)
                 if isinstance(e, pika.exceptions.ConnectionBlockedTimeout):

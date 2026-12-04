@@ -496,7 +496,7 @@ python -m pip install --user -r requirements.txt
 | 23 | 기능 플래그 실험 (묶음 없이 돈다) | `python experiment.py flags` |
 | 23 | 카나리 비율 손으로 바꾸기 (묶음이 떠 있을 때. 초록에 5%) | `curl.exe -X PUT http://127.0.0.1:5530/_router/weights -H "Content-Type: application/json" -d '{\"blue\":95,\"green\":5}'` |
 | 23 | 묶음 내리기 (DB 볼륨과 이미지까지 지운다) | `python experiment.py --down` |
-| 24 | 시험 (단계 폴더 `s24_observe`에서. 이 단계 시험만. PostgreSQL과 RabbitMQ가 있어야 통합 시험이 돈다) | `python -m unittest test_observe_domain test_observe_infra test_observe_pg` |
+| 24 | 시험 (단계 폴더 `s24_observe`에서. 이 단계 시험만. PostgreSQL과 RabbitMQ가 있어야 통합 시험이 돈다. 경보 규칙 시험은 묶음과 같은 판의 `prom/prometheus` 이미지가 있어야 돈다) | `python -m unittest test_observe_domain test_observe_infra test_observe_pg test_observe_rules` |
 | 24 | 묶음 실험 (books-observe 묶음을 지우고 새로 만든다. 5540–5551번 포트를 쓴다. 결과는 `results.txt`) | `python experiment.py --reset check culprit sampling overhead where silent` |
 | 24 | 소진 속도 경보 실험 (약 40분. 묶음이 떠 있으면 그대로 쓴다) | `python experiment.py slo` |
 | 24 | 라벨 폭발 실험 (묶음 없이 돈다) | `python experiment.py cardinality` |

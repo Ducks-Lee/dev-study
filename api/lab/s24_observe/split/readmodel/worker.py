@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 import pika
 
 from split.events.envelope import BadEvent, strict_v2_reader, upcast
-from split.kernel.reconnect import EXIT_GAVE_UP, GaveUp, Reconnect
+from split.kernel.reconnect import EXIT_GAVE_UP, HEALTHY_AFTER, GaveUp, Reconnect
 from split.observe import metrics, tracing
 from .repo_pg import PgBoard
 
@@ -115,14 +115,18 @@ class Consumer(threading.Thread):
                 declare(ch, self.queue, self.keys)
                 ch.basic_qos(prefetch_count=self.prefetch)
                 self.ready.set()
-                self.reconnect.healthy()          # 선언까지 끝났으면 정상으로 본다(기다림을 처음으로)
                 metrics.CONNECTED.labels(self.name).set(1)
+                connected_at = time.monotonic()
                 for method, props, body in ch.consume(self.queue, inactivity_timeout=0.2):
                     if self.stop_event.is_set():
                         break
                     if method is None:
+                        # 할 일이 없다. 오류 없이 HEALTHY_AFTER 초 붙어 있었으면 실패 수를 처음으로(선언만으로는 되돌리지 않는다)
+                        if time.monotonic() - connected_at >= HEALTHY_AFTER:
+                            self.reconnect.healthy()
                         continue
                     self._one(ch, method, props, body)
+                    self.reconnect.healthy()      # 메시지 하나를 처리했다
             except _LoseAck:
                 # 연결을 그냥 닫는다. ack 하지 않은 메시지(미리 받아 둔 것 포함)는 브로커가 다시 준다
                 self.stats.add("lost_ack")
@@ -248,14 +252,21 @@ def watch_dead_letters(amqp_url: str, queue: str, every: float = 5.0) -> threadi
     return th
 
 
-def supervise(workers, every: float = 1.0, sleep=time.sleep) -> int:
-    """소비자 하나라도 다시 붙기를 포기하면 나머지를 멈추고 EXIT_GAVE_UP 을, 모두 그냥 끝나면 0 을 돌려준다(main 이 종료 코드로 쓴다)."""
+def supervise(workers, every: float = 1.0, sleep=time.sleep, join_timeout: float = 10.0) -> int:
+    """소비자 하나라도 다시 붙기를 포기하면 EXIT_GAVE_UP 을, 모두 그냥 끝나면 0 을 돌려준다(main 이 종료 코드로 쓴다).
+
+    포기한 소비자가 있으면 나머지에 멈춤을 요청하고 소비자마다 join_timeout 초까지만 기다린다. 정리가 끝났다고 보장하지는 않는다.
+    그래도 살아 있는 소비자(처리 중에 막힘)는 로그에 남긴다. 소비자는 데몬 스레드라 main 이 끝나면 프로세스와 함께 끝난다.
+    그때 ack 하지 않은 메시지는 브로커가 다시 준다."""
     while True:
         if any(w.gave_up for w in workers):
             for w in workers:
                 w.stop()
             for w in workers:
-                w.join(timeout=10)
+                w.join(timeout=join_timeout)
+            alive = [w for w in workers if w.is_alive()]
+            if alive:
+                log.error("멈춤을 요청했지만 %.0f초 안에 끝나지 않은 소비자 %d개(프로세스와 함께 끝난다)", join_timeout, len(alive))
             return EXIT_GAVE_UP
         if not any(w.is_alive() for w in workers):
             return 0

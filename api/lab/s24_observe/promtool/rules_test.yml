@@ -1,0 +1,117 @@
+# 24단계 경보 규칙 시험(promtool test rules). 규칙의 경계(나쁜 비율 > 7.2%, 5분 요청 >= 100, 지속 조건 for)를 Prometheus 가 실제로 계산해 확인한다.
+# 돌리기: python -m unittest test_observe_rules (Docker 의 prom/prometheus 이미지 안 promtool 을 쓴다)
+# increase() 는 창 끝까지 늘려 어림하므로 정확히 99·100개 경계는 도메인 시험(test_observe_domain)에서 본다. 여기서는 95개와 105개로 본다
+rule_files:
+- /rules/rules-slo.yml
+- /rules/rules-messaging.yml
+evaluation_interval: 1s
+tests:
+- name: '큰 장애 경보: 분당 100개 중 10% 실패면 울린다'
+  interval: 15s
+  input_series:
+  - series: http_server_request_duration_seconds_count{service="rental",code="201"}
+    values: 0+22.5x80
+  - series: http_server_request_duration_seconds_count{service="rental",code="500"}
+    values: 0+2.5x80
+  - series: http_server_request_duration_seconds_bucket{service="rental",le="1.0",code="201"}
+    values: 0+22.5x80
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: RentalBurnCritical
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations: &id001
+        summary: '큰 장애: 오류 예산 소진 속도 14.4배 넘음(5m 와 1m 둘 다, 5분 요청 100개 이상)'
+- name: '큰 장애 경보: 7.0% 실패(기준 7.2% 아래)면 울리지 않는다'
+  interval: 15s
+  input_series:
+  - series: http_server_request_duration_seconds_count{service="rental",code="201"}
+    values: 0+232.5x80
+  - series: http_server_request_duration_seconds_count{service="rental",code="500"}
+    values: 0+17.5x80
+  - series: http_server_request_duration_seconds_bucket{service="rental",le="1.0",code="201"}
+    values: 0+232.5x80
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: RentalBurnCritical
+    exp_alerts: []
+- name: '큰 장애 경보: 7.5% 실패면 울린다'
+  interval: 15s
+  input_series:
+  - series: http_server_request_duration_seconds_count{service="rental",code="201"}
+    values: 0+231.25x80
+  - series: http_server_request_duration_seconds_count{service="rental",code="500"}
+    values: 0+18.75x80
+  - series: http_server_request_duration_seconds_bucket{service="rental",le="1.0",code="201"}
+    values: 0+231.25x80
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: RentalBurnCritical
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations: *id001
+- name: '큰 장애 경보: 5분 요청 약 105개(분당 21개, 그중 실패 3개, 약 14%)면 따진다'
+  interval: 15s
+  input_series:
+  - series: http_server_request_duration_seconds_count{service="rental",code="201"}
+    values: 0+4.5x80
+  - series: http_server_request_duration_seconds_count{service="rental",code="500"}
+    values: 0+0.75x80
+  - series: http_server_request_duration_seconds_bucket{service="rental",le="1.0",code="201"}
+    values: 0+4.5x80
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: RentalBurnCritical
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations: *id001
+- name: '큰 장애 경보: 5분 요청 약 95개(분당 19개, 그중 실패 3개, 약 16%)면 따지지 않는다'
+  interval: 15s
+  input_series:
+  - series: http_server_request_duration_seconds_count{service="rental",code="201"}
+    values: 0+4x80
+  - series: http_server_request_duration_seconds_count{service="rental",code="500"}
+    values: 0+0.75x80
+  - series: http_server_request_duration_seconds_bucket{service="rental",le="1.0",code="201"}
+    values: 0+4x80
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: RentalBurnCritical
+    exp_alerts: []
+- name: 다시 붙기 포기 경보는 지속 조건 없이 바로 울린다
+  interval: 15s
+  input_series:
+  - series: amqp_gave_up{component="outbox-relay"}
+    values: 0 0 1 1
+  alert_rule_test:
+  - eval_time: 15s
+    alertname: AmqpGaveUp
+    exp_alerts: []
+  - eval_time: 30s
+    alertname: AmqpGaveUp
+    exp_alerts:
+    - exp_labels:
+        severity: page
+        component: outbox-relay
+      exp_annotations:
+        summary: 브로커 다시 붙기를 포기하고 멈췄다(원인을 고친 뒤 다시 띄운다)
+- name: '발행 막힘 경보는 5초 넘게 이어져야 울린다(for: 5s)'
+  interval: 1s
+  input_series:
+  - series: amqp_blocked{component="outbox-relay"}
+    values: 0 1 1 1 1 1 1 1 1 1
+  alert_rule_test:
+  - eval_time: 3s
+    alertname: AmqpPublishBlocked
+    exp_alerts: []
+  - eval_time: 7s
+    alertname: AmqpPublishBlocked
+    exp_alerts:
+    - exp_labels:
+        severity: page
+        component: outbox-relay
+      exp_annotations:
+        summary: 브로커가 발행을 막고 있다(메모리·디스크 경보) 또는 발행 확인이 5초 넘게 오지 않는다

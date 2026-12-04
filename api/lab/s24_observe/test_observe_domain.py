@@ -76,7 +76,7 @@ class MultiWindow(unittest.TestCase):
         self.assertIsNone(slo.detection_time(slo.CRITICAL_RULE, 0.04, 0.995))
 
     def test_critical_rule_also_pages_three_minute_spike(self):
-        # 대가: 3분 100% 튐도 5분 창 평균 120배라 울린다(1시간 규칙은 6.7배라 울리지 않는다). 숨기지 않고 시험으로 둔다
+        # 대가: 3분 100% 튐도 5분 창 평균 120배라 울린다(1시간 규칙은 200 x 3/60 = 10배라 울리지 않는다). 숨기지 않고 시험으로 둔다
         s = self.series(3, 120, 1.0)
         self.assertTrue(slo.firing(slo.CRITICAL_RULE, s, 120 * 60.0, 0.995))
         self.assertFalse(slo.firing(self.FAST, s, 120 * 60.0, 0.995))
@@ -87,6 +87,18 @@ class MultiWindow(unittest.TestCase):
         self.assertFalse(slo.firing(slo.CRITICAL_RULE, s, 120 * 60.0, 0.995))
         unguarded = slo.Rule("no-guard", 300, 60, 14.4)
         self.assertTrue(slo.firing(unguarded, s, 120 * 60.0, 0.995))
+
+    def test_boundaries_match_rule_files(self):
+        # 규칙 파일과 같은 경계: 나쁜 비율이 정확히 7.2%(소진 14.4배)면 울리지 않고, 넘으면 울린다. 요청 수는 100개 이상이어야 한다
+        rule = slo.Rule("edge", 300, 60, 14.4, min_requests=100)
+
+        def five_minutes(total, bad):
+            # 5분 동안 1분마다 같은 양(마지막 1분 창에도 같은 비율)
+            return [((m + 1) * 60.0, (total - bad) / 5, total / 5) for m in range(5)]
+        self.assertFalse(slo.firing(rule, five_minutes(1000, 72), 300.0, 0.995))     # 정확히 7.2%
+        self.assertTrue(slo.firing(rule, five_minutes(1000, 73), 300.0, 0.995))      # 7.3%
+        self.assertFalse(slo.firing(rule, five_minutes(99, 20), 300.0, 0.995))       # 99개: 따지지 않음
+        self.assertTrue(slo.firing(rule, five_minutes(100, 20), 300.0, 0.995))       # 100개: 따짐
 
     def test_compress_keeps_burn_and_scales_windows(self):
         r = slo.compress(self.FAST, 60)

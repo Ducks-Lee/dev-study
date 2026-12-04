@@ -37,7 +37,7 @@ groups:
         labels: {severity: page}
         annotations: {summary: "오류 예산 소진 속도 14.4배 넘음(1h 와 5m 둘 다)"}
       - alert: RentalBurnCritical
-        # 큰 장애를 몇 분 안에 알린다(20% 실패면 약 1.8분). 대가: 3분짜리 100% 튐에도 울린다(실험 4).
+        # 큰 장애를 몇 분 안에 알린다(20% 실패면 이상적으로 약 1.8분. 요청률 일정, 기록 충분, 긁기·규칙 계산 간격 빼고). 대가: 3분짜리 100% 튐에도 울린다(실험 4).
         # 5분에 요청이 100개 미만이면 한두 개 실패로 울리지 않게 따지지 않는다(그때는 1시간 규칙이 맡는다)
         expr: |
           rental:error_ratio:rate5m > (14.4 * 0.005) and rental:error_ratio:rate1m > (14.4 * 0.005)

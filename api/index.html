@@ -1893,8 +1893,8 @@
 </tr>
 <tr>
 <td>24</td>
-<td>시험 (단계 폴더 <code>s24_observe</code>에서. 이 단계 시험만. PostgreSQL과 RabbitMQ가 있어야 통합 시험이 돈다)</td>
-<td><code>python -m unittest test_observe_domain test_observe_infra test_observe_pg</code></td>
+<td>시험 (단계 폴더 <code>s24_observe</code>에서. 이 단계 시험만. PostgreSQL과 RabbitMQ가 있어야 통합 시험이 돈다. 경보 규칙 시험은 묶음과 같은 판의 <code>prom/prometheus</code> 이미지가 있어야 돈다)</td>
+<td><code>python -m unittest test_observe_domain test_observe_infra test_observe_pg test_observe_rules</code></td>
 </tr>
 <tr>
 <td>24</td>

@@ -44,6 +44,7 @@ MODULE_KINDS = {
     "test_events_broker": PG,
     "test_changes_domain": UNIT, "test_changes_pg": PG,  # 23단계
     "test_observe_domain": UNIT, "test_observe_infra": UNIT, "test_observe_pg": PG,  # 24단계
+    "test_observe_rules": CONTRACT,  # 24단계: 경보 규칙을 promtool 로(Docker 이미지 안)
     "test_auth_service": APP, "test_payment_service": APP, "test_payment_gateway": APP,
     "test_api": API, "test_cache_api": API, "test_pagination_api": API, "test_versioning": API, "test_payment_api": API,
     "test_request_id": API, "test_security_http": API, "test_access_matrix": API,
