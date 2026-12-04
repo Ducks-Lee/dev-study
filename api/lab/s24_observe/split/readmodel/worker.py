@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 import pika
 
 from split.events.envelope import BadEvent, strict_v2_reader, upcast
-from split.kernel.reconnect import Reconnect
+from split.kernel.reconnect import EXIT_GAVE_UP, GaveUp, Reconnect
 from split.observe import metrics, tracing
 from .repo_pg import PgBoard
 
@@ -98,6 +98,7 @@ class Consumer(threading.Thread):
         self.stats = stats or Stats()
         self.stop_event = threading.Event()
         self.ready = threading.Event()
+        self.gave_up = False
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -128,7 +129,13 @@ class Consumer(threading.Thread):
             except pika.exceptions.AMQPError as e:
                 metrics.CONNECTED.labels(self.name).set(0)
                 metrics.RECONNECTS.labels(self.name).inc()
-                wait = self.reconnect.failed()
+                try:
+                    wait = self.reconnect.failed()
+                except GaveUp as g:
+                    self.gave_up = True
+                    metrics.GAVE_UP.labels(self.name).set(1)
+                    log.error("소비자 멈춤(%s): 마지막 오류 %s", g, type(e).__name__)
+                    return
                 log.warning("브로커 연결 실패(연속 %d번), %.2f초 뒤 다시: %s", self.reconnect.failures, wait, type(e).__name__)
                 self.stop_event.wait(wait)
             finally:
@@ -241,6 +248,20 @@ def watch_dead_letters(amqp_url: str, queue: str, every: float = 5.0) -> threadi
     return th
 
 
+def supervise(workers, every: float = 1.0, sleep=time.sleep) -> int:
+    """소비자 하나라도 다시 붙기를 포기하면 나머지를 멈추고 EXIT_GAVE_UP 을, 모두 그냥 끝나면 0 을 돌려준다(main 이 종료 코드로 쓴다)."""
+    while True:
+        if any(w.gave_up for w in workers):
+            for w in workers:
+                w.stop()
+            for w in workers:
+                w.join(timeout=10)
+            return EXIT_GAVE_UP
+        if not any(w.is_alive() for w in workers):
+            return 0
+        sleep(every)
+
+
 def main() -> None:
     from psycopg_pool import ConnectionPool
 
@@ -264,12 +285,15 @@ def main() -> None:
     board = PgBoard(pool, mode)
     board.ensure_schema()
     workers = [Consumer(secret("READMODEL_AMQP_URL_FILE"), queue, board, reader=reader, name=f"consumer-{i}",
-                        reconnect=Reconnect(mode=os.environ.get("READMODEL_RECONNECT", "backoff"))) for i in range(n)]
+                        reconnect=Reconnect.from_setting(os.environ.get("READMODEL_RECONNECT", "backoff"),
+                                                         os.environ.get("READMODEL_RECONNECT_MAX"))) for i in range(n)]
     watch_dead_letters(secret("READMODEL_AMQP_URL_FILE"), queue)
     for w in workers:
         w.start()
-    for w in workers:
-        w.join()
+    code = supervise(workers)
+    if code:
+        log.error("소비자가 다시 붙기를 포기해 프로세스를 끝낸다(종료 코드 %d)", code)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,16 @@
 # 24단계 실험용: 위 규칙의 창을 30배 줄인 것(1시간 → 120초, 5분 → 10초, 6시간 → 720초, 30분 → 60초)
+# 큰 장애 규칙(5분·1분)은 10초·3초다. 1분을 30배 줄이면 2초인데, 1초 긁기로는 2초 창에 표본이 하나만 들 때가 있어 3초(실제 1.5분)로 넓혔다.
+# 짧은 창은 "지금도 나쁜가"만 보므로 울리는 때는 긴 창(10초)이 정한다. 꺼지는 때는 실제 규칙보다 약 30초(실제 시간) 늦을 수 있다
 # 실험 4 의 가짜 부하(split/observe/sim.py, service="slisim")만 본다. 기준 속도(14.4, 6)와 한 창 경보 기준(5%)은 그대로다
 # 요청이 하나도 없는 창은 0 으로 나눠 NaN 이 되고, NaN 은 어떤 비교도 거짓이라 경보가 울리지 않는다(요청이 없으면 예산도 쓰지 않는다).
 groups:
   - name: slisim-sli
     rules:
+      - record: slisim:error_ratio:rate3s
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{service="slisim"}[3s]))
+           - (sum(rate(http_server_request_duration_seconds_bucket{service="slisim",le="1.0",code!~"5.."}[3s])) or vector(0)))
+          / sum(rate(http_server_request_duration_seconds_count{service="slisim"}[3s]))
       - record: slisim:error_ratio:rate10s
         expr: |
           (sum(rate(http_server_request_duration_seconds_count{service="slisim"}[10s]))
@@ -30,6 +37,17 @@ groups:
         expr: slisim:error_ratio:rate120s > (14.4 * 0.005) and slisim:error_ratio:rate10s > (14.4 * 0.005)
         labels: {severity: page}
         annotations: {summary: "오류 예산 소진 속도 14.4배 넘음(120s 와 10s 둘 다)"}
+      - alert: SimBurnCritical
+        expr: |
+          slisim:error_ratio:rate10s > (14.4 * 0.005) and slisim:error_ratio:rate3s > (14.4 * 0.005)
+          and sum(increase(http_server_request_duration_seconds_count{service="slisim"}[10s])) >= 100
+        labels: {severity: page}
+        annotations: {summary: "큰 장애: 소진 속도 14.4배 넘음(10s 와 3s 둘 다, 10초 요청 100개 이상)"}
+      - alert: SimBurnCriticalNoGuard
+        # 비교용: 최소 요청 수 없이. 요청이 적을 때 실패 하나로 울리는지 본다
+        expr: slisim:error_ratio:rate10s > (14.4 * 0.005) and slisim:error_ratio:rate3s > (14.4 * 0.005)
+        labels: {severity: page}
+        annotations: {summary: "비교용 큰 장애 규칙(최소 요청 수 없음)"}
       - alert: SimBurnSlow
         expr: slisim:error_ratio:rate720s > (6 * 0.005) and slisim:error_ratio:rate60s > (6 * 0.005)
         labels: {severity: page}

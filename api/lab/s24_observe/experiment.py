@@ -870,27 +870,30 @@ def cardinality() -> None:
 FACTOR = 30
 
 
-def sim(bad: float, rate: float = 50.0) -> None:
-    httpx.post(f"{SIM}/mode", json={"bad": bad, "rate": rate}, timeout=5).raise_for_status()
+def sim(bad: float, rate: float = 50.0, random_: bool = False) -> None:
+    httpx.post(f"{SIM}/mode", json={"bad": bad, "rate": rate, "random": 1 if random_ else 0}, timeout=5).raise_for_status()
 
 
 def slo() -> None:
-    """30배 줄인 규칙(rules-slo-fast.yml). 큰 장애, 짧은 튐, 느린 새기를 차례로, 사이에 긴 창(720초)보다 긴 정상 구간을 둔다."""
+    """30배 줄인 규칙(rules-slo-fast.yml). 큰 장애, 짧은 튐, 느린 새기를 차례로, 사이에 긴 창(720초)보다 긴 정상 구간을 둔다.
+    마지막에 한산한 시간(초당 1개, 0.5% 무작위 실패)을 두어 큰 장애 규칙이 실패 하나로 울리는지(최소 요청 수가 있을 때와 없을 때) 본다."""
     compose("--profile", "slo", "up", "-d", "slisim")
     time.sleep(3)
     sim(0.0)
     objective = 0.995
-    fast, slow_ = (SLO.compress(r, FACTOR) for r in SLO.DEFAULT_RULES[:2])
-    plan = [("정상(채우기)", 0.0, 130), ("느린 새기: 4% 실패", 0.04, 600), ("정상", 0.0, 730),
-            ("큰 장애: 20% 실패", 0.20, 90), ("정상", 0.0, 730),
-            ("짧은 튐: 100% 실패", 1.00, 6), ("정상", 0.0, 60)]
-    settings = {"압축": f"{FACTOR}배", "초당 요청": 50, "긁기": "1초", "규칙 계산": "1초",
-                "단계": [(n, b, s) for n, b, s in plan]}
+    fast, slow_, crit = (SLO.compress(r, FACTOR) for r in (*SLO.DEFAULT_RULES[:2], SLO.CRITICAL_RULE))
+    # (이름, 나쁜 비율, 초, 초당 요청, 무작위 실패)
+    plan = [("정상(채우기)", 0.0, 130, 50, False), ("느린 새기: 4% 실패", 0.04, 600, 50, False), ("정상", 0.0, 730, 50, False),
+            ("큰 장애: 20% 실패", 0.20, 90, 50, False), ("정상", 0.0, 730, 50, False),
+            ("짧은 튐: 100% 실패", 1.00, 6, 50, False), ("정상", 0.0, 60, 50, False),
+            ("한산한 시간: 초당 1개, 0.5% 무작위 실패", 0.005, 300, 1, True), ("정상", 0.0, 30, 50, False)]
+    settings = {"압축": f"{FACTOR}배", "초당 요청": "50(한산한 시간 1)", "긁기": "1초", "규칙 계산": "1초",
+                "단계": [(n, b, s, r) for n, b, s, r, _ in plan]}
     lines = header("slo", settings)
     marks = []
     t_start = time.time()
-    for name, bad, secs in plan:
-        sim(bad)
+    for name, bad, secs, rate, rand in plan:
+        sim(bad, rate, rand)
         marks.append((name, bad, time.time(), secs))
         print(f"  {time.strftime('%H:%M:%S')} {name} {secs}초", flush=True)
         time.sleep(secs)
@@ -905,15 +908,18 @@ def slo() -> None:
         lines.append(f"[{name}] 소진 속도 {burn:.0f}배, {secs}초(실제 시간으로 {secs * FACTOR / 60:.0f}분)")
         pf = SLO.detection_time(fast, bad, objective)
         ps = SLO.detection_time(slow_, bad, objective)
-        lines.append(f"  계산으로 예상한 울림: 빠른 규칙 {'안 울림' if pf is None or pf > secs else f'{pf:.1f}초'}, "
-                     f"느린 규칙 {'안 울림' if ps is None or ps > secs else f'{ps:.1f}초'}")
+        pc = SLO.detection_time(crit, bad, objective)
+        shown = lambda p: '안 울림' if p is None or p > secs else f'{p:.1f}초'
+        lines.append(f"  계산으로 예상한 울림(고르게 흩은 실패, 요청 수 충분): 빠른 규칙 {shown(pf)}, 느린 규칙 {shown(ps)}, "
+                     f"큰 장애 규칙 {shown(pc)}")
         rel0 = t0 - t_start
-        for alert in ("SimBurnFast", "SimBurnSlow", "SimErrorRatioHigh"):
+        for alert in ("SimBurnFast", "SimBurnSlow", "SimBurnCritical", "SimBurnCriticalNoGuard", "SimErrorRatioHigh"):
             hits = [(a - rel0, b - rel0) for a, b in spans.get(alert, []) if rel0 - 1 <= a <= rel0 + secs + 60]
             if hits:
                 a, b = hits[0]
+                more = f", 이 단계에서 모두 {len(hits)}번 울림" if len(hits) > 1 else ""
                 lines.append(f"  {alert}: 시작 뒤 {a:.0f}초에 울림, {b:.0f}초까지(끝난 뒤 {b - secs:.0f}초에 꺼짐)"
-                             f" = 실제 시간 {a * FACTOR / 60:.1f}분")
+                             f" = 실제 시간 {a * FACTOR / 60:.1f}분{more}")
             else:
                 lines.append(f"  {alert}: 안 울림")
     # 정상 구간에 울린 것(거짓 경보)
@@ -922,9 +928,9 @@ def slo() -> None:
         for a, b in hits:
             if any(q0 + 60 < a < q1 for q0, q1 in quiet):
                 lines.append(f"정상 구간에 울림: {alert} {a:.0f}–{b:.0f}초")
-    budget_used = prom_value('1 - (sum(increase(http_server_request_duration_seconds_bucket{service="slisim",le="1.0",code!~"5.."}[45m]))'
-                             ' / sum(increase(http_server_request_duration_seconds_count{service="slisim"}[45m])))')
-    lines.append(f"실험 전체(45분 창)의 나쁜 비율 {budget_used * 100:.2f}% = 이 창을 30일로 볼 때 오류 예산의 {budget_used / 0.005 * 100:.0f}%")
+    budget_used = prom_value('1 - (sum(increase(http_server_request_duration_seconds_bucket{service="slisim",le="1.0",code!~"5.."}[50m]))'
+                             ' / sum(increase(http_server_request_duration_seconds_count{service="slisim"}[50m])))')
+    lines.append(f"실험 전체(50분 창)의 나쁜 비율 {budget_used * 100:.2f}% = 이 창을 30일로 볼 때 오류 예산의 {budget_used / 0.005 * 100:.0f}%")
     compose("--profile", "slo", "stop", "slisim", check=False)
     write_section("slo", lines)
 

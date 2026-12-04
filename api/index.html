@@ -329,17 +329,17 @@
 </tr>
 <tr>
 <td>25</td>
-<td>대규모 시스템 설계 사례</td>
+<td><a href="25-capstone.html">3부 마무리 과제: 전국 도서관 통합 대여 서비스 설계</a></td>
 <td>전국 도서관 통합 서비스로 커진다</td>
-<td>사례 정리 + 설계 연습</td>
-<td>시작 전</td>
+<td>규모 어림 계산, 구조 그림, 결정 기록, 두 회차 검토, 45분 설명 연습</td>
+<td>문제와 채점 기준 준비(풀이는 직접)</td>
 </tr>
 <tr>
 <td>마지막</td>
-<td>나만의 API 설계 가이드</td>
-<td></td>
-<td></td>
-<td>시작 전</td>
+<td><a href="99-my-api-guide.html">나만의 API 설계 가이드</a></td>
+<td>새 API를 만들 때 쓸 나만의 선택 기준과 점검 목록</td>
+<td>직접 채우는 틀</td>
+<td>틀 준비(직접 채우기)</td>
 </tr>
 </tbody>
 </table>
@@ -840,7 +840,7 @@
 </tr>
 <tr>
 <td>5551</td>
-<td>24단계 실험 4의 가짜 부하 조정 주소(<code>slo</code> 프로필로만 뜬다). <code>POST /mode {"bad": 0.2}</code></td>
+<td>24단계 실험 4의 가짜 부하 조정 주소(<code>slo</code> 프로필로만 뜬다). <code>POST /mode {"bad": 0.2, "rate": 50, "random": 0}</code></td>
 </tr>
 <tr>
 <td>6390</td>
@@ -1975,7 +1975,7 @@
 <li>21단계는 20단계 폴더를 복사해 나눈 서비스(<code>split/</code>)를 키웠다. 포인트 서비스(<code>split/points/</code>: 도메인 <code>domain.py</code>, 응용 <code>service.py</code>, 표현 <code>app.py</code>, 인프라 <code>repo_pg.py</code>, <code>repo_memory.py</code>)를 새로 두었다. 대여 서비스에는 사가 규칙(<code>split/rental/saga.py</code>, 도메인), 조정자(<code>saga_runner.py</code>, 응용), 대사(<code>reconcile.py</code>, 응용), 포인트 서비스 클라이언트(<code>points_http.py</code>, 인프라)를 더했고, 결제 서비스에는 키 닫기, 환불, 대사를 더했다. 장애 주입(<code>split/kernel/faults.py</code>)은 환경 변수 <code>BOOKS_CRASH</code>로 정한 지점에서 프로세스를 바로 끝낸다. 대여 만들기는 <code>Idempotency-Key</code>(선택)와 부분 고유 인덱스로 두 번 만들지 않는다. 대여료가 있는 대여는 202와 상태 필드(<code>pending_payment</code> → <code>confirmed</code>/<code>cancelled</code>)로 답한다. 묶음(<code>split/compose.yml</code>, 프로젝트 이름 <code>books-consist</code>)은 20단계 묶음에 포인트 서비스를 더했고, PostgreSQL 한 대 안에 DB 넷, 계정 넷을 둔다. 하나로 된 서버(<code>layered/</code>)와 부하 묶음(<code>load/</code>)은 쓰지 않는다.</li>
 <li>22단계는 21단계 폴더를 복사해 나눈 서비스(<code>split/</code>)를 키웠다. 이벤트 봉투(<code>split/events/envelope.py</code>, 도메인)와 읽기 모델 서비스(<code>split/readmodel/</code>: 도메인 <code>domain.py</code>, 인프라 <code>repo_pg.py</code>, 응용과 인프라 <code>worker.py</code>)를 새로 두었다. 대여 서비스는 대여마다 판 번호를 올려 이벤트에 순번과 상태를 싣고, outbox를 이벤트 목록으로 내준다(<code>GET /internal/admin/events</code>, 관리 토큰). 18단계 캐시 무효화를 아웃박스로 옮기느라 하나로 된 서버(<code>layered/</code>)의 <code>services.py</code>, <code>pg_repo.py</code>, <code>memory_repo.py</code>, <code>ports.py</code>도 고치고 <code>cache_outbox.py</code>와 마이그레이션 0011을 더했다. 묶음(<code>split/compose.yml</code>, 프로젝트 이름 <code>books-events</code>)은 21단계 묶음에 읽기 모델 서비스와 그 DB를 더했다.</li>
 <li>23단계는 22단계 폴더를 복사해 표 구조 바꾸기를 재는 작은 회원 서비스(<code>changes/</code>)를 새로 두었다. 표 구조 단계와 앱 판이 같이 돌아도 되는지 판단(<code>changes/plan.py</code>)과 카나리 상태 기계(<code>changes/canary.py</code>)는 도메인, 표 구조 바꾸기와 <code>lock_timeout</code> 다시 하기, 나눠 채우기(<code>changes/schema.py</code>)는 인프라, 회원 서비스(<code>changes/app.py</code>, 판은 <code>APP_VERSION</code> v1–v4)와 프록시(<code>changes/router.py</code>)는 표현이다. 16단계 기능 스위치 파일에 회원별 규칙(비율, 지정 회원, 끄기 목록)을 더했다(도메인 <code>layered/rollout.py</code>, 인프라 <code>layered/flags.py</code>의 <code>enabled_for</code>). 나눈 서비스(<code>split/</code>)와 하나로 된 서버의 다른 부분은 22단계 그대로이고 실험에 쓰지 않는다. 복사해 온 <code>split/compose.yml</code>은 프로젝트 이름(<code>books-events</code>)과 포트(5520–5528)가 22단계와 같으므로 22단계 묶음과 함께 띄우지 않는다. 묶음(<code>changes/compose.yml</code>, 프로젝트 이름 <code>books-changes</code>)의 비밀 값은 <code>changes/secrets/</code>에 실행 때 만든다.</li>
-<li>24단계는 23단계 폴더를 복사해 나눈 서비스(<code>split/</code>)에 관측을 붙였다. 서비스 수준 목표와 소진 속도 계산(<code>split/observe/slo.py</code>)과 브로커에 다시 붙을 때 기다리는 시간(<code>split/kernel/reconnect.py</code>)은 도메인, 추적 설정과 메시지 머리글로 추적 잇기(<code>split/observe/tracing.py</code>), 지표 정의(<code>split/observe/metrics.py</code>), outbox의 추적 문맥 칸(<code>split/rental/repo_pg.py</code>), 중계의 막힘 시간 제한(<code>split/rental/outbox_relay.py</code>)은 인프라, 요청 지표 미들웨어와 <code>/metrics</code>(<code>metrics.install</code>)는 표현이다. 도메인 코드(<code>rental/domain.py</code>, <code>saga.py</code> 등)는 추적과 지표를 모른다. 수집기, Prometheus 규칙은 <code>split/observe-config/</code>에 있다. 묶음(<code>split/compose.yml</code>, 프로젝트 이름 <code>books-observe</code>)의 비밀 값은 <code>split/secrets/</code>에 실행 때 만든다. 23단계의 회원 서비스(<code>changes/</code>)는 복사만 했고 쓰지 않는다.</li>
+<li>24단계는 23단계 폴더를 복사해 나눈 서비스(<code>split/</code>)에 관측을 붙였다. 서비스 수준 목표와 소진 속도 계산(<code>split/observe/slo.py</code>)과 브로커에 다시 붙을 때 기다리는 시간과 연속 실패 횟수 상한(<code>split/kernel/reconnect.py</code>)은 도메인, 추적 설정과 메시지 머리글로 추적 잇기(<code>split/observe/tracing.py</code>), 지표 정의(<code>split/observe/metrics.py</code>), outbox의 추적 문맥 칸(<code>split/rental/repo_pg.py</code>), 중계의 막힘 시간 제한(<code>split/rental/outbox_relay.py</code>)은 인프라, 요청 지표 미들웨어와 <code>/metrics</code>(<code>metrics.install</code>)는 표현이다. 도메인 코드(<code>rental/domain.py</code>, <code>saga.py</code> 등)는 추적과 지표를 모른다. 수집기, Prometheus 규칙은 <code>split/observe-config/</code>에 있다. 묶음(<code>split/compose.yml</code>, 프로젝트 이름 <code>books-observe</code>)의 비밀 값은 <code>split/secrets/</code>에 실행 때 만든다. 23단계의 회원 서비스(<code>changes/</code>)는 복사만 했고 쓰지 않는다.</li>
 <li>결과를 파일로 남길 때는 셸의 <code>&gt;</code> 대신 <code>--out</code>을 쓴다. Windows PowerShell 5.1에서 <code>&gt;</code>로 저장하면 파일이 UTF-16으로 저장될 수 있다.</li>
 </ul>
 </section>

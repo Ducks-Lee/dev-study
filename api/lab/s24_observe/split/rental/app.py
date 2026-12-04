@@ -420,7 +420,8 @@ def build_from_env() -> FastAPI:
         relay = OutboxRelay(pool, _secret("RENTAL_AMQP_URL_FILE"), crash=faults,
                             partitions=int(env("RENTAL_EVENT_PARTITIONS", "0")),
                             blocked_timeout=None if blocked == "off" else float(blocked),
-                            reconnect=Reconnect(mode=env("RENTAL_AMQP_RECONNECT", "backoff")))
+                            reconnect=Reconnect.from_setting(env("RENTAL_AMQP_RECONNECT", "backoff"),
+                                                             os.environ.get("RENTAL_AMQP_RECONNECT_MAX")))
         relay.start()
         # 24단계: 긁을 때마다 잰다(중계 스레드가 막혀 있어도). DB 를 읽지 못하면 NaN(경보 OutboxAgeUnknown)
         obs_metrics.outbox_gauges(_safe(repo.oldest_unsent_age), relay.publish_wait)

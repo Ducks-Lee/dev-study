@@ -124,8 +124,8 @@ API를 설계하고 운영할 때 여러 방식 중 하나를 고르고, 그 이
 | 22 | [이벤트 기반 설계](22-events.md) | 대여가 일어나면 여러 서비스가 각자 반응해야 한다 | 직접 실험 + 사례 | 정리 완료 |
 | 23 | [운영 중 변경](23-changes.md) | 서비스를 멈추지 않고 DB 구조를 바꾸고 새 기능을 일부 사용자에게만 연다 | 직접 실험 + 사례 | 정리 완료 |
 | 24 | [관측과 서비스 수준 목표](24-observe.md) | 여러 서비스 중 어디가 느린지 찾고, "얼마나 안정적이어야 하는가"를 숫자로 정한다 | 직접 실험 + 사례 | 정리 완료 |
-| 25 | 대규모 시스템 설계 사례 | 전국 도서관 통합 서비스로 커진다 | 사례 정리 + 설계 연습 | 시작 전 |
-| 마지막 | 나만의 API 설계 가이드 | | | 시작 전 |
+| 25 | [3부 마무리 과제: 전국 도서관 통합 대여 서비스 설계](25-capstone.md) | 전국 도서관 통합 서비스로 커진다 | 규모 어림 계산, 구조 그림, 결정 기록, 두 회차 검토, 45분 설명 연습 | 문제와 채점 기준 준비(풀이는 직접) |
+| 마지막 | [나만의 API 설계 가이드](99-my-api-guide.md) | 새 API를 만들 때 쓸 나만의 선택 기준과 점검 목록 | 직접 채우는 틀 | 틀 준비(직접 채우기) |
 
 23단계에서 새 버전을 일부 사용자에게만 열 때는, 중단할지 판단하는 지표(오류 비율, 응답 시간)가 필요하다. 이 지표는 15단계에서 기본 지표를 만들 때 함께 정한다.
 
@@ -259,7 +259,7 @@ DB는 단계마다 서버용과 시험용 두 개를 쓴다.
 | 5544, 5545, 5546, 5548 | 24단계 묶음의 대여 서비스, 결제 서비스, 가짜 결제 대행사, 포인트 서비스를 게이트웨이 없이 직접 부를 때. 5547은 응답을 잃게 할 수 있는 대여 입구(쓰지 않음), 5543은 비워 둔다 |
 | 5549 | 24단계 묶음의 Jaeger 화면(추적 찾기, `http://127.0.0.1:5549`) |
 | 5550 | 24단계 묶음의 Prometheus 화면(지표, 기록 규칙, 경보 `ALERTS`, `http://127.0.0.1:5550`) |
-| 5551 | 24단계 실험 4의 가짜 부하 조정 주소(`slo` 프로필로만 뜬다). `POST /mode {"bad": 0.2}` |
+| 5551 | 24단계 실험 4의 가짜 부하 조정 주소(`slo` 프로필로만 뜬다). `POST /mode {"bad": 0.2, "rate": 50, "random": 0}` |
 | 6390 | 18단계 api-lab Redis(`docker compose --profile cache up -d redis`로 필요할 때만 띄운다). 이 컴퓨터(127.0.0.1)에서만 접속한다. 계정 `api`(실습용 값), 기본 계정은 끈다. 키 이름은 환경마다 다르다(`books:<환경>:v1:`, 시험은 `library_s18_test`, 이 컴퓨터 실험은 `exp18`). db 폴더의 Redis(`lab-redis-1`)와 다른 컨테이너다 |
 | 5770 | 14단계 RabbitMQ(`docker compose --profile broker up -d rabbitmq`로 필요할 때만 띄운다). 이 컴퓨터(127.0.0.1)에서만 접속한다. 큐 이름은 환경마다 다르다(`notify.<환경>.jobs`, 환경 이름은 `BOOKS_NOTIFY_ENV`, 기본은 DB 이름. 시험과 실험은 `library_s14_test`). 22단계 시험은 `s22test.*` 큐, 이 컴퓨터 실험은 교환기 `s22exp.rental.events`와 `s22exp.*` 큐를 만들었다가 지운다 |
 
@@ -539,7 +539,7 @@ Windows 터미널에서 한글이 깨지면 먼저 `$env:PYTHONIOENCODING="utf-8
 - 21단계는 20단계 폴더를 복사해 나눈 서비스(`split/`)를 키웠다. 포인트 서비스(`split/points/`: 도메인 `domain.py`, 응용 `service.py`, 표현 `app.py`, 인프라 `repo_pg.py`, `repo_memory.py`)를 새로 두었다. 대여 서비스에는 사가 규칙(`split/rental/saga.py`, 도메인), 조정자(`saga_runner.py`, 응용), 대사(`reconcile.py`, 응용), 포인트 서비스 클라이언트(`points_http.py`, 인프라)를 더했고, 결제 서비스에는 키 닫기, 환불, 대사를 더했다. 장애 주입(`split/kernel/faults.py`)은 환경 변수 `BOOKS_CRASH`로 정한 지점에서 프로세스를 바로 끝낸다. 대여 만들기는 `Idempotency-Key`(선택)와 부분 고유 인덱스로 두 번 만들지 않는다. 대여료가 있는 대여는 202와 상태 필드(`pending_payment` → `confirmed`/`cancelled`)로 답한다. 묶음(`split/compose.yml`, 프로젝트 이름 `books-consist`)은 20단계 묶음에 포인트 서비스를 더했고, PostgreSQL 한 대 안에 DB 넷, 계정 넷을 둔다. 하나로 된 서버(`layered/`)와 부하 묶음(`load/`)은 쓰지 않는다.
 - 22단계는 21단계 폴더를 복사해 나눈 서비스(`split/`)를 키웠다. 이벤트 봉투(`split/events/envelope.py`, 도메인)와 읽기 모델 서비스(`split/readmodel/`: 도메인 `domain.py`, 인프라 `repo_pg.py`, 응용과 인프라 `worker.py`)를 새로 두었다. 대여 서비스는 대여마다 판 번호를 올려 이벤트에 순번과 상태를 싣고, outbox를 이벤트 목록으로 내준다(`GET /internal/admin/events`, 관리 토큰). 18단계 캐시 무효화를 아웃박스로 옮기느라 하나로 된 서버(`layered/`)의 `services.py`, `pg_repo.py`, `memory_repo.py`, `ports.py`도 고치고 `cache_outbox.py`와 마이그레이션 0011을 더했다. 묶음(`split/compose.yml`, 프로젝트 이름 `books-events`)은 21단계 묶음에 읽기 모델 서비스와 그 DB를 더했다.
 - 23단계는 22단계 폴더를 복사해 표 구조 바꾸기를 재는 작은 회원 서비스(`changes/`)를 새로 두었다. 표 구조 단계와 앱 판이 같이 돌아도 되는지 판단(`changes/plan.py`)과 카나리 상태 기계(`changes/canary.py`)는 도메인, 표 구조 바꾸기와 `lock_timeout` 다시 하기, 나눠 채우기(`changes/schema.py`)는 인프라, 회원 서비스(`changes/app.py`, 판은 `APP_VERSION` v1–v4)와 프록시(`changes/router.py`)는 표현이다. 16단계 기능 스위치 파일에 회원별 규칙(비율, 지정 회원, 끄기 목록)을 더했다(도메인 `layered/rollout.py`, 인프라 `layered/flags.py`의 `enabled_for`). 나눈 서비스(`split/`)와 하나로 된 서버의 다른 부분은 22단계 그대로이고 실험에 쓰지 않는다. 복사해 온 `split/compose.yml`은 프로젝트 이름(`books-events`)과 포트(5520–5528)가 22단계와 같으므로 22단계 묶음과 함께 띄우지 않는다. 묶음(`changes/compose.yml`, 프로젝트 이름 `books-changes`)의 비밀 값은 `changes/secrets/`에 실행 때 만든다.
-- 24단계는 23단계 폴더를 복사해 나눈 서비스(`split/`)에 관측을 붙였다. 서비스 수준 목표와 소진 속도 계산(`split/observe/slo.py`)과 브로커에 다시 붙을 때 기다리는 시간(`split/kernel/reconnect.py`)은 도메인, 추적 설정과 메시지 머리글로 추적 잇기(`split/observe/tracing.py`), 지표 정의(`split/observe/metrics.py`), outbox의 추적 문맥 칸(`split/rental/repo_pg.py`), 중계의 막힘 시간 제한(`split/rental/outbox_relay.py`)은 인프라, 요청 지표 미들웨어와 `/metrics`(`metrics.install`)는 표현이다. 도메인 코드(`rental/domain.py`, `saga.py` 등)는 추적과 지표를 모른다. 수집기, Prometheus 규칙은 `split/observe-config/`에 있다. 묶음(`split/compose.yml`, 프로젝트 이름 `books-observe`)의 비밀 값은 `split/secrets/`에 실행 때 만든다. 23단계의 회원 서비스(`changes/`)는 복사만 했고 쓰지 않는다.
+- 24단계는 23단계 폴더를 복사해 나눈 서비스(`split/`)에 관측을 붙였다. 서비스 수준 목표와 소진 속도 계산(`split/observe/slo.py`)과 브로커에 다시 붙을 때 기다리는 시간과 연속 실패 횟수 상한(`split/kernel/reconnect.py`)은 도메인, 추적 설정과 메시지 머리글로 추적 잇기(`split/observe/tracing.py`), 지표 정의(`split/observe/metrics.py`), outbox의 추적 문맥 칸(`split/rental/repo_pg.py`), 중계의 막힘 시간 제한(`split/rental/outbox_relay.py`)은 인프라, 요청 지표 미들웨어와 `/metrics`(`metrics.install`)는 표현이다. 도메인 코드(`rental/domain.py`, `saga.py` 등)는 추적과 지표를 모른다. 수집기, Prometheus 규칙은 `split/observe-config/`에 있다. 묶음(`split/compose.yml`, 프로젝트 이름 `books-observe`)의 비밀 값은 `split/secrets/`에 실행 때 만든다. 23단계의 회원 서비스(`changes/`)는 복사만 했고 쓰지 않는다.
 - 결과를 파일로 남길 때는 셸의 `>` 대신 `--out`을 쓴다. Windows PowerShell 5.1에서 `>`로 저장하면 파일이 UTF-16으로 저장될 수 있다.
 
 ### 예제 코드의 계층 구조

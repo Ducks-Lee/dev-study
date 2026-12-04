@@ -5,6 +5,10 @@
 - 소진 속도(burn rate) = 어떤 창의 오류 비율 / 오류 예산 비율. 1이면 30일에 예산을 딱 다 쓴다. 14.4 면 30일 예산의 2% 를 1시간에 쓴다
 - 여러 창 소진 속도 경보(Google SRE workbook 5장): 긴 창과 짧은 창이 둘 다 기준을 넘을 때만 울린다.
   긴 창은 "충분히 많이 썼다"(잠깐 튄 것에 울리지 않게), 짧은 창은 "지금도 쓰고 있다"(고친 뒤 빨리 꺼지게)를 본다
+- 큰 장애 규칙(CRITICAL_RULE, 사용자 결정으로 더함): 1시간 창 규칙은 20% 실패에 21.6분 걸린다. 5분·1분 창에 같은 14.4배를 두면
+  1.8분이다. 대가: 긴 창이 5분이면 3분짜리 100% 튐도 평균 120배라 울린다. 나쁜 비율만으로는 "몇 분 안에 큰 장애를 알림"과
+  "3분 튐에 조용함"을 함께 얻을 수 없다(20% 를 T 분 안에 잡으려면 기준 x 창 <= 40 x T, 3분 튐이 울리지 않으려면 기준 x 창 > 600.
+  T 가 15분보다 짧으면 둘을 함께 만족하는 값이 없다). 요청이 적을 때 한두 개 실패로 울리지 않게 긴 창에 최소 요청 수를 둔다
 """
 
 from dataclasses import dataclass
@@ -16,6 +20,7 @@ class Rule:
     long_window: float      # 초
     short_window: float     # 초
     burn: float             # 소진 속도 기준
+    min_requests: int = 0   # 긴 창의 요청이 이보다 적으면 울리지 않는다(0 이면 따지지 않음)
 
     def budget_spent(self, period: float) -> float:
         """이 경보가 울릴 때까지 30일 예산의 몇 할을 쓴 셈인가(긴 창 동안 기준 속도로 썼을 때)."""
@@ -31,6 +36,8 @@ DEFAULT_RULES = (
     Rule("page-slow", 6 * HOUR, 30 * 60, 6.0),
     Rule("ticket", 3 * DAY, 6 * HOUR, 1.0),
 )
+# 큰 장애를 몇 분 안에 알리는 규칙. 울릴 때까지 30일 예산의 약 0.17% 를 쓴다. 5분에 요청 100개 미만이면 따지지 않는다
+CRITICAL_RULE = Rule("page-critical", 5 * 60, 60, 14.4, min_requests=100)
 
 
 def error_budget(objective: float) -> float:
@@ -52,7 +59,7 @@ def burn_rate(bad: float, total: float, objective: float) -> float:
 
 def compress(rule: Rule, factor: float) -> Rule:
     """실험용으로 창을 factor 배 줄인다(시간 압축). 기준 속도는 그대로다."""
-    return Rule(rule.name, rule.long_window / factor, rule.short_window / factor, rule.burn)
+    return Rule(rule.name, rule.long_window / factor, rule.short_window / factor, rule.burn, rule.min_requests)
 
 
 def window_ratio(series: list[tuple[float, float, float]], end: float, window: float) -> tuple[float, float]:
@@ -68,6 +75,8 @@ def window_ratio(series: list[tuple[float, float, float]], end: float, window: f
 def firing(rule: Rule, series, now: float, objective: float) -> bool:
     lb, lt = window_ratio(series, now, rule.long_window)
     sb, st = window_ratio(series, now, rule.short_window)
+    if lt < rule.min_requests:
+        return False
     return burn_rate(lb, lt, objective) >= rule.burn and burn_rate(sb, st, objective) >= rule.burn
 
 

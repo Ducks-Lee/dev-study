@@ -19,6 +19,7 @@
 import json
 import logging
 import os
+import sys
 import time
 
 import pika
@@ -75,13 +76,13 @@ def connect_db(connect, sleep=time.sleep, first_wait: float = 1.0, max_wait: flo
 
 
 def main() -> None:
-    from split.kernel.reconnect import Reconnect
+    from split.kernel.reconnect import EXIT_GAVE_UP, GaveUp, Reconnect
     from split.observe import metrics, tracing
 
     tracing.configure_logging()
     tracing.setup("notify")                     # 24단계: 메시지 머리글의 traceparent 로 추적을 잇는다
     metrics.serve(int(os.environ.get("NOTIFY_METRICS_PORT", "9100")))
-    reconnect = Reconnect(mode=os.environ.get("NOTIFY_RECONNECT", "backoff"))
+    reconnect = Reconnect.from_setting(os.environ.get("NOTIFY_RECONNECT", "backoff"), os.environ.get("NOTIFY_RECONNECT_MAX"))
     metrics.RECONNECTS.labels("notify").inc(0)
     metrics.CONNECTED.labels("notify").set(0)
 
@@ -126,7 +127,14 @@ def main() -> None:
         except pika.exceptions.AMQPError as e:
             metrics.CONNECTED.labels("notify").set(0)
             metrics.RECONNECTS.labels("notify").inc()
-            wait = reconnect.failed()
+            try:
+                wait = reconnect.failed()
+            except GaveUp as g:
+                # 멈추고 사람을 부른다. 종료 코드가 0 이 아니라 Docker 가 재시작 정책(on-failure:3)대로 몇 번만 다시 띄우고,
+                # 그래도 안 되면 꺼진 채로 둔다. 지표를 긁지 못해 ServiceDown 경보가 울린다
+                metrics.GAVE_UP.labels("notify").set(1)
+                log.error("알림 소비자 멈춤(%s): 마지막 오류 %s (지금까지 %s)", g, type(e).__name__, stats)
+                sys.exit(EXIT_GAVE_UP)
             log.warning("브로커 연결 실패(연속 %d번), %.2f초 뒤 다시: %s (지금까지 %s)", reconnect.failures, wait,
                         type(e).__name__, stats)
             time.sleep(wait)

@@ -9,6 +9,7 @@ RED(요청 수, 오류, 걸린 시간)는 받는 요청의 히스토그램 하�
 메시지 쪽(소비자, 중계)의 "조용히 도는 고장"을 보는 지표(22단계에서 넘어온 것):
     amqp_reconnects_total{component}       브로커에 다시 붙은 횟수(큐 선언이 계속 실패하면 늘어난다)
     amqp_connected{component}              지금 붙어 있으면 1
+    amqp_gave_up{component}                다시 붙기 실패가 상한(기본 20번)에 닿아 멈췄으면 1(대여 서비스 안의 중계. 소비자는 프로세스가 끝난다)
     amqp_blocked{component}                브로커가 발행을 막았다고 알린 동안 1(메모리·디스크 경보)
     dead_letter_messages{queue}            실패 큐에 쌓인 메시지 수
     outbox_unsent_oldest_seconds           아직 보내지 못한 outbox 행 가운데 가장 오래된 것의 나이(발행이 멈추면 계속 는다)
@@ -25,6 +26,7 @@ HTTP = Histogram("http_server_request_duration_seconds", "받은 HTTP 요청의 
                  ["service", "route", "method", "code"], buckets=BUCKETS)
 RECONNECTS = Counter("amqp_reconnects_total", "브로커 연결을 다시 맺은 횟수", ["component"])
 CONNECTED = Gauge("amqp_connected", "브로커에 붙어 있으면 1", ["component"])
+GAVE_UP = Gauge("amqp_gave_up", "다시 붙기 실패가 상한에 닿아 멈췄으면 1", ["component"])
 BLOCKED = Gauge("amqp_blocked", "브로커가 발행을 막은 동안 1", ["component"])
 DEAD = Gauge("dead_letter_messages", "실패 큐의 메시지 수", ["queue"])
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})

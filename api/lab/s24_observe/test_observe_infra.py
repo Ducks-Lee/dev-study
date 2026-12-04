@@ -13,9 +13,11 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from prometheus_client import REGISTRY
 
-from split.kernel.reconnect import Reconnect
+from split.kernel.reconnect import EXIT_GAVE_UP, Reconnect
 from split.kernel.retry import Backoff
 from split.observe import metrics, tracing
+from split.notify import worker as notify_worker
+from split.readmodel import worker as readmodel_worker
 from split.rental import outbox_relay
 
 EXPORTER = InMemorySpanExporter()
@@ -196,6 +198,75 @@ class RelayBlockedTimeout(unittest.TestCase):
         self.assertEqual(relay.publish_wait(), 0.0)
         relay.publishing_since = time.monotonic() - 7
         self.assertGreaterEqual(relay.publish_wait(), 7.0)
+
+
+class GiveUpAfterLimit(unittest.TestCase):
+    """다시 붙기 횟수에 상한을 둔다. 상한에 닿으면 기다리지 않고 멈춰 사람을 부른다(브로커 없이 연결 실패를 흉내)."""
+
+    def tiny(self, limit):
+        return Reconnect(backoff=Backoff(base=0.001, cap=0.001, jitter="none"), max_failures=limit)
+
+    def test_relay_stops_and_raises_gauge(self):
+        relay = outbox_relay.OutboxRelay(pool=None, amqp_url="amqp://127.0.0.1:1/%2F", reconnect=self.tiny(3))
+        calls = []
+
+        def fail(params):
+            calls.append(1)
+            raise pika.exceptions.AMQPConnectionError("시험")
+        with mock.patch.object(outbox_relay.pika, "BlockingConnection", side_effect=fail):
+            relay.run()                                     # 스레드 없이 바로 부른다. 상한에서 스스로 끝나야 한다
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(relay.gave_up)
+        self.assertEqual(exact("amqp_gave_up", component="outbox-relay"), 1)
+
+    def test_consumer_stops_and_supervisor_exits_nonzero(self):
+        c = readmodel_worker.Consumer("amqp://127.0.0.1:1/%2F", "readmodel.test", board=None, name="consumer-giveup",
+                                      reconnect=self.tiny(2))
+        with mock.patch.object(readmodel_worker.pika, "BlockingConnection",
+                               side_effect=pika.exceptions.AMQPConnectionError("시험")):
+            c.start()
+            code = readmodel_worker.supervise([c], every=0.01)
+        self.assertEqual(code, EXIT_GAVE_UP)
+        self.assertTrue(c.gave_up)
+        self.assertFalse(c.is_alive())
+        self.assertEqual(exact("amqp_gave_up", component="consumer-giveup"), 1)
+
+    def test_supervisor_returns_zero_when_all_end_normally(self):
+        class Done:
+            gave_up = False
+            def is_alive(self):
+                return False
+        self.assertEqual(readmodel_worker.supervise([Done(), Done()], every=0), 0)
+
+    def test_notify_worker_exits_with_gave_up_code(self):
+        env = {"NOTIFY_RECONNECT_MAX": "2", "NOTIFY_DB_URL_FILE": "x", "NOTIFY_AMQP_URL_FILE": "y"}
+        with mock.patch.dict("os.environ", env),                 mock.patch.object(notify_worker, "_secret", return_value="amqp://127.0.0.1:1/%2F"),                 mock.patch.object(notify_worker.psycopg, "connect", return_value=mock.Mock()),                 mock.patch.object(notify_worker.pika, "BlockingConnection",
+                                  side_effect=pika.exceptions.AMQPConnectionError("시험")),                 mock.patch.object(notify_worker.time, "sleep"),                 mock.patch("split.observe.metrics.serve"), mock.patch("split.observe.tracing.setup"),                 mock.patch("split.observe.tracing.configure_logging"):
+            with self.assertRaises(SystemExit) as cm:
+                notify_worker.main()
+        self.assertEqual(cm.exception.code, EXIT_GAVE_UP)
+        self.assertEqual(exact("amqp_gave_up", component="notify"), 1)
+
+
+class AlertRulesMatchDomain(unittest.TestCase):
+    """Prometheus 규칙 파일이 도메인(slo.CRITICAL_RULE)과 같은 창, 배수, 최소 요청 수를 쓰는지(규칙만 고치고 계산을 잊지 않게)."""
+
+    def rules(self, name):
+        import pathlib
+        import yaml
+        doc = yaml.safe_load((pathlib.Path(__file__).parent / "split" / "observe-config" / name).read_text(encoding="utf-8"))
+        return {r["alert"]: r["expr"] for g in doc["groups"] for r in g["rules"] if "alert" in r}
+
+    def test_critical_rule_in_production_rules(self):
+        from split.observe import slo
+        expr = self.rules("rules-slo.yml")["RentalBurnCritical"]
+        rule = slo.CRITICAL_RULE
+        self.assertEqual((rule.long_window, rule.short_window, rule.burn, rule.min_requests), (300, 60, 14.4, 100))
+        for part in ("rate5m > (14.4 * 0.005)", "rate1m > (14.4 * 0.005)", "[5m])) >= 100"):
+            self.assertIn(part, expr)
+
+    def test_gave_up_alert_exists(self):
+        self.assertEqual(self.rules("rules-messaging.yml")["AmqpGaveUp"].strip(), "amqp_gave_up == 1")
 
 
 if __name__ == "__main__":

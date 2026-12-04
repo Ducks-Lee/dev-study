@@ -3,7 +3,7 @@
 import random
 import unittest
 
-from split.kernel.reconnect import Reconnect
+from split.kernel.reconnect import GaveUp, Reconnect
 from split.kernel.retry import Backoff
 from split.observe import slo
 
@@ -67,9 +67,31 @@ class MultiWindow(unittest.TestCase):
         self.assertIsNone(slo.detection_time(self.FAST, 0.07, 0.995))
         self.assertAlmostEqual(slo.detection_time(slo.DEFAULT_RULES[1], 0.07, 0.995), 6 / 14 * 6 * 3600)
 
+    def test_critical_rule_pages_big_outage_in_minutes(self):
+        # 큰 장애 경보를 빠르게. 20% 실패(소진 40배)에 1시간 규칙은 1296초(21.6분), 5분 규칙은 108초(1.8분)
+        self.assertAlmostEqual(slo.detection_time(self.FAST, 0.2, 0.995), 1296.0)
+        self.assertAlmostEqual(slo.detection_time(slo.CRITICAL_RULE, 0.2, 0.995), 108.0)
+        self.assertAlmostEqual(slo.CRITICAL_RULE.budget_spent(slo.PERIOD), 14.4 * 300 / slo.PERIOD)
+        # 느린 새기(4%, 8배)에는 울리지 않는다(느린 규칙이 맡는다)
+        self.assertIsNone(slo.detection_time(slo.CRITICAL_RULE, 0.04, 0.995))
+
+    def test_critical_rule_also_pages_three_minute_spike(self):
+        # 대가: 3분 100% 튐도 5분 창 평균 120배라 울린다(1시간 규칙은 6.7배라 울리지 않는다). 숨기지 않고 시험으로 둔다
+        s = self.series(3, 120, 1.0)
+        self.assertTrue(slo.firing(slo.CRITICAL_RULE, s, 120 * 60.0, 0.995))
+        self.assertFalse(slo.firing(self.FAST, s, 120 * 60.0, 0.995))
+
+    def test_min_requests_guard_ignores_quiet_windows(self):
+        # 5분에 요청 10개 중 1개 실패(10%)는 소진 20배지만, 요청이 100개 미만이라 큰 장애 규칙은 울리지 않는다
+        s = self.series(10, 120, 0.1, per_minute=2)
+        self.assertFalse(slo.firing(slo.CRITICAL_RULE, s, 120 * 60.0, 0.995))
+        unguarded = slo.Rule("no-guard", 300, 60, 14.4)
+        self.assertTrue(slo.firing(unguarded, s, 120 * 60.0, 0.995))
+
     def test_compress_keeps_burn_and_scales_windows(self):
         r = slo.compress(self.FAST, 60)
         self.assertEqual((r.long_window, r.short_window, r.burn), (60.0, 5.0, 14.4))
+        self.assertEqual(slo.compress(slo.CRITICAL_RULE, 30).min_requests, 100)     # 요청 수 기준은 창 안의 개수라 그대로
 
 
 class ReconnectWait(unittest.TestCase):
@@ -92,16 +114,48 @@ class ReconnectWait(unittest.TestCase):
                 n += 1
             return n
         fixed = attempts(Reconnect(mode="fixed"))
-        backoff = attempts(Reconnect(backoff=Backoff(base=0.5, cap=30.0, jitter="full", rng=random.Random(1))))
+        backoff = attempts(Reconnect(backoff=Backoff(base=0.5, cap=30.0, jitter="full", rng=random.Random(1)), max_failures=None))
         self.assertEqual(fixed, 1200)
         self.assertLess(backoff, 80)
 
     def test_long_outage_does_not_overflow(self):
         # 교차검토 지적: 지수를 자르기 전에 계산해 1025번째 실패에서 OverflowError(스레드가 죽음). 고치기 전 코드에서 실패한다
-        r = Reconnect(backoff=Backoff(base=0.5, cap=30.0, jitter="none"))
+        r = Reconnect(backoff=Backoff(base=0.5, cap=30.0, jitter="none"), max_failures=None)
         waits = [r.failed() for _ in range(1100)]
         self.assertEqual(waits[-1], 30.0)
         self.assertEqual(r.failures, 1100)
+
+    def test_gives_up_after_max_failures(self):
+        # 횟수에 상한을 둔다. 20번째 실패에서 기다리지 않고 포기한다(앞의 19번은 기다린다)
+        r = Reconnect(backoff=Backoff(base=0.5, cap=30.0, jitter="none"))
+        waits = [r.failed() for _ in range(19)]
+        with self.assertRaises(GaveUp):
+            r.failed()
+        # 포기하기 전까지 기다린 시간의 합(흩뿌리기 없을 때 최대) = 0.5+1+2+4+8+16 + 30*13 = 421.5초(약 7분)
+        self.assertEqual(sum(waits), 421.5)
+        self.assertEqual(r.max_total_wait(), 421.5)
+
+    def test_healthy_resets_the_count(self):
+        r = Reconnect(backoff=Backoff(base=0.5, cap=30.0, jitter="none"), max_failures=3)
+        r.failed(), r.failed()
+        r.healthy()
+        r.failed(), r.failed()          # 다시 처음부터 세므로 아직 포기하지 않는다
+        with self.assertRaises(GaveUp):
+            r.failed()
+
+    def test_fixed_mode_keeps_step22_endless_retry(self):
+        # 22단계 비교용 고정 방식은 상한이 없다(실험 6 의 비교가 바뀌지 않게)
+        r = Reconnect(mode="fixed")
+        self.assertIsNone(r.max_failures)
+        self.assertEqual(len([r.failed() for _ in range(100)]), 100)
+
+    def test_max_from_setting(self):
+        self.assertEqual(Reconnect.from_setting("backoff", "5").max_failures, 5)
+        self.assertIsNone(Reconnect.from_setting("backoff", "off").max_failures)
+        self.assertEqual(Reconnect.from_setting("backoff", None).max_failures, 20)
+        for bad in ("0", "-1", "many"):
+            with self.assertRaises(ValueError):
+                Reconnect.from_setting("backoff", bad)
 
     def test_unknown_mode_rejected(self):
         with self.assertRaises(ValueError):

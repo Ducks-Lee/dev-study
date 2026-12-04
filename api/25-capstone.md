@@ -387,7 +387,7 @@
 
 앞 단계 문서
 
-- [18. 캐시 계층 설계](18-cache.md), [19. DB 확장과 API](19-scale.md), [20. 서비스 분리와 서비스 간 통신](20-services.md), [21. 여러 서비스에 걸친 데이터 일관성](21-consistency.md), [22. 이벤트 기반 설계](22-events.md), [23. 운영 중 변경](23-changes.md), 24단계(관측과 서비스 수준 목표)는 [API 학습 안내](README.md)의 단계 표에서 찾는다.
+- [18. 캐시 계층 설계](18-cache.md), [19. DB 확장과 API](19-scale.md), [20. 서비스 분리와 서비스 간 통신](20-services.md), [21. 여러 서비스에 걸친 데이터 일관성](21-consistency.md), [22. 이벤트 기반 설계](22-events.md), [23. 운영 중 변경](23-changes.md), [24. 관측과 서비스 수준 목표](24-observe.md)
 - [17. 2부 마무리 과제](17-capstone.md)의 산출물 순서와 부하 시험 판정 규칙
 - 아키텍처 학습의 [하나로 둘 것인가, 서비스로 나눌 것인가](../architecture/08-monolith-or-services.md)
 

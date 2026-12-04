@@ -194,14 +194,14 @@
 </tr>
 <tr>
 <td>한 요청이 여러 서비스를 거치고, 어디서 느린지 찾아야 함</td>
-<td><a href="12-tests-logging.html">12단계</a>, README 단계 표의 24단계, Q16, Q33</td>
+<td><a href="12-tests-logging.html">12단계</a>, <a href="24-observe.html">24단계</a>, Q16, Q33</td>
 <td></td>
 <td></td>
 <td></td>
 </tr>
 <tr>
 <td>"얼마나 안정적이어야 하는가"를 숫자로 정하기(지표, 목표, 경보)</td>
-<td><a href="15-deploy.html">15단계</a>, <a href="16-load.html">16단계</a>, README 단계 표의 24단계, Q22, Q34</td>
+<td><a href="15-deploy.html">15단계</a>, <a href="16-load.html">16단계</a>, <a href="24-observe.html">24단계</a>, Q22, Q34</td>
 <td></td>
 <td></td>
 <td></td>
@@ -415,7 +415,7 @@
 </tr>
 <tr>
 <td>하나의 기준값 경보와 오류 예산 소진 속도 경보</td>
-<td>README 단계 표의 24단계, Q34</td>
+<td><a href="24-observe.html">24단계</a>, Q34</td>
 <td></td>
 <td></td>
 <td></td>
@@ -597,8 +597,8 @@
 </tr>
 <tr>
 <td>24</td>
-<td>24단계 문서의 실험 이름을 옮겨 적는다</td>
-<td>README 단계 표의 24단계 (결과 파일은 <code>lab/s24_observe/results.txt</code>)</td>
+<td>느린 범인 찾기(추적 대 로그), 앞단 표본 대 뒷단 표본, 추적 비용, 소진 속도 경보 대 한 창 경보, 게이트웨이와 서버에서 잰 차이, 라벨 폭발, 조용히 도는 고장</td>
+<td><a href="lab/s24_observe/results.txt">lab/s24_observe/results.txt</a></td>
 <td></td>
 <td></td>
 <td></td>
@@ -654,8 +654,8 @@
 - [ ] DB 구조 변경을 넓히기 → 옮기기 → 좁히기로 나눴고, 걸음마다 함께 도는 판이 정해졌는가? (<a href="23-changes.html">23단계</a>, Q32)
 - [ ] 큰 표를 바꿀 때 잠금 대기 시간 제한과 나눠 채우기를 정했는가? (<a href="23-changes.html">23단계</a>, Q32)</p>
 <p><strong>관측과 목표</strong>
-- [ ] 오류가 나면 요청 하나를 따라 원인을 찾을 수 있는가(요청 번호, 여러 서비스에 걸친 추적)? (<a href="12-tests-logging.html">12단계</a>, README 단계 표의 24단계, Q16, Q33)
-- [ ] 서비스 수준 지표의 분자와 분모, 목표, 오류 예산, 경보 기준이 정해졌는가? (README 단계 표의 24단계, Q34)
+- [ ] 오류가 나면 요청 하나를 따라 원인을 찾을 수 있는가(요청 번호, 여러 서비스에 걸친 추적)? (<a href="12-tests-logging.html">12단계</a>, <a href="24-observe.html">24단계</a>, Q16, Q33)
+- [ ] 서비스 수준 지표의 분자와 분모, 목표, 오류 예산, 경보 기준이 정해졌는가? (<a href="24-observe.html">24단계</a>, Q34)
 - [ ] 이 서버가 초당 몇 개까지 버티고, 넘으면 어떻게 무너지는지 재 봤는가? (<a href="16-load.html">16단계</a>, Q22)
 - [ ] 사용자가 100배가 되면 어디부터 무너지는지 어림했는가? DB를 나눈다면(샤딩) 어떤 기능이 어려워지는가? (<a href="19-scale.html">19단계</a>, <a href="25-capstone.html">25단계</a>, Q26, Q35)
 - [ ] 서비스를 나눈다면 경계와 나누는 이유가 있는가? 나누지 않는다면 그 이유는? (<a href="20-services.html">20단계</a>, Q27)
@@ -890,7 +890,7 @@
 <tr>
 <td>추적, 서비스 수준 목표, 경보</td>
 <td>Q33, Q34</td>
-<td>README 단계 표의 24단계</td>
+<td><a href="24-observe.html">24단계</a></td>
 </tr>
 <tr>
 <td>100배 커질 때</td>

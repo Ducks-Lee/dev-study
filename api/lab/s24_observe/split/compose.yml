@@ -171,7 +171,7 @@ services:
       NOTIFY_AMQP_URL_FILE: /run/secrets/amqp_url
     secrets: [notify_db_url, amqp_url]
     cpus: 0.5
-    restart: on-failure
+    restart: on-failure:3        # 다시 붙기를 20번 실패하면 종료 코드 3 으로 끝난다. 세 번만 다시 띄우고 그래도 안 되면 꺼진 채 둔다(ServiceDown 경보)
     depends_on:
       db: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
@@ -189,7 +189,7 @@ services:
       READMODEL_RECONNECT: ${READMODEL_RECONNECT:-backoff}           # 24단계: fixed = 22단계(0.5초마다 끝없이)
     secrets: [readmodel_db_url, amqp_url]
     cpus: 0.5
-    restart: on-failure
+    restart: on-failure:3        # 다시 붙기를 20번 실패하면 종료 코드 3 으로 끝난다. 세 번만 다시 띄우고 그래도 안 되면 꺼진 채 둔다(ServiceDown 경보)
     depends_on:
       db: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}

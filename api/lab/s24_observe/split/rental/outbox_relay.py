@@ -22,7 +22,7 @@ import pika
 from psycopg_pool import ConnectionPool
 
 from split.events.envelope import routing_key
-from split.kernel.reconnect import Reconnect
+from split.kernel.reconnect import GaveUp, Reconnect
 from split.observe import metrics, tracing
 
 EXCHANGE = "rental.events"
@@ -46,6 +46,7 @@ class OutboxRelay(threading.Thread):
         self.stop_event = threading.Event()
         self.published = 0
         self.publishing_since: float | None = None      # 지금 발행 확인을 기다리기 시작한 때(monotonic). 기다리지 않으면 None
+        self.gave_up = False                            # 다시 붙기 상한에 닿아 멈췄다(사람이 원인을 고친 뒤 대여 서비스를 다시 띄운다)
 
     def publish_wait(self) -> float:
         """지금 발행 하나가 확인을 기다린 초(기다리지 않으면 0). 지표를 긁을 때 부른다(중계 스레드가 막혀 있어도 잰다)."""
@@ -55,6 +56,7 @@ class OutboxRelay(threading.Thread):
     def run(self) -> None:
         metrics.RECONNECTS.labels("outbox-relay").inc(0)      # 첫 실패 전부터 시계열이 있게(increase 가 첫 실패를 놓치지 않게)
         metrics.CONNECTED.labels("outbox-relay").set(0)
+        metrics.GAVE_UP.labels("outbox-relay").set(0)
         while not self.stop_event.is_set():
             conn = None
             try:
@@ -82,7 +84,15 @@ class OutboxRelay(threading.Thread):
                 if isinstance(e, pika.exceptions.ConnectionBlockedTimeout):
                     metrics.BLOCKED.labels("outbox-relay").set(1)     # 풀린 것은 다음에 보내기에 성공할 때 안다
                 metrics.RECONNECTS.labels("outbox-relay").inc()
-                wait = self.reconnect.failed()
+                try:
+                    wait = self.reconnect.failed()
+                except GaveUp as g:
+                    # 대여 서비스(API)는 살려 둔다. 대여는 outbox 에 계속 쌓이고, 중계만 멈춘다. amqp_gave_up 과
+                    # "보내지 못한 이벤트 30초 넘음" 경보가 사람을 부른다. 원인을 고친 뒤 대여 서비스를 다시 띄우면 쌓인 것을 보낸다
+                    self.gave_up = True
+                    metrics.GAVE_UP.labels("outbox-relay").set(1)
+                    log.error("아웃박스 중계 멈춤(%s): 마지막 오류 %s", g, type(e).__name__)
+                    return
                 log.warning("아웃박스 발행 실패(연속 %d번), %.1f초 뒤 다시: %s", self.reconnect.failures, wait, type(e).__name__)
                 self.stop_event.wait(wait)
             finally:
