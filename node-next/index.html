@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Node.js와 Next.js 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+
+<h1>Node.js와 Next.js 학습</h1>
+<p>Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면을 붙일 때 여러 방식 중 하나를 고르고 그 이유를 설명할 수 있게 되는 것이 목표다. 최종 목표 수준은 실무 2–3년차 백엔드 개발자다.</p>
+<p>이 학습은 백엔드 중심이다. Next.js는 "내가 만든 API를 쓰는 화면"을 만들 수 있는 수준까지만 다룬다.</p>
+<blockquote>
+<p>지식만으로 실무 경력을 대신할 수는 없다. 팀 협업과 실제 사용자 장애 대응은 혼자 하는 학습으로 재현할 수 없다. 이 학습은 그 밖의 부분을 최대한 직접 실험으로 채운다.</p>
+</blockquote>
+<h2>다른 폴더와 나누는 범위</h2>
+<p>이 저장소에는 이미 <a href="../api/index.html">백엔드 API 학습</a>이 있다. API 설계와 운영의 개념(상태 코드, 트랜잭션, 인증, 캐시, 작업 큐, 관측 등)은 그 폴더에서 Python으로 배웠다. 그래서 이 폴더는 같은 개념을 다시 설명하지 않는다.</p>
+<ul>
+<li>이 폴더가 다루는 것: ① 같은 일을 Node.js와 TypeScript로 하면 무엇이 같고 무엇이 다른가 ② Java와 Spring에서는 잘 드러나지 않던 문제는 무엇인가. 예를 들어 Node.js는 JavaScript 코드를 이벤트 루프 하나에서 실행하고, TypeScript의 타입은 실행할 때 지워진다.</li>
+<li>개념이 겹치는 곳: 그 개념을 배운 <code>api/</code> 단계 문서로 연결한다.</li>
+<li>Spring과 비교하는 곳: 같은 저장소의 <code>java-spring/</code> 폴더(Java와 Spring 학습)에서 같은 기능을 만든 단계와 나란히 놓고 비교한다. 그 폴더의 진행에 맞춰, 해당 단계가 정리되면 링크를 붙인다.</li>
+</ul>
+<h2>학습 구성: 네 묶음</h2>
+<p>앞 묶음을 마쳐야 다음 묶음으로 넘어간다.</p>
+<table>
+<thead>
+<tr>
+<th>묶음</th>
+<th>단계</th>
+<th>마치면 할 수 있는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1부. TypeScript와 Node.js 기본기</td>
+<td>1–7</td>
+<td>프레임워크 없이도 Node.js 서버가 어떻게 도는지 설명하고, 검증과 DB와 시험을 갖춘 작은 API를 만든다</td>
+</tr>
+<tr>
+<td>2부. NestJS로 도서 대여 API 혼자 만들기</td>
+<td>8–13</td>
+<td>신입 백엔드 개발자가 맡는 수준의 API를 NestJS로 만들고, 같은 기능의 Spring 구현과 구조를 비교해 설명한다</td>
+</tr>
+<tr>
+<td>3부. Next.js로 화면 붙이기</td>
+<td>14–16</td>
+<td>2부에서 만든 API를 쓰는 화면을 만들고, 화면에서 서버까지 이어지는 흐름을 시험한다</td>
+</tr>
+<tr>
+<td>4부. 실무 2–3년차 심화</td>
+<td>17–20</td>
+<td>Node.js 서버가 느려지거나 메모리가 새는 원인을 측정으로 찾고, Spring과 Node.js 중 무엇을 고를지 숫자로 설명한다</td>
+</tr>
+</tbody>
+</table>
+<p>묶음마다 "할 수 있어야 하는 일" 목록이 있다. 목록은 <a href="00-questions.html">질문 목록</a>의 묶음별 끝에 있다.</p>
+<h2>학습 방법</h2>
+<section class="card">
+<h3>예제 서비스는 도서 대여 서비스다</h3>
+<p><code>api/</code>와 같은 도서 대여 서비스를 예제로 쓴다. 같은 요구사항을 다른 언어와 프레임워크로 만들어 봐야, 프레임워크가 해 주는 일과 설계 원리를 구분할 수 있기 때문이다.</p>
+</section>
+<section class="card">
+<h3>단계 하나를 공부하는 순서</h3>
+<ol>
+<li>요구사항 하나를 추가하고, 지금 코드에서 무엇이 불편한지 적는다.</li>
+<li>방식 두 개 이상을 직접 구현해 본다. 비교할 Java나 Spring 코드가 있으면 함께 놓는다.</li>
+<li>실제로 실행해서 결과(출력, 오류, 걸린 시간)를 기록한다. 확인한 동작은 자동 시험으로 남긴다.</li>
+<li>각 방식으로 얻은 것과 포기한 것, 다른 방식이 더 나은 상황을 적는다.</li>
+<li><a href="00-questions.html">질문 목록</a>의 "내 답"을 채운다.</li>
+</ol>
+</section>
+<h2>직접 쓰는 칸</h2>
+<p>정리 문서의 실험 코드, 측정 결과, 해석은 미리 채워 둔다. 대신 아래 칸은 비워 두고 학습하는 사람이 직접 쓴다. 읽기만 해서는 고르고 설명하는 힘이 생기지 않기 때문이다.</p>
+<table>
+<thead>
+<tr>
+<th>칸</th>
+<th>언제 쓰나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>실험 전 내 예상</td>
+<td>실험 결과를 읽기 전에</td>
+</tr>
+<tr>
+<td>한 줄 답</td>
+<td>실험과 해석을 읽은 뒤. 다 쓰면 문서 끝의 "참고 답"과 비교한다</td>
+</tr>
+<tr>
+<td><a href="00-questions.html">질문 목록</a>의 "내 답"</td>
+<td>단계를 마친 뒤. 질문마다 "참고 답"이 따로 있다</td>
+</tr>
+<tr>
+<td>묶음별 "할 수 있어야 하는 일" 확인</td>
+<td>묶음을 마칠 때. 다음 묶음으로 넘어갈지 이 결과로 정한다</td>
+</tr>
+</tbody>
+</table>
+<h2>정리하는 형식</h2>
+<p>새 단계를 시작할 때 <a href="_template.md">정리 틀</a>을 복사해서 <code>번호-주제.md</code>로 만든다. 번호는 두 자리로 쓴다. 예: <code>01-typescript.md</code>.</p>
+<p>"A를 골랐다"로 끝내지 않는다. 대신 "A를 고르면 무엇을 얻고 무엇을 포기하는가. 어떤 상황이면 B가 나은가"를 쓴다.</p>
+<p>결론마다 근거의 종류를 붙인다.</p>
+<ul>
+<li>직접 확인: 직접 구현하거나 실행해서 본 것</li>
+<li>문서: 공식 문서, 표준 문서, 책에 있는 것</li>
+<li>사례: 회사 기술 블로그나 장애 보고서에 있는 것</li>
+<li>추측: 문서나 사례에서 이유가 나오지 않아서 내가 추론한 것. 가정한 상황도 여기에 넣는다</li>
+</ul>
+<h2>진행 상황</h2>
+<section class="card">
+<h3>1부. TypeScript와 Node.js 기본기</h3>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>주제</th>
+<th>예제 서비스에 들어오는 요구사항</th>
+<th>함께 볼 곳</th>
+<th>상태</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><a href="00-questions.html">질문 목록</a></td>
+<td></td>
+<td></td>
+<td>준비됨</td>
+</tr>
+<tr>
+<td>1</td>
+<td><a href="01-typescript.html">TypeScript 핵심</a></td>
+<td>책과 대여 결과를 타입으로 표현한다</td>
+<td><code>java-spring/</code> 2단계(타입과 기본 문법, 준비 중)</td>
+<td>준비됨</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Node.js 실행 방식</td>
+<td>요청 1,000개가 한꺼번에 들어온다. JavaScript를 이벤트 루프 하나에서 실행하는 서버가 어떻게 버티는지 본다</td>
+<td></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>3</td>
+<td>모듈과 패키지 관리</td>
+<td>외부 패키지를 쓰기 시작한다. 버전을 고정해야 한다</td>
+<td></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>4</td>
+<td>HTTP 서버: 프레임워크 없이, Express, Fastify</td>
+<td>책 목록 API를 만든다</td>
+<td><a href="../api/01-http-basics.html">API 1단계</a>, <a href="../api/02-rest-design.html">API 2단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Zod로 입력 검증과 오류 응답</td>
+<td>잘못된 값이 들어오면 이유를 알려 준다</td>
+<td><a href="../api/03-validation-errors.html">API 3단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>6</td>
+<td>DB 연동: Prisma와 Drizzle, 트랜잭션, 연결 묶음</td>
+<td>같은 책을 두 사람이 동시에 빌리면 안 된다</td>
+<td><a href="../api/05-db-transactions.html">API 5단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Vitest로 시험</td>
+<td>그동안 만든 코드에 시험을 붙인다</td>
+<td><a href="../api/12-tests-logging.html">API 12단계</a></td>
+<td>준비 전</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>2부. NestJS로 도서 대여 API 혼자 만들기</h3>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>주제</th>
+<th>예제 서비스에 들어오는 요구사항</th>
+<th>함께 볼 곳</th>
+<th>상태</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8</td>
+<td>NestJS 구조와 의존성 주입</td>
+<td>서비스가 커져서 객체 연결을 손으로 하기 어렵다</td>
+<td>Spring의 의존성 주입(<code>java-spring/</code> 2부)</td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>9</td>
+<td>계층 나누기</td>
+<td>대여 규칙(한 사람당 최대 3권)이 생긴다</td>
+<td><a href="../api/04-layers.html">API 4단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>10</td>
+<td>인증</td>
+<td>회원만 빌리고, 관리자만 책을 등록한다</td>
+<td><a href="../api/06-auth.html">API 6단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>11</td>
+<td>목록 나누기와 캐시</td>
+<td>책이 1만 권이 되고, 같은 조회가 반복된다</td>
+<td><a href="../api/07-pagination.html">API 7단계</a>, <a href="../api/09-cache-ratelimit.html">API 9단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>12</td>
+<td>작업 큐(BullMQ)</td>
+<td>반납 기한 알림을 보낸다</td>
+<td><a href="../api/14-queues.html">API 14단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Docker 배포</td>
+<td>서버를 컨테이너로 띄우고, 끌 때 처리 중인 요청을 마무리한다</td>
+<td><a href="../api/15-deploy.html">API 15단계</a></td>
+<td>준비 전</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>3부. Next.js로 화면 붙이기</h3>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>주제</th>
+<th>예제 서비스에 들어오는 요구사항</th>
+<th>함께 볼 곳</th>
+<th>상태</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>14</td>
+<td>React 핵심</td>
+<td>책 목록과 대여 버튼이 있는 화면을 만든다</td>
+<td></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Next.js 화면 구성과 서버 컴포넌트</td>
+<td>주소마다 화면을 나누고, 서버에서 그릴지 브라우저에서 그릴지 정한다</td>
+<td></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>16</td>
+<td>API 연결과 Playwright 화면 시험</td>
+<td>2부의 API를 화면에서 부르고, 대여 흐름 전체를 시험한다</td>
+<td></td>
+<td>준비 전</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>4부. 실무 2–3년차 심화</h3>
+<table>
+<thead>
+<tr>
+<th>순서</th>
+<th>주제</th>
+<th>예제 서비스에 들어오는 요구사항</th>
+<th>함께 볼 곳</th>
+<th>상태</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>17</td>
+<td>이벤트 루프 막힘 측정</td>
+<td>가끔 모든 요청이 한꺼번에 느려진다</td>
+<td><a href="../api/16-load.html">API 16단계</a></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>18</td>
+<td>메모리 누수와 worker threads</td>
+<td>서버 메모리가 계속 늘고, 무거운 계산이 요청을 막는다</td>
+<td></td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>19</td>
+<td>Spring과 Node.js 부하 비교</td>
+<td>같은 API를 두 언어로 만들었을 때 무엇을 고를지 숫자로 정한다</td>
+<td><code>java-spring/</code> 3부</td>
+<td>준비 전</td>
+</tr>
+<tr>
+<td>20</td>
+<td>OpenTelemetry 관측</td>
+<td>느린 요청이 어디서 시간을 쓰는지 찾는다</td>
+<td><a href="../api/24-observe.html">API 24단계</a></td>
+<td>준비 전</td>
+</tr>
+</tbody>
+</table>
+</section>
+<h2>실험 환경</h2>
+<table>
+<thead>
+<tr>
+<th>항목</th>
+<th>선택</th>
+<th>이유</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>런타임</td>
+<td>Node.js 24 이상</td>
+<td><code>.ts</code> 파일을 따로 변환하지 않고 바로 실행할 수 있다(타입 지우기). 이 기능은 24.12.0에서 안정 기능이 되었다</td>
+</tr>
+<tr>
+<td>언어</td>
+<td>TypeScript</td>
+<td>2부에서 쓰는 NestJS와 3부에서 쓰는 Next.js가 TypeScript를 기본으로 지원한다. 타입 검사는 <code>tsc</code>로 따로 한다</td>
+</tr>
+<tr>
+<td>패키지 관리자</td>
+<td>npm</td>
+<td>Node.js에 함께 들어 있어 따로 설치하지 않아도 된다. 단계마다 <code>package-lock.json</code>을 커밋하고 <code>npm ci</code>로 설치해 버전을 고정한다</td>
+</tr>
+<tr>
+<td>DB</td>
+<td>6단계부터 PostgreSQL(Docker)</td>
+<td><code>api/</code>, <code>java-spring/</code>과 같은 DB를 써야 결과를 비교할 수 있다</td>
+</tr>
+</tbody>
+</table>
+<section class="card">
+<h3>포트</h3>
+<p>다른 폴더의 실험과 겹치지 않도록 아래 포트를 쓴다.</p>
+<table>
+<thead>
+<tr>
+<th>포트</th>
+<th>쓰는 곳</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5590</td>
+<td>실험용 PostgreSQL. Docker 프로젝트 이름은 <code>nn-lab</code>이고, 이 컴퓨터(127.0.0.1)에서만 접속할 수 있게 연다</td>
+</tr>
+<tr>
+<td>8140–8149</td>
+<td>Node.js 실습 서버. 단계 번호와 상관없이 이 범위에서 고른다. 실험이 끝나면 서버를 내리므로, 단계끼리 같은 번호를 다시 써도 된다. 단계 번호를 포트에 더하는 방식은 쓰지 않는다</td>
+</tr>
+<tr>
+<td>3010–3019</td>
+<td>Next.js 화면. 고르는 규칙은 Node.js 실습 서버와 같다</td>
+</tr>
+</tbody>
+</table>
+<p>다른 폴더의 컨테이너(<code>lab-postgres-1</code>, <code>api-lab-*</code>, <code>books-observe-*</code>, <code>js-lab-*</code>)는 건드리지 않는다.</p>
+</section>
+<h2>실행 방법</h2>
+<p>단계마다 <code>lab/s번호_주제/</code> 폴더가 따로 있고, 폴더마다 자기 <code>package.json</code>을 가진다. 단계마다 쓰는 패키지가 달라서 한 폴더에 섞지 않는다.</p>
+<pre><code>cd node-next/lab/s01_typescript
+npm ci               # package-lock.json에 적힌 버전 그대로 설치(두 파일이 어긋나면 실패)
+npm run check        # tsc로 타입 검사
+npm test             # 타입 검사를 먼저 하고 시험 실행
+npm run experiment   # 실험을 돌리고 results.txt에 결과를 남김
+</code></pre>
+<p>정리 문서를 HTML로 만들려면 <code>node-next</code> 폴더에서 <code>python tools/build_html.py</code>를 실행한다. Python 패키지 <code>markdown</code>이 필요하다.</p>
+</main>
+</body>
+</html>

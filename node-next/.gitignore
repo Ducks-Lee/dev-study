@@ -1,0 +1,12 @@
+# npm이 내려받는 패키지(package-lock.json은 커밋한다)
+node_modules/
+
+# 빌드 결과물
+dist/
+.next/
+
+# 파이썬 캐시(HTML 만드는 도구)
+__pycache__/
+
+# Codex 교차검토 요청 메모 (학습 자료가 아님)
+crosscheck_*.md

@@ -1,0 +1,18 @@
+{
+  "name": "nn-s01-typescript",
+  "private": true,
+  "type": "module",
+  "description": "1단계 TypeScript 핵심 실험",
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test",
+    "experiment": "node experiment.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}

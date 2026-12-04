@@ -1,0 +1,42 @@
+Node.js v24.22.1, TypeScript 7.0.2
+PATH의 javac 17.0.20.1
+S01_JAVA_HOME의 javac 25.0.5.1
+
+## 실험 1. 구조적 타입
+tsc src/structural.ts: 오류 0개
+실행 결과: {"magazine":true,"studyRoom":true}
+tsc cases/brand_mistake.ts(브랜드를 붙인 번호를 섞어 씀): 오류 2개
+  cases/brand_mistake.ts(9,10): error TS2345: Argument of type 'MemberId' is not assignable to parameter of type 'BookId'.
+  cases/brand_mistake.ts(10,10): error TS2345: Argument of type 'number' is not assignable to parameter of type 'BookId'.
+tsc cases/excess_property.ts(남는 속성이 있는 객체를 넘김): 오류 1개
+  cases/excess_property.ts(11,46): error TS2353: Object literal may only specify known properties, and 'seats' does not exist in type 'Book'.
+javac java/Structural.java: 종료 코드 1, java/Structural.java:12: error: incompatible types: Magazine cannot be converted to Book
+
+## 실험 2. strict와 실수 4개 (cases/null_mistakes.ts)
+strict 켬: 오류 4개
+  cases/null_mistakes.ts(9,10): error TS18048: 'book' is possibly 'undefined'.
+  cases/null_mistakes.ts(13,28): error TS7006: Parameter 'book' implicitly has an 'any' type.
+  cases/null_mistakes.ts(23,10): error TS18048: 'm.phone' is possibly 'undefined'.
+  cases/null_mistakes.ts(29,3): error TS2322: Type 'null' is not assignable to type 'string'.
+strict 끔: 오류 0개
+strict 안 적음(기본값): 오류 4개
+  cases/null_mistakes.ts(9,10): error TS18048: 'book' is possibly 'undefined'.
+  cases/null_mistakes.ts(13,28): error TS7006: Parameter 'book' implicitly has an 'any' type.
+  cases/null_mistakes.ts(23,10): error TS18048: 'm.phone' is possibly 'undefined'.
+  cases/null_mistakes.ts(29,3): error TS2322: Type 'null' is not assignable to type 'string'.
+strict를 끄고 통과한 코드를 실행(없는 책 99번, 오류를 잡아 출력): TypeError: Cannot read properties of undefined (reading 'title')
+
+## 실험 3. 타입은 실행할 때 사라진다
+tsc cases/erase_demo.ts: 오류 0개
+실행 결과(stock을 글자 "2"로 보냄): {"typeofStock":"string","stockAfterReturn":"21"}
+tsc cases/type_error_runs.ts: 오류 1개
+  cases/type_error_runs.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.
+node cases/type_error_runs.ts: 종료 코드 0, 출력 {"sum1":"21","sum2":"31"}
+
+## 실험 4. 유니온과 좁히기
+tsc src/rental.ts: 오류 0개
+tsc cases/missing_case.ts(새 종류 overdue를 처리하지 않음): 오류 1개
+  cases/missing_case.ts(18,13): error TS2322: Type '{ kind: "overdue"; days: number; }' is not assignable to type 'never'.
+실행 결과: 대여 번호 101, 반납 기한 2026-12-19 / 2번 책은 남은 권수가 없다 / 이미 3권 빌렸다(최대 3권)
+javac 25 java/RentalResult.java: 종료 코드 0
+javac 25 java/MissingCase.java(새 종류 Overdue를 처리하지 않음): 종료 코드 1, java/MissingCase.java:11: error: the switch expression does not cover all possible input values
