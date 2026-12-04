@@ -1,0 +1,23 @@
+{
+  "name": "nn-s05-validation",
+  "private": true,
+  "type": "module",
+  "description": "5단계 입력 검증 실험: Zod 스키마, RFC 9457 오류 응답, 검증 위치, 검증 비용",
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test",
+    "experiment": "node experiment.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "fastify": "5.12.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}

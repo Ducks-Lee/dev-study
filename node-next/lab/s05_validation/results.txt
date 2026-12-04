@@ -1,0 +1,133 @@
+Node.js v24.22.1, 13th Gen Intel(R) Core(TM) i5-1340P, 논리 CPU 16개, 메모리 32GB, OS win32 10.0.22631
+zod 4.6.7, ajv 8.20.0, fastify 5.12.8
+실행 시각 2026-12-04T18:40:29.501Z
+
+## 실험 1. 1단계와 4단계의 같은 입력을 Zod에 넣는다 (cases/erased.ts)
+(가) 타입만 붙임: stock + 1 = "21" (string)
+(나) Zod 스키마: 거절 [{"path":"stock","code":"invalid_type","message":"Invalid input: expected number, received string"}]
+(다) z.coerce.number(): stock = 2 (number)
+(라) 4단계와 같은 본문 스키마(기본 설정)를 붙인 확인용 경로에 {"bookId":"3",...}: 200, 처리 함수가 받은 본문 {"bookId":3,"memberId":"M0001"}
+    이 단계 서버(Zod)에 같은 본문: 422, errors [{"detail":"숫자여야 합니다","code":"invalid_type","pointer":"#/bookId"}]
+
+## 실험 2. parse와 safeParse, 여러 칸 오류를 RFC 9457 응답 하나로, 판단 순서 (cases/problems.ts)
+2-1. parse({bookId:0}): {"threw":"ZodError","issueCount":2} / safeParse: {"success":false,"issueCount":2}
+2-2. 본문 {"bookId":"x","memberId":"kim","days":99,"stock":999} → 422, application/problem+json; charset=utf-8
+{
+  "type": "https://example.com/problems/validation-error",
+  "title": "요청 값이 올바르지 않습니다",
+  "status": 422,
+  "detail": "요청 값 4개가 규칙에 맞지 않습니다. errors 목록에서 고칠 곳을 확인하세요",
+  "instance": "urn:uuid:(실행마다 다름)",
+  "errors": [
+    {
+      "detail": "숫자여야 합니다",
+      "code": "invalid_type",
+      "pointer": "#/bookId"
+    },
+    {
+      "detail": "형식이 맞지 않습니다",
+      "code": "invalid_format",
+      "pointer": "#/memberId"
+    },
+    {
+      "detail": "30 이하여야 합니다",
+      "code": "too_big",
+      "pointer": "#/days"
+    },
+    {
+      "detail": "받지 않는 칸입니다",
+      "code": "unrecognized_keys",
+      "pointer": "#/stock"
+    }
+  ]
+}
+2-3. 판단 순서
+text/plain(읽기를 지우기 전): 422 https://example.com/problems/validation-error
+text/plain(지운 뒤): 415 https://example.com/problems/unsupported-media-type
+깨진 JSON: 400 https://example.com/problems/malformed-json
+본문이 배열 []: 422 https://example.com/problems/validation-error
+남은 권수 0인 책 2번: 409 https://example.com/problems/out-of-stock
+없는 책 99번: 404 about:blank
+GET /books/01: 404 about:blank
+없는 책 99번 + 틀린 회원 번호: 422 https://example.com/problems/validation-error
+bookId 1000000000(범위 밖): 422 https://example.com/problems/validation-error
+Content-Length가 본문보다 큼: 400 about:blank
+짝 없는 서로게이트 키: 422 https://example.com/problems/validation-error
+GET /books/abc?x=1: 422 https://example.com/problems/validation-error
+GET /books?x=1&y=2: 422 https://example.com/problems/validation-error
+POST /rentals?debug=1 + bookId 0: 422 https://example.com/problems/validation-error
+GET /books/abc?x=1의 errors: [{"detail":"형식이 맞지 않습니다","code":"invalid_format","parameter":"path.id"},{"detail":"받지 않는 값입니다","code":"unrecognized_keys","parameter":"query.x"}]
+GET /books?x=1&y=2의 errors: [{"detail":"받지 않는 값입니다","code":"unrecognized_keys","parameter":"query.x"},{"detail":"받지 않는 값입니다","code":"unrecognized_keys","parameter":"query.y"}]
+POST /rentals?debug=1 + bookId 0의 errors: [{"detail":"1 이상이어야 합니다","code":"too_small","pointer":"#/bookId"},{"detail":"받지 않는 값입니다","code":"unrecognized_keys","parameter":"query.debug"}]
+짝 없는 서로게이트 키의 errors: [{"detail":"받지 않는 칸입니다","code":"unrecognized_keys","pointer":"#/%EF%BF%BD"}]
+
+## 실험 3-1. 모르는 칸 (cases/unknown_keys.ts). 입력 {title:'HTTP 완벽 가이드 2판', stock:999}, 저장된 책의 stock은 1
+z.object(기본): {"parsed":{"title":"HTTP 완벽 가이드 2판"},"afterUpdate":{"id":3,"title":"HTTP 완벽 가이드 2판","stock":1}}
+z.strictObject: {"rejected":[{"code":"unrecognized_keys","keys":["stock"]}]}
+z.looseObject: {"parsed":{"title":"HTTP 완벽 가이드 2판","stock":999},"afterUpdate":{"id":3,"title":"HTTP 완벽 가이드 2판","stock":999}}
+
+## 실험 3-2. 글자를 숫자로 바꾸는 네 방법 (cases/coerce.ts)
+| 입력 | z.number() | z.coerce.number() | z.coerce.number().int().min(1) | 정규식 + transform |
+|---|---|---|---|---|
+| `"3"` | 거절(invalid_type) | 통과 → 3 | 통과 → 3 | 통과 → 3 |
+| `" 3 "` | 거절(invalid_type) | 통과 → 3 | 통과 → 3 | 거절(invalid_format) |
+| `""` | 거절(invalid_type) | 통과 → 0 | 거절(too_small) | 거절(invalid_format) |
+| `" "` | 거절(invalid_type) | 통과 → 0 | 거절(too_small) | 거절(invalid_format) |
+| `"1e3"` | 거절(invalid_type) | 통과 → 1000 | 통과 → 1000 | 거절(invalid_format) |
+| `"0x10"` | 거절(invalid_type) | 통과 → 16 | 통과 → 16 | 거절(invalid_format) |
+| `"3.0"` | 거절(invalid_type) | 통과 → 3 | 통과 → 3 | 거절(invalid_format) |
+| `"12abc"` | 거절(invalid_type) | 거절(invalid_type) | 거절(invalid_type) | 거절(invalid_format) |
+| `"Infinity"` | 거절(invalid_type) | 거절(invalid_type) | 거절(invalid_type) | 거절(invalid_format) |
+| `null` | 거절(invalid_type) | 통과 → 0 | 거절(too_small) | 거절(invalid_type) |
+| `true` | 거절(invalid_type) | 통과 → 1 | 통과 → 1 | 거절(invalid_type) |
+| `[5]` | 거절(invalid_type) | 통과 → 5 | 통과 → 5 | 거절(invalid_type) |
+| `3` | 통과 → 3 | 통과 → 3 | 통과 → 3 | 거절(invalid_type) |
+Fastify가 넘긴 쿼리 모양: {"page=2":{"page":"2"},"page=2&page=3":{"page":["2","3"]},"page=":{"page":""},"available=true":{"available":"true"}}
+이 단계 서버 GET /books 상태 코드: {"page=2":200,"page=2&page=3":422,"page=":422,"page=1e3":422,"size=101":422}
+
+## 실험 4. 업무 규칙을 스키마에 둔 나쁜 예와 도메인에 둔 바른 예 (cases/placement.ts)
+두 설계 모두 읽기 5ms와 쓰기 5ms를 기다린다. 다른 것은 규칙을 확인하는 곳뿐이다.
+4-1. 남은 1권에 동시 요청 2개, 20번: 나쁜 예는 둘 다 통과 20번·남은 권수 음수 20번 / 바른 예는 대여 1건과 out_of_stock 1건 20번·남은 권수 0 20번
+4-2. 남은 0권 책을 일괄 등록 작업으로 2건: 나쁜 예 남은 권수 -2 / 바른 예 ["out_of_stock","out_of_stock"], 남은 권수 0
+4-3. 나쁜 예의 스키마를 처리 함수에 연결하고 남은 0권 책을 HTTP로 대여: 422 https://example.com/problems/validation-error, errors [{"detail":"규칙에 맞지 않습니다","code":"custom","pointer":"#/bookId"}] (바른 예는 실험 2-3의 409 out-of-stock)
+4-4. 비동기 refine이 든 스키마를 safeParse(동기)로 부르면: refine까지 가는 값은 $ZodAsyncError: Encountered Promise during synchronous parse. Use .parseAsync() instead. / 앞의 타입 오류로 refine을 건너뛰는 값은 실패 결과(오류 1개)
+
+## 실험 5. 책 배열 검증 비용 (cases/cost.ts). 방식마다 별도 프로세스 3번, 각 프로세스는 5번 데운 뒤 15번 잰 중앙값. 표의 값은 3번의 중앙값(ms)
+hand와 ajv는 첫 오류에서 멈춘다. zod와 ajv-all은 오류를 모두 모은다. ajv는 같은 Zod 스키마를 z.toJSONSchema로 바꿔(변환) 컴파일했다.
+하는 일이 같지는 않다. zod는 검사한 결과 객체를 새로 만들고, hand와 ajv는 통과 여부만 본다. 오류를 응답으로 바꾸는 비용은 재지 않았다.
+데이터: 모두 맞음, 모두 틀림(모든 책의 stock이 글자 "0"–"4"), 끝 하나 틀림(마지막 책만 stock이 글자).
+'처음 한 번'은 프로세스에서 처음 검사한 시간이다. ajv의 변환과 컴파일(인스턴스 생성 포함)은 따로 적는다. 0은 소수 둘째 자리에서 반올림한 값이다.
+| 항목 수 | 데이터 | 방식 | 결과 | 오류 수 | 변환 | 컴파일 | 처음 한 번 | 데운 뒤 중앙값 |
+|---|---|---|---|---|---|---|---|---|
+| 100 | 모두 맞음 | hand | 통과 | 0 | - | - | 0.06 | 0.01 (회차별 0.01, 0.01, 0.01) |
+| 100 | 모두 맞음 | zod | 통과 | 0 | - | - | 1.64 | 0.11 (회차별 0.11, 0.11, 0.08) |
+| 100 | 모두 맞음 | zod-jitless | 통과 | 0 | - | - | 1.36 | 0.11 (회차별 0.12, 0.11, 0.08) |
+| 100 | 모두 맞음 | ajv | 통과 | 0 | 1.39 | 31.76 | 0.34 | 0.03 (회차별 0.03, 0.03, 0.03) |
+| 100 | 모두 맞음 | ajv-all | 통과 | 0 | 1.43 | 30.57 | 0.3 | 0.02 (회차별 0.02, 0.02, 0.02) |
+| 100 | 모두 틀림 | hand | 거절 | 1 | - | - | 0.04 | 0 (회차별 0, 0, 0) |
+| 100 | 모두 틀림 | zod | 거절 | 100 | - | - | 2.26 | 0.12 (회차별 0.1, 0.16, 0.12) |
+| 100 | 모두 틀림 | zod-jitless | 거절 | 100 | - | - | 2.07 | 0.13 (회차별 0.13, 0.12, 0.13) |
+| 100 | 모두 틀림 | ajv | 거절 | 1 | 1.52 | 32.76 | 0.24 | 0 (회차별 0, 0, 0) |
+| 100 | 모두 틀림 | ajv-all | 거절 | 100 | 1.37 | 29.7 | 0.3 | 0.02 (회차별 0.02, 0.02, 0.02) |
+| 100 | 끝 하나 틀림 | hand | 거절 | 1 | - | - | 0.07 | 0.01 (회차별 0.01, 0.01, 0.01) |
+| 100 | 끝 하나 틀림 | zod | 거절 | 1 | - | - | 2.02 | 0.14 (회차별 0.14, 0.22, 0.11) |
+| 100 | 끝 하나 틀림 | zod-jitless | 거절 | 1 | - | - | 1.88 | 0.11 (회차별 0.2, 0.1, 0.11) |
+| 100 | 끝 하나 틀림 | ajv | 거절 | 1 | 1.42 | 31.32 | 0.34 | 0.03 (회차별 0.03, 0.04, 0.03) |
+| 100 | 끝 하나 틀림 | ajv-all | 거절 | 1 | 1.38 | 31.04 | 0.35 | 0.02 (회차별 0.02, 0.02, 0.02) |
+| 10,000 | 모두 맞음 | hand | 통과 | 0 | - | - | 1.07 | 0.23 (회차별 0.21, 0.23, 0.27) |
+| 10,000 | 모두 맞음 | zod | 통과 | 0 | - | - | 10.45 | 1.24 (회차별 1.44, 1.19, 1.24) |
+| 10,000 | 모두 맞음 | zod-jitless | 통과 | 0 | - | - | 12.89 | 2.53 (회차별 2.62, 2.47, 2.53) |
+| 10,000 | 모두 맞음 | ajv | 통과 | 0 | 1.53 | 37.07 | 1.55 | 0.26 (회차별 0.26, 0.27, 0.26) |
+| 10,000 | 모두 맞음 | ajv-all | 통과 | 0 | 1.55 | 32.86 | 1.64 | 0.27 (회차별 0.27, 0.28, 0.27) |
+| 10,000 | 모두 틀림 | hand | 거절 | 1 | - | - | 0.07 | 0 (회차별 0, 0, 0) |
+| 10,000 | 모두 틀림 | zod | 거절 | 10000 | - | - | 25.38 | 5.61 (회차별 5.43, 5.71, 5.61) |
+| 10,000 | 모두 틀림 | zod-jitless | 거절 | 10000 | - | - | 30.6 | 7.87 (회차별 7.91, 7.87, 7.74) |
+| 10,000 | 모두 틀림 | ajv | 거절 | 1 | 1.53 | 36.45 | 0.22 | 0 (회차별 0, 0, 0) |
+| 10,000 | 모두 틀림 | ajv-all | 거절 | 10000 | 1.82 | 36.43 | 1.77 | 0.56 (회차별 0.54, 0.56, 0.65) |
+| 10,000 | 끝 하나 틀림 | hand | 거절 | 1 | - | - | 1.05 | 0.23 (회차별 0.24, 0.23, 0.23) |
+| 10,000 | 끝 하나 틀림 | zod | 거절 | 1 | - | - | 11.05 | 1.72 (회차별 1.89, 1.72, 1.64) |
+| 10,000 | 끝 하나 틀림 | zod-jitless | 거절 | 1 | - | - | 13.52 | 2.8 (회차별 2.87, 2.65, 2.8) |
+| 10,000 | 끝 하나 틀림 | ajv | 거절 | 1 | 1.54 | 36.29 | 1.74 | 0.55 (회차별 0.56, 0.55, 0.54) |
+| 10,000 | 끝 하나 틀림 | ajv-all | 거절 | 1 | 1.49 | 34.6 | 1.61 | 0.53 (회차별 0.53, 0.27, 0.54) |
+관찰(판정하지 않음): 10,000개 모두 맞음에서 zod/ajv 4.8배, zod-jitless/zod 2.0배, zod/hand 5.4배.
+관찰(판정하지 않음): 10,000개 모두 틀림에서 zod/ajv-all 10.0배. 끝 하나 틀림에서 zod/ajv 3.1배.

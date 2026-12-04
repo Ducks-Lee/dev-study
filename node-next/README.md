@@ -76,7 +76,7 @@ Node.js로 백엔드 서버를 만들고, Next.js로 그 서버를 쓰는 화면
 | 2 | [Node.js 실행 방식](02-node-runtime.md) | 요청 1,000개가 한꺼번에 들어온다. JavaScript를 이벤트 루프 하나에서 실행하는 서버가 어떻게 버티는지 본다 | [API 10단계](../api/10-resilience.md), [API 16단계](../api/16-load.md), [Java와 Spring 학습](../java-spring/README.md) 23단계(Java 동시성, 준비 중) | 준비됨 |
 | 3 | [모듈과 패키지 관리](03-modules-packages.md) | 외부 패키지를 쓰기 시작한다. 버전을 고정해야 한다 | [API 13단계](../api/13-security.md), [API 15단계](../api/15-deploy.md), [Java와 Spring 학습 1단계](../java-spring/01-setup.md)(Gradle) | 준비됨 |
 | 4 | [HTTP 서버: 프레임워크 없이, Express, Fastify](04-http-server.md) | 책 목록과 대여 API를 연다. 큰 본문, 깨진 JSON, 느린 클라이언트를 누가 막는지 본다 | [API 1단계](../api/01-http-basics.md), [API 2단계](../api/02-rest-design.md), [API 3단계](../api/03-validation-errors.md), [API 13단계](../api/13-security.md), [API 16단계](../api/16-load.md), [Java와 Spring 학습](../java-spring/README.md) 12단계(Spring MVC 요청 처리, 준비 중) | 준비됨 |
-| 5 | Zod로 입력 검증과 오류 응답 | 잘못된 값이 들어오면 이유를 알려 준다 | [API 3단계](../api/03-validation-errors.md) | 준비 전 |
+| 5 | [Zod로 입력 검증과 오류 응답](05-validation.md) | 잘못된 값이 들어오면 이유를 알려 준다. 여러 칸이 틀리면 한 번에 알려 주고, 업무 규칙을 어디에 둘지 정한다 | [API 3단계](../api/03-validation-errors.md), [API 5단계](../api/05-db-transactions.md), [API 13단계](../api/13-security.md), [Java와 Spring 학습](../java-spring/README.md) 13단계(입력 검증과 오류 응답, 준비 중) | 준비됨 |
 | 6 | DB 연동: Prisma와 Drizzle, 트랜잭션, 연결 묶음 | 같은 책을 두 사람이 동시에 빌리면 안 된다 | [API 5단계](../api/05-db-transactions.md) | 준비 전 |
 | 7 | Vitest로 시험 | 그동안 만든 코드에 시험을 붙인다 | [API 12단계](../api/12-tests-logging.md) | 준비 전 |
 

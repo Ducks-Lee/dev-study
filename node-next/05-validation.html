@@ -1,0 +1,999 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>5. Zod로 입력 검증과 오류 응답 — Node.js와 Next.js 학습</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<nav class="top"><a href="index.html">Node.js와 Next.js 학습</a></nav>
+<h1>5. Zod로 입력 검증과 오류 응답</h1>
+<p>1부(TypeScript와 Node.js 기본기)의 다섯 번째 단계다. 밖에서 들어온 값을 Zod 스키마 하나로 검사하고, 같은 스키마에서 TypeScript 타입도 얻는다. 검사에서 나온 오류를 API 3단계에서 정한 오류 응답 모양(RFC 9457)으로 바꾸고, 업무 규칙은 어디에 둘지 실험으로 확인한다.</p>
+<h2>이 단계가 답하는 질문</h2>
+<ul>
+<li>Q6. 밖에서 들어온 값을 검증하는 규칙과 TypeScript 타입을 어떻게 한 곳에서 관리하는가?</li>
+</ul>
+<h2>한 줄 답 (직접 쓰기)</h2>
+<blockquote>
+<p><em>(아래 실험과 해석을 읽은 뒤, 질문에 대한 답을 내 말로 한두 문장 쓴다. 다 쓴 뒤 맨 아래 "참고 답"과 비교한다.)</em></p>
+</blockquote>
+<h2>예제 서비스에 들어온 요구사항</h2>
+<ul>
+<li>요구사항: 대여 요청에 "누가 며칠 빌리는가"를 더하고, 책 목록에 쪽 나누기와 걸러 보기를 더한다. 잘못 보낸 값이 여러 개면 한 번에 알려 준다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>주소</th>
+<th>받는 값</th>
+<th>규칙</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /rentals</code></td>
+<td>본문 <code>{"bookId": 1, "memberId": "M0001", "days": 14}</code></td>
+<td>① <code>bookId</code>: 1부터 999,999,999까지의 정수<br>② <code>memberId</code>: <code>M</code> 뒤에 숫자 네 자리<br>③ <code>days</code>: 1부터 30까지의 정수, 빠지면 14<br>④ 그 밖의 칸과 쿼리는 받지 않는다</td>
+</tr>
+<tr>
+<td><code>GET /books</code></td>
+<td>쿼리 <code>page</code>, <code>size</code>, <code>available</code></td>
+<td>① <code>page</code>: 1 이상, 빠지면 1<br>② <code>size</code>: 1부터 100까지, 빠지면 20<br>③ <code>available</code>: 빠지면 모든 책, <code>true</code>면 남은 권수가 있는 책, <code>false</code>면 남은 권수가 0인 책<br>④ 그 밖의 쿼리는 받지 않는다</td>
+</tr>
+<tr>
+<td><code>GET /books/:id</code></td>
+<td>주소의 책 번호</td>
+<td>1부터 999,999,999까지의 정수를 앞에 0 없이 쓴다. 쿼리는 받지 않는다</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>지금 코드에서 불편한 점:</li>
+<li>1단계에서 본 대로 타입은 실행 때 사라진다. 글자 <code>"2"</code>가 든 JSON을 <code>Book</code> 타입이라고 믿고 1을 더하면 <code>"21"</code>이 됐다.</li>
+<li>4단계의 손 검증(<code>readRentInput</code>)은 칸 하나마다 <code>if</code>를 짰고, 첫 오류에서 멈췄다. 칸이 늘면 검사 코드와 타입 선언을 따로 고쳐야 한다.</li>
+<li>4단계의 Fastify 스키마는 기본 설정에서 글자 <code>"3"</code>을 정수 3으로 바꿔 받았다.</li>
+</ul>
+<h2>이미 배운 곳</h2>
+<ul>
+<li>입력 검증의 범위, 상태 코드 400·404·409·415·422의 구분, RFC 9457 오류 모양과 판단 순서(415 → 400 → 404 → 422): <a href="../api/03-validation-errors.html">API 3단계</a>. 이 문서는 이 내용을 다시 설명하지 않고, 같은 규칙을 Node.js로 옮긴다.</li>
+<li>요청에서 바꿔서는 안 되는 칸을 바꾸는 대량 할당(OWASP API3): <a href="../api/13-security.html">API 13단계</a>의 "대량 할당" 절.</li>
+<li>남은 권수 확인과 줄이기 사이에 다른 요청이 끼어드는 경쟁: <a href="../api/05-db-transactions.html">API 5단계</a>. 이 단계의 실험 4는 같은 경쟁을 메모리 안에서 보이고, DB에서 막는 방법은 6단계에서 다룬다.</li>
+<li>타입은 실행 때 사라진다: <a href="01-typescript.html">1단계</a> 실험 3. Fastify 스키마의 타입 바꾸기(<code>coerceTypes</code>): <a href="04-http-server.html">4단계</a> 실험 3-1.</li>
+<li>오래 걸리는 계산은 이벤트 루프를 막는다: <a href="02-node-runtime.html">2단계</a>. 실험 5의 검사 시간은 이 기준으로 읽는다.</li>
+<li>Spring의 입력 검증(Bean Validation)과 오류 응답은 <a href="../java-spring/index.html">Java와 Spring 학습</a> 13단계(입력 검증과 오류 응답, 준비 중)에서 코드로 다룬다. 이 문서의 Spring 비교는 공식 문서로만 적었다.</li>
+</ul>
+<h2>개념 정리</h2>
+<section class="card">
+<h3>스키마 하나에서 검사와 타입을 함께 얻는다</h3>
+<p>Zod 스키마는 실행 중에 값을 검사하는 객체다. 같은 스키마에서 <code>z.infer&lt;typeof 스키마&gt;</code>로 TypeScript 타입을 뽑을 수 있다. 그래서 규칙을 한 곳에만 쓰고, 검사 코드와 타입 선언을 따로 고치다가 어긋나는 일이 없다.</p>
+<pre><code class="language-ts">export const RentBody = z.strictObject({
+  bookId: z.int().min(1).max(BOOK_ID_MAX),
+  memberId: z.string().regex(/^M[0-9]{4}$/),
+  days: z.int().min(1).max(30).default(14),
+});
+export type RentBody = z.infer&lt;typeof RentBody&gt;;       // { bookId: number; memberId: string; days: number }
+export type RentBodyInput = z.input&lt;typeof RentBody&gt;;  // { bookId: number; memberId: string; days?: number }
+</code></pre>
+<ul>
+<li><code>z.infer</code>(검사를 통과한 뒤의 타입)와 <code>z.input</code>(보내는 쪽이 지켜야 하는 타입)은 다를 수 있다. 기본값(<code>default</code>)이나 변환(<code>transform</code>)이 있으면 그렇다. 위 예에서 <code>days</code>는 보낼 때는 빠져도 되지만, 검사 뒤에는 꼭 있다.</li>
+<li>두 타입이 실제로 위와 같은지는 <code>test/schemas.test.ts</code>의 타입 시험으로 확인했다. 다르면 <code>tsc</code>가 컴파일 오류를 낸다. (근거: 직접 확인)</li>
+<li>타입이 담는 것은 "숫자다", "글자다" 같은 모양까지다. "1부터 30까지", "M 뒤에 숫자 네 자리"는 TypeScript 타입으로 나타나지 않고 실행 중 검사에서만 지켜진다. 예를 들어 <code>days: 99</code>도 <code>RentBodyInput</code> 타입으로는 쓸 수 있지만 검사에서 거절된다. (근거: 직접 확인)</li>
+<li>도메인 계층의 <code>RentCommand</code> 타입(<code>src/library.ts</code>)은 스키마에서 뽑지 않고 따로 선언했다. 도메인이 Zod를 몰라야 하기 때문이다. 두 타입이 맞는지는 처리 함수에서 <code>library.rent(body.data)</code>를 부를 때 <code>tsc</code>가 확인한다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>parse와 safeParse</h3>
+<table>
+<thead>
+<tr>
+<th>부르는 법</th>
+<th>틀렸을 때</th>
+<th>쓰는 곳</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>스키마.parse(값)</code></td>
+<td><code>ZodError</code>를 던진다</td>
+<td>틀리면 프로그램을 멈춰야 하는 곳. 예: 시작할 때 환경 변수 읽기</td>
+</tr>
+<tr>
+<td><code>스키마.safeParse(값)</code></td>
+<td><code>{ success: false, error }</code>를 돌려준다</td>
+<td>요청 처리처럼 틀린 값이 흔한 곳. 오류를 응답으로 바꿔야 한다</td>
+</tr>
+<tr>
+<td><code>parseAsync</code>, <code>safeParseAsync</code></td>
+<td>위와 같고 Promise를 돌려준다</td>
+<td>검사 안에 <code>await</code>가 있을 때(비동기 <code>refine</code>)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>비동기 <code>refine</code>이 든 스키마를 <code>safeParse</code>(동기)로 부르면, <code>refine</code>까지 간 값에서는 <code>safeParse</code>도 오류를 던졌다. 앞의 타입 오류 때문에 <code>refine</code>을 건너뛴 값에서는 던지지 않고 실패 결과를 돌려줬다(실험 4-4). (근거: 직접 확인)</li>
+<li>오류 객체의 <code>issues</code>는 오류 하나마다 항목 하나다. 항목에는 오류 종류(<code>code</code>), 위치(<code>path</code>), 영어 문장(<code>message</code>)과 종류별 값(예: <code>minimum</code>)이 들어 있다. Zod는 첫 오류에서 멈추지 않고, 실행한 검사에서 찾은 오류를 모두 모았다. (근거: 직접 확인)</li>
+<li>Zod 4의 오류 항목에는 보낸 값(<code>input</code>)이 기본으로 들어 있지 않다. 공식 문서는 민감한 값이 실수로 기록에 남지 않게 하려는 것이라고 설명한다. <code>safeParse(값, { reportInput: true })</code>로 부르면 들어간다. (근거: 문서, 직접 확인)</li>
+</ul>
+</section>
+<section class="card">
+<h3>모르는 칸 처리 세 가지</h3>
+<table>
+<thead>
+<tr>
+<th>만드는 법</th>
+<th>모르는 칸이 오면</th>
+<th>Zod 4 이름</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>z.object({...})</code></td>
+<td>조용히 지운다(strip). 기본값이다</td>
+<td>기본</td>
+</tr>
+<tr>
+<td><code>z.strictObject({...})</code></td>
+<td><code>unrecognized_keys</code> 오류로 거절한다</td>
+<td>예전 <code>.strict()</code></td>
+</tr>
+<tr>
+<td><code>z.looseObject({...})</code></td>
+<td>검사하지 않고 그대로 남긴다</td>
+<td>예전 <code>.passthrough()</code>. 설치한 4.6.7의 타입 정의에서 <code>passthrough</code>에는 쓰지 말라는 표시(<code>@deprecated</code>)가 붙어 있다</td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 직접 확인(실험 3-1), 문서, 설치한 소스)</p>
+</section>
+<section class="card">
+<h3>강제 변환(<code>z.coerce</code>)</h3>
+<p><code>z.coerce.number()</code>는 값을 검사하기 전에 JavaScript의 <code>Number(값)</code>으로 바꾼다. 그래서 <code>Number()</code>가 숫자로 바꾸는 값은 대부분 통과한다. 빈 글자 <code>""</code>는 0, <code>true</code>는 1, <code>[5]</code>는 5, <code>"1e3"</code>은 1000, <code>"0x10"</code>은 16이 된다. 다만 <code>Number("Infinity")</code>는 <code>Infinity</code>인데, Zod 숫자 검사가 무한대를 받지 않아서 <code>"Infinity"</code>는 거절됐다(실험 3-2). (근거: 문서(<code>Number(input)</code>, 무한대 거절), 직접 확인)</p>
+<p>주소 값과 쿼리는 늘 글자로 오므로 숫자로 바꾸는 단계가 꼭 필요하다. 반면 JSON 본문은 숫자를 숫자로 보낼 수 있으므로 바꿀 필요가 없다.</p>
+</section>
+<h2>비교한 방식</h2>
+<p>모든 코드는 <code>lab/s05_validation/</code>에 있다.</p>
+<table>
+<thead>
+<tr>
+<th>파일</th>
+<th>계층</th>
+<th>하는 일</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/library.ts</code></td>
+<td>도메인</td>
+<td>책 목록, 한 권 찾기, 대여 규칙(남은 권수가 0이면 대여 못 함). HTTP도 Zod도 모른다</td>
+</tr>
+<tr>
+<td><code>src/schemas.ts</code></td>
+<td>표현</td>
+<td>대여 본문, 주소 번호, 목록 쿼리의 Zod 스키마와 거기서 뽑은 타입</td>
+</tr>
+<tr>
+<td><code>src/problem.ts</code></td>
+<td>표현</td>
+<td>Zod 오류를 RFC 9457 응답으로 바꾸기. JSON 포인터 만들기, 오류 종류별 한국어 문장</td>
+</tr>
+<tr>
+<td><code>src/app.ts</code></td>
+<td>표현</td>
+<td>Fastify 서버. 처리 함수 맨 앞에서 Zod로 검사하고 도메인을 부른다</td>
+</tr>
+<tr>
+<td><code>src/mixed.ts</code></td>
+<td>(나쁜 예)</td>
+<td>업무 규칙을 스키마에 넣고 도메인은 확인하지 않는 설계. 실험 4에서만 쓴다</td>
+</tr>
+<tr>
+<td><code>cases/*.ts</code>, <code>experiment.mjs</code></td>
+<td>실험</td>
+<td>실험 1–5를 돌리고 <code>results.txt</code>에 남긴다</td>
+</tr>
+</tbody>
+</table>
+<section class="card">
+<h3>방식 A: 경계에서 Zod로 모양을 검사하고, 업무 규칙은 도메인에 둔다 (<code>src/app.ts</code>)</h3>
+<pre><code class="language-ts">app.post(&quot;/rentals&quot;, async (req, reply) =&gt; {
+  const body = RentBody.safeParse(req.body, REPORT);
+  const q = NoQuery.safeParse(req.query, REPORT);   // 이 주소는 쿼리를 받지 않는다
+  if (!body.success || !q.success) {
+    return sendProblem(reply, validationProblem([
+      { where: &quot;body&quot;, issues: body.error?.issues ?? [] },
+      { where: &quot;query&quot;, issues: q.error?.issues ?? [] },
+    ]));
+  }
+  const result = library.rent(body.data);           // body.data의 타입은 RentBody. days는 14가 채워져 있다
+  if (result.kind === &quot;rented&quot;) return reply.code(201).send(result.rental);
+  // not_found → 404, out_of_stock → 409 (RFC 9457 모양)
+});
+</code></pre>
+<ul>
+<li>스키마는 "값의 모양"만 본다. 정수인가, 범위 안인가, 회원 번호 형식이 맞는가, 모르는 칸이 없는가다.</li>
+<li>"남은 권수가 0이면 대여 못 함"은 지금 저장된 상태를 봐야 아는 업무 규칙이다. 그래서 도메인의 <code>Library.rent</code>에 둔다. <code>rent</code>는 확인과 줄이기를 <code>await</code> 없이 한 번에 한다.</li>
+<li><code>Library.rent</code>가 어느 입구에서 불려도 지키는 규칙은 "책이 있다"와 "남은 권수가 1 이상이다" 두 가지뿐이다. 회원 번호 형식과 대여 기간 1–30일은 HTTP 입력 계약으로 스키마에만 있다. 그래서 다른 입구(일괄 작업 등)는 검사한 값을 넘긴다는 전제가 필요하다. 대여 기간 상한이 회원 등급마다 달라지는 식으로 업무 규칙이 되면 도메인으로 옮긴다. (근거: 직접 확인(코드), 추측: 옮기는 기준)</li>
+<li><code>validationProblem</code>은 본문, 쿼리, 주소의 오류를 모두 받아 응답 하나로 만든다. 주소 번호만 틀렸으면 404, 그 밖에는 422에 모든 오류를 담는다. 책이 실제로 있는지는 이 검사를 통과한 뒤에 본다. 그래서 없는 책 번호 99와 틀린 회원 번호를 함께 보내면 404가 아니라 422였다(실험 2-3). API 3단계의 판단 순서와 같다.</li>
+<li>오류의 위치는 두 가지로 알려 준다. 본문 오류는 <code>pointer</code>(본문에서 고칠 칸의 위치를 JSON 포인터로 적은 것, 예: <code>#/bookId</code>)로, 쿼리와 주소 오류는 <code>parameter</code>(예: <code>query.page</code>)로 알려 준다. <code>errors</code>, <code>code</code>, <code>pointer</code>, <code>parameter</code>는 RFC 9457이 정한 필드가 아니라 이 API가 더한 확장 필드다. RFC 9457에는 <code>errors</code>와 <code>pointer</code>를 쓰는 예가 있고, API 3단계 예제도 같은 모양을 썼다. (근거: 문서, 직접 확인)</li>
+<li>Fastify가 본문을 읽다가 낸 오류(형식이 JSON이 아님, 깨진 JSON, 너무 큼, 본문 길이가 <code>Content-Length</code>와 다름)도 <code>setErrorHandler</code>에서 같은 모양으로 바꾼다. 처음 판에서는 마지막 경우를 처리하지 않아 500이 나갔다(교차검토에서 재현). 그래서 Fastify가 4xx로 정한 오류는 상태 코드를 지키고 모양만 바꾸게 고쳤다.</li>
+<li>Fastify는 <code>text/plain</code> 본문도 기본으로 읽는다. 그대로 두면 <code>text/plain</code> 요청이 Zod까지 가서 415가 아니라 422가 된다(실험 2-3). 그래서 <code>removeContentTypeParser("text/plain")</code>로 지웠다.</li>
+</ul>
+</section>
+<section class="card">
+<h3>방식 B: 4단계의 Fastify JSON 스키마(기본 설정)</h3>
+<p>4단계에서 쓴 방식이다. 경로마다 JSON 스키마를 붙이면 Fastify가 ajv로 검사한다. 기본 설정은 타입을 바꿔 맞추므로 글자 <code>"3"</code>도 통과한다(실험 1-라). 4단계 예제는 검사 규칙과 TypeScript 타입(<code>app.post&lt;{ Body: { bookId: number } }&gt;</code>)을 따로 썼다. 그래서 둘이 어긋나도 컴파일러는 몰랐다.</p>
+<p>다만 이것은 4단계 예제의 선택이다. Fastify에는 경로 스키마에서 타입을 뽑아 주는 타입 공급자(Type Provider)가 있고, 지원 목록에 Zod도 들어 있다. 이 단계에서는 써 보지 않았다. (근거: 문서(설치한 Fastify 5.12.8의 <code>docs/Reference/Type-Providers.md</code>))</p>
+<p>Zod 4는 <code>z.toJSONSchema(스키마)</code>로 JSON 스키마를 만들 수 있다. 실험 5에서는 이것으로 같은 규칙을 ajv에 넘겨 속도를 비교했다. 다만 기본값은 "검사 뒤의 타입"을 나타내므로, 받는 쪽 검사에 쓰려면 <code>{ io: "input" }</code>을 줘야 한다. 예를 들어 <code>days</code>처럼 기본값이 있는 칸이 기본 출력에서는 꼭 있어야 하는 칸(<code>required</code>)으로 나왔다. (근거: 직접 확인, 문서)</p>
+</section>
+<section class="card">
+<h3>방식 C(나쁜 예): 업무 규칙을 스키마에 넣는다 (<code>src/mixed.ts</code>)</h3>
+<pre><code class="language-ts">z.strictObject({ bookId: z.int().min(1), /* ... */ })
+  .refine(async (v) =&gt; {
+    const b = await lib.load(v.bookId, waitMs);   // DB에서 책을 읽는 흉내
+    return b !== undefined &amp;&amp; b.stock &gt; 0;
+  }, { message: &quot;남은 권수가 없습니다&quot;, path: [&quot;bookId&quot;] });
+// 도메인 쪽 TrustingLibrary.rent는 &quot;이미 검사했다&quot;고 믿고 권수를 줄이기만 한다.
+</code></pre>
+<p>검증 코드가 한 곳에 모여 보이지만, 실험 4에서 세 가지 문제가 드러났다.</p>
+<ol>
+<li>검사와 줄이기 사이에 <code>await</code>가 있어서, 동시에 온 두 요청이 모두 검사를 통과했다.</li>
+<li>HTTP를 거치지 않는 두 번째 입구(일괄 등록 작업)는 스키마를 지나지 않아 규칙을 건너뛰었다.</li>
+<li>업무 규칙 위반이 검증 오류(422)로 나가서, "지금 상태와 충돌"(409)과 구분되지 않았다.</li>
+</ol>
+</section>
+<section class="card">
+<h3>Spring에서는</h3>
+<p>공식 문서로 확인한 대응 관계다. 코드로 확인하는 것은 Java와 Spring 학습 13단계에서 한다.</p>
+<table>
+<thead>
+<tr>
+<th>하는 일</th>
+<th>이 단계(Zod + Fastify)</th>
+<th>Spring MVC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>규칙 적기</td>
+<td>Zod 스키마(<code>z.int().min(1)</code>)</td>
+<td>칸에 붙이는 표시(<code>@NotNull</code>, <code>@Min(1)</code>, <code>@Pattern</code>). Bean Validation 표준</td>
+</tr>
+<tr>
+<td>검사 실행</td>
+<td>처리 함수에서 <code>safeParse</code>를 직접 부른다</td>
+<td>인자에 <code>@Valid</code>를 붙이면 프레임워크가 부른다</td>
+</tr>
+<tr>
+<td>규칙과 타입</td>
+<td>스키마 하나에서 타입을 뽑는다</td>
+<td>클래스(또는 record)가 타입이고, 규칙은 그 칸에 붙인다. 타입과 규칙이 처음부터 한 곳에 있다</td>
+</tr>
+<tr>
+<td>실패했을 때</td>
+<td><code>{ success: false, error }</code>를 받아 직접 응답을 만든다</td>
+<td>① <code>@Valid</code>를 붙인 객체(예: <code>@RequestBody</code>) 검사가 실패하면 <code>MethodArgumentNotValidException</code><br>② 메서드 인자에 바로 붙인 제약(예: <code>@Min</code>이 붙은 주소 값)까지 검사하는 경우에는 <code>HandlerMethodValidationException</code><br>③ 메서드 선언과 <code>BindingResult</code> 인자가 있는지에 따라 어느 쪽이 나는지 달라지므로, 문서는 둘 다 처리하라고 권한다</td>
+</tr>
+<tr>
+<td>오류 응답 모양</td>
+<td><code>src/problem.ts</code>가 RFC 9457로 바꾼다</td>
+<td><code>ProblemDetail</code>로 RFC 9457 응답을 지원한다. <code>@ControllerAdvice</code>의 <code>@ExceptionHandler</code>에서 바꾸거나, Spring이 주는 <code>ResponseEntityExceptionHandler</code>를 물려받아 기본 처리를 쓴다</td>
+</tr>
+</tbody>
+</table>
+<p>(근거: 문서. Spring Framework "Validation"과 "Error Responses" 문서)</p>
+</section>
+<h2>실험 전 내 예상 (직접 쓰기)</h2>
+<p>아래 실험 결과를 보기 전에 예상을 적는다. 틀려도 된다. 틀린 곳이 이 단계에서 배울 곳이다.</p>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>내 예상</th>
+<th>맞았나</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 1단계의 글자 <code>"2"</code>(stock)와 4단계의 글자 <code>"3"</code>(bookId)을 Zod 스키마는 받는가? <code>z.coerce</code>를 쓰면?</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-2. 네 칸이 틀린 본문 하나를 보내면 오류를 몇 개 돌려주는가?</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>2-3. <code>text/plain</code> 본문을 보내면 Fastify + Zod 서버는 몇 번 상태 코드를 주는가?</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3-1. <code>z.object</code>, <code>z.strictObject</code>, <code>z.looseObject</code>는 모르는 칸 <code>stock: 999</code>를 각각 어떻게 하는가?</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>3-2. <code>z.coerce.number()</code>에 빈 글자 <code>""</code>, <code>true</code>, <code>"1e3"</code>, <code>"Infinity"</code>를 넣으면?</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>4. 업무 규칙을 비동기 스키마 검사에 넣고, 남은 1권에 요청 2개를 동시에 보내면?</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>5. 책 1만 권 배열을 검사하는 데 Zod와 ajv는 각각 몇 ms가 걸리고, 틀린 배열이면 어떻게 달라지는가?</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2>실험</h2>
+<ul>
+<li>환경: Node.js v24.22.1, Zod 4.6.7, ajv 8.20.0, Fastify 5.12.8, 13th Gen Intel Core i5-1340P(논리 CPU 16개), 메모리 32GB, Windows 11. 다른 프로그램이 함께 도는 개발용 노트북이다.</li>
+<li>실행한 명령(PowerShell). 포트는 쓰지 않는다. 요청은 Fastify의 <code>inject</code>(소켓 없이 요청을 서버에 넣는 기능)로 보낸다. 전체가 약 30초 걸린다.</li>
+</ul>
+<pre><code>cd node-next/lab/s05_validation
+npm.cmd ci
+npm.cmd test                 # tsc로 타입 검사(타입 시험 포함)를 한 뒤 시험 29개 실행
+npm.cmd run experiment       # 결과는 results.txt
+</code></pre>
+<ul>
+<li>실험 스크립트는 결과가 기준을 벗어나거나 명령 실행이 실패하면 <code>results.txt</code>를 쓰지 않고 실패로 끝난다. 그때 폴더에 남은 <code>results.txt</code>는 이전 실행의 결과다. 맨 위의 실행 시각으로 구분한다.</li>
+<li>판정하는 것: 실험 1–4는 표에 적은 상태 코드, 오류 종류(<code>type</code>, <code>code</code>), 오류 위치, 결과 값을 모두 예상과 맞춘다. 실험 5는 모든 프로세스에서 검사 방식들이 같은 답(통과·거절)과 예상한 오류 수를 냈는지만 본다. 실험 5의 시간은 판정하지 않고 기록만 한다.</li>
+</ul>
+<section class="card">
+<h3>실험 1. 같은 잘못된 입력을 Zod에 넣는다 (<code>cases/erased.ts</code>)</h3>
+<table>
+<thead>
+<tr>
+<th>입력과 방식</th>
+<th>결과</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(가) <code>{"stock":"2",...}</code>를 <code>as Book</code>으로만 받고 <code>stock + 1</code></td>
+<td><code>"21"</code>(글자). 1단계와 같다</td>
+</tr>
+<tr>
+<td>(나) 같은 값을 Zod 스키마(<code>stock: z.int().min(0)</code>)로 검사</td>
+<td>거절. <code>stock</code>에 <code>invalid_type</code>("expected number, received string") 1개</td>
+</tr>
+<tr>
+<td>(다) <code>stock</code>만 <code>z.coerce.number().int().min(0)</code>으로 바꾼 스키마</td>
+<td>통과. <code>stock</code>은 숫자 2</td>
+</tr>
+<tr>
+<td>(라) 4단계와 같은 본문 스키마(기본 설정)를 붙인 확인용 경로에 <code>{"bookId":"3","memberId":"M0001"}</code></td>
+<td>200. 처리 함수가 받은 <code>bookId</code>는 숫자 3</td>
+</tr>
+<tr>
+<td>(라) 이 단계 서버(Zod)에 같은 본문</td>
+<td>422. <code>errors</code>: <code>{"detail":"숫자여야 합니다","code":"invalid_type","pointer":"#/bookId"}</code></td>
+</tr>
+</tbody>
+</table>
+<p>확인용 경로는 대여를 하지 않고, 처리 함수가 받은 본문을 그대로 돌려준다. 4단계 서버의 실제 대여 응답은 201이다. 여기서 보려는 것은 "글자 <code>"3"</code>이 숫자 3으로 바뀌어 처리 함수까지 갔다"는 점이다.</p>
+</section>
+<section class="card">
+<h3>실험 2. parse와 safeParse, 여러 칸 오류, 판단 순서 (<code>cases/problems.ts</code>)</h3>
+<p>2-1. <code>RentBody.parse({bookId: 0})</code>는 <code>ZodError</code>를 던졌고, <code>safeParse</code>는 <code>success: false</code>를 돌려줬다. 둘 다 오류가 2개였다(<code>bookId</code>가 1보다 작음, <code>memberId</code> 없음).</p>
+<p>2-2. 네 칸이 틀린 본문 하나를 보냈다. <code>{"bookId":"x","memberId":"kim","days":99,"stock":999}</code>. 응답은 422 하나였고, <code>Content-Type</code>은 <code>application/problem+json; charset=utf-8</code>이었다.</p>
+<pre><code class="language-json">{
+  &quot;type&quot;: &quot;https://example.com/problems/validation-error&quot;,
+  &quot;title&quot;: &quot;요청 값이 올바르지 않습니다&quot;,
+  &quot;status&quot;: 422,
+  &quot;detail&quot;: &quot;요청 값 4개가 규칙에 맞지 않습니다. errors 목록에서 고칠 곳을 확인하세요&quot;,
+  &quot;instance&quot;: &quot;urn:uuid:(실행마다 다름)&quot;,
+  &quot;errors&quot;: [
+    { &quot;detail&quot;: &quot;숫자여야 합니다&quot;, &quot;code&quot;: &quot;invalid_type&quot;, &quot;pointer&quot;: &quot;#/bookId&quot; },
+    { &quot;detail&quot;: &quot;형식이 맞지 않습니다&quot;, &quot;code&quot;: &quot;invalid_format&quot;, &quot;pointer&quot;: &quot;#/memberId&quot; },
+    { &quot;detail&quot;: &quot;30 이하여야 합니다&quot;, &quot;code&quot;: &quot;too_big&quot;, &quot;pointer&quot;: &quot;#/days&quot; },
+    { &quot;detail&quot;: &quot;받지 않는 칸입니다&quot;, &quot;code&quot;: &quot;unrecognized_keys&quot;, &quot;pointer&quot;: &quot;#/stock&quot; }
+  ]
+}
+</code></pre>
+<p>2-3. 판단 순서와 경계 사례를 요청마다 확인했다. <code>type</code>의 앞부분 <code>https://example.com/problems/</code>는 줄였다.</p>
+<table>
+<thead>
+<tr>
+<th>보낸 요청</th>
+<th>상태 코드</th>
+<th><code>type</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>text/plain</code> 본문(<code>text/plain</code> 읽기를 지우기 전)</td>
+<td>422</td>
+<td><code>validation-error</code></td>
+</tr>
+<tr>
+<td><code>text/plain</code> 본문(지운 뒤)</td>
+<td>415</td>
+<td><code>unsupported-media-type</code></td>
+</tr>
+<tr>
+<td>깨진 JSON <code>{"bookId":</code></td>
+<td>400</td>
+<td><code>malformed-json</code></td>
+</tr>
+<tr>
+<td>본문이 배열 <code>[]</code></td>
+<td>422</td>
+<td><code>validation-error</code>(<code>pointer</code>는 본문 전체 <code>#</code>)</td>
+</tr>
+<tr>
+<td>남은 권수 0인 책 2번 대여</td>
+<td>409</td>
+<td><code>out-of-stock</code></td>
+</tr>
+<tr>
+<td>없는 책 99번 대여</td>
+<td>404</td>
+<td><code>about:blank</code></td>
+</tr>
+<tr>
+<td>없는 책 99번 + 틀린 회원 번호 <code>kim</code></td>
+<td>422</td>
+<td><code>validation-error</code>(값 검사가 먼저)</td>
+</tr>
+<tr>
+<td><code>bookId</code> 1,000,000,000(범위 밖)</td>
+<td>422</td>
+<td><code>validation-error</code></td>
+</tr>
+<tr>
+<td><code>Content-Length: 100</code>인데 본문은 더 짧음</td>
+<td>400</td>
+<td><code>about:blank</code></td>
+</tr>
+<tr>
+<td>칸 이름이 짝 없는 서로게이트(JSON에 <code>"\ud800"</code>으로 적은 반쪽 글자)</td>
+<td>422</td>
+<td><code>validation-error</code>. <code>pointer</code>는 대체 글자로 바꾼 <code>#/%EF%BF%BD</code></td>
+</tr>
+<tr>
+<td><code>GET /books/01</code></td>
+<td>404</td>
+<td><code>about:blank</code></td>
+</tr>
+<tr>
+<td><code>GET /books/abc?x=1</code></td>
+<td>422</td>
+<td><code>validation-error</code>. <code>errors</code>에 <code>path.id</code>와 <code>query.x</code> 둘 다</td>
+</tr>
+<tr>
+<td><code>GET /books?x=1&amp;y=2</code></td>
+<td>422</td>
+<td><code>validation-error</code>. <code>errors</code>에 <code>query.x</code>와 <code>query.y</code>를 따로</td>
+</tr>
+<tr>
+<td><code>POST /rentals?debug=1</code>, 본문 <code>bookId: 0</code></td>
+<td>422</td>
+<td><code>validation-error</code>. <code>errors</code>에 <code>#/bookId</code>와 <code>query.debug</code> 둘 다</td>
+</tr>
+</tbody>
+</table>
+<p><code>Content-Length</code> 줄과 서로게이트 줄은 처음 판에서 500이었다. 교차검토에서 재현된 것을 고친 뒤의 결과다. 서로게이트 줄은 위치를 만들던 <code>encodeURIComponent</code>가 반쪽 글자에 오류를 던진 것이 원인이었고, 칸 이름을 먼저 <code>toWellFormed()</code>로 고쳐 쓰게 했다.</p>
+</section>
+<section class="card">
+<h3>실험 3-1. 모르는 칸 (<code>cases/unknown_keys.ts</code>)</h3>
+<p>책 제목을 고치는 처리 함수가 <code>{"title":"HTTP 완벽 가이드 2판","stock":999}</code>를 받았다고 하자. 처리 함수는 검사 결과를 저장된 책(<code>stock: 1</code>)에 펼쳐 넣는다(<code>{ ...saved, ...parsed }</code>). 이 실험은 HTTP 없이 <code>safeParse</code>만 부른다.</p>
+<table>
+<thead>
+<tr>
+<th>스키마</th>
+<th>검사 결과</th>
+<th>저장된 책의 <code>stock</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>z.object</code> (기본)</td>
+<td><code>{"title":"HTTP 완벽 가이드 2판"}</code>. <code>stock</code>을 지웠다</td>
+<td>1 그대로</td>
+</tr>
+<tr>
+<td><code>z.strictObject</code></td>
+<td>거절. <code>unrecognized_keys</code>, <code>keys: ["stock"]</code></td>
+<td>바뀌지 않음(검사 실패)</td>
+</tr>
+<tr>
+<td><code>z.looseObject</code></td>
+<td><code>{"title":...,"stock":999}</code>. 그대로 남겼다</td>
+<td>999로 바뀜</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>실험 3-2. 글자를 숫자로 바꾸는 네 방법 (<code>cases/coerce.ts</code>)</h3>
+<table>
+<thead>
+<tr>
+<th>입력</th>
+<th><code>z.number()</code></th>
+<th><code>z.coerce.number()</code></th>
+<th><code>z.coerce.number().int().min(1)</code></th>
+<th>정규식 <code>^[1-9][0-9]{0,8}$</code> + <code>transform(Number)</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"3"</code></td>
+<td>거절</td>
+<td>3</td>
+<td>3</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>" 3 "</code></td>
+<td>거절</td>
+<td>3</td>
+<td>3</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>""</code></td>
+<td>거절</td>
+<td>0</td>
+<td>거절(<code>too_small</code>)</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>" "</code></td>
+<td>거절</td>
+<td>0</td>
+<td>거절(<code>too_small</code>)</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>"1e3"</code></td>
+<td>거절</td>
+<td>1000</td>
+<td>1000</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>"0x10"</code></td>
+<td>거절</td>
+<td>16</td>
+<td>16</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>"3.0"</code></td>
+<td>거절</td>
+<td>3</td>
+<td>3</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>"12abc"</code></td>
+<td>거절</td>
+<td>거절</td>
+<td>거절</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>"Infinity"</code></td>
+<td>거절</td>
+<td>거절</td>
+<td>거절</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>null</code></td>
+<td>거절</td>
+<td>0</td>
+<td>거절(<code>too_small</code>)</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>true</code></td>
+<td>거절</td>
+<td>1</td>
+<td>1</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>[5]</code></td>
+<td>거절</td>
+<td>5</td>
+<td>5</td>
+<td>거절</td>
+</tr>
+<tr>
+<td><code>3</code>(숫자)</td>
+<td>3</td>
+<td>3</td>
+<td>3</td>
+<td>거절</td>
+</tr>
+</tbody>
+</table>
+<p>Fastify가 처리 함수에 넘긴 쿼리의 모양도 봤다.</p>
+<ul>
+<li><code>?page=2</code>는 <code>{"page":"2"}</code>, <code>?page=</code>는 <code>{"page":""}</code>였다. 이름이 한 번만 오면 값은 글자다.</li>
+<li>같은 이름이 두 번 온 <code>?page=2&amp;page=3</code>은 <code>{"page":["2","3"]}</code>, 곧 배열이었다.</li>
+</ul>
+<p>이 단계 서버의 <code>GET /books</code>는 <code>page=2</code>에만 200이었다. <code>page=2&amp;page=3</code>, <code>page=</code>, <code>page=1e3</code>, <code>size=101</code>은 모두 422였다.</p>
+</section>
+<section class="card">
+<h3>실험 4. 업무 규칙을 둘 곳 (<code>cases/placement.ts</code>)</h3>
+<p>DB를 읽고 쓰는 시간을 5ms 기다림으로 흉내 냈다. 두 설계 모두 읽기 5ms와 쓰기 5ms를 기다린다. 다른 것은 규칙을 확인하는 곳뿐이다.</p>
+<ul>
+<li>나쁜 예: 스키마 안에서 읽고 확인(5ms) → 쓰기(5ms, 확인 없음).</li>
+<li>바른 예: 5ms를 두 번 기다린 뒤 <code>rent</code>가 확인과 줄이기를 <code>await</code> 없이 한 번에 한다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>실험</th>
+<th>나쁜 예(규칙이 스키마에)</th>
+<th>바른 예(규칙이 도메인에)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4-1. 남은 1권에 동시 요청 2개, 20번 되풀이</td>
+<td>20번 모두 둘 다 검사 통과, 남은 권수 -1</td>
+<td>20번 모두 대여 1건과 <code>out_of_stock</code> 1건, 남은 권수 0</td>
+</tr>
+<tr>
+<td>4-2. 남은 0권 책을 일괄 등록 작업으로 2건</td>
+<td>남은 권수 -2</td>
+<td>두 건 모두 <code>out_of_stock</code>, 남은 권수 0</td>
+</tr>
+<tr>
+<td>4-3. 남은 0권 책을 HTTP로 대여(나쁜 예의 스키마를 실제 처리 함수에 연결)</td>
+<td>422 <code>validation-error</code>, <code>errors</code>: <code>{"detail":"규칙에 맞지 않습니다","code":"custom","pointer":"#/bookId"}</code></td>
+<td>409 <code>out-of-stock</code>(실험 2-3)</td>
+</tr>
+<tr>
+<td>4-4. 비동기 <code>refine</code>이 든 스키마를 <code>safeParse</code>(동기)로 부름</td>
+<td><code>refine</code>까지 가는 값: <code>$ZodAsyncError: Encountered Promise during synchronous parse. Use .parseAsync() instead.</code><br>타입 오류로 <code>refine</code>을 건너뛰는 값: 실패 결과(오류 1개)</td>
+<td>해당 없음</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section class="card">
+<h3>실험 5. 책 배열 검사 비용 (<code>cases/cost.ts</code>)</h3>
+<p>책 객체(<code>id</code>, <code>title</code>, <code>stock</code>) 배열을 검사했다. HTTP는 거치지 않고, 검사 함수만 불렀다. 방식마다 별도 프로세스를 3번 띄웠다. 각 프로세스는 5번 데운 뒤 15번 재서 중앙값을 냈고, 표의 값은 그 3개의 중앙값이다(단위 ms).</p>
+<ul>
+<li>hand: 손으로 짠 반복문. 첫 오류에서 멈춘다. 제목 글자 수는 Zod·ajv처럼 코드 포인트로 센다(이모지 하나가 1).</li>
+<li>zod: Zod 기본 설정. zod-jitless: <code>z.config({ jitless: true })</code>로 Zod가 검사 함수를 코드로 만들어 쓰는 빠른 길을 끈 것.</li>
+<li>ajv: 같은 Zod 스키마를 <code>z.toJSONSchema(..., { io: "input" })</code>로 바꿔(변환) ajv에 넘겨 컴파일한 것. 첫 오류에서 멈춘다. ajv-all: 오류를 모두 모으게 한 것(<code>allErrors: true</code>).</li>
+<li>하는 일이 같지는 않다. zod는 검사한 결과 객체(새 배열)를 만들고, hand와 ajv는 통과 여부만 본다. 오류를 RFC 9457 응답으로 바꾸는 비용은 재지 않았다.</li>
+<li>데이터는 세 가지다. 모두 맞음, 모두 틀림(모든 책의 <code>stock</code>이 글자 <code>"0"</code>부터 <code>"4"</code>까지), 끝 하나 틀림(마지막 책만 <code>stock</code>이 글자).</li>
+<li>"처음 한 번"은 프로세스에서 처음 검사한 시간이다. ajv의 변환 시간과 컴파일 시간(ajv 객체를 만드는 시간 포함)은 따로 적었다. 0은 소수 둘째 자리에서 반올림한 값이다.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>항목 수</th>
+<th>데이터</th>
+<th>방식</th>
+<th>오류 수</th>
+<th>변환</th>
+<th>컴파일</th>
+<th>처음 한 번</th>
+<th>데운 뒤 중앙값</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>100</td>
+<td>모두 맞음</td>
+<td>hand</td>
+<td>0</td>
+<td>-</td>
+<td>-</td>
+<td>0.06</td>
+<td>0.01</td>
+</tr>
+<tr>
+<td>100</td>
+<td>모두 맞음</td>
+<td>zod</td>
+<td>0</td>
+<td>-</td>
+<td>-</td>
+<td>1.64</td>
+<td>0.11</td>
+</tr>
+<tr>
+<td>100</td>
+<td>모두 맞음</td>
+<td>ajv</td>
+<td>0</td>
+<td>1.39</td>
+<td>31.76</td>
+<td>0.34</td>
+<td>0.03</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 맞음</td>
+<td>hand</td>
+<td>0</td>
+<td>-</td>
+<td>-</td>
+<td>1.07</td>
+<td>0.23</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 맞음</td>
+<td>zod</td>
+<td>0</td>
+<td>-</td>
+<td>-</td>
+<td>10.45</td>
+<td>1.24</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 맞음</td>
+<td>zod-jitless</td>
+<td>0</td>
+<td>-</td>
+<td>-</td>
+<td>12.89</td>
+<td>2.53</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 맞음</td>
+<td>ajv</td>
+<td>0</td>
+<td>1.53</td>
+<td>37.07</td>
+<td>1.55</td>
+<td>0.26</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 틀림</td>
+<td>hand</td>
+<td>1</td>
+<td>-</td>
+<td>-</td>
+<td>0.07</td>
+<td>0</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 틀림</td>
+<td>zod</td>
+<td>10,000</td>
+<td>-</td>
+<td>-</td>
+<td>25.38</td>
+<td>5.61</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 틀림</td>
+<td>zod-jitless</td>
+<td>10,000</td>
+<td>-</td>
+<td>-</td>
+<td>30.6</td>
+<td>7.87</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 틀림</td>
+<td>ajv</td>
+<td>1</td>
+<td>1.53</td>
+<td>36.45</td>
+<td>0.22</td>
+<td>0</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>모두 틀림</td>
+<td>ajv-all</td>
+<td>10,000</td>
+<td>1.82</td>
+<td>36.43</td>
+<td>1.77</td>
+<td>0.56</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>끝 하나 틀림</td>
+<td>hand</td>
+<td>1</td>
+<td>-</td>
+<td>-</td>
+<td>1.05</td>
+<td>0.23</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>끝 하나 틀림</td>
+<td>zod</td>
+<td>1</td>
+<td>-</td>
+<td>-</td>
+<td>11.05</td>
+<td>1.72</td>
+</tr>
+<tr>
+<td>10,000</td>
+<td>끝 하나 틀림</td>
+<td>ajv</td>
+<td>1</td>
+<td>1.54</td>
+<td>36.29</td>
+<td>1.74</td>
+<td>0.55</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>모든 방식이 모든 프로세스에서 같은 답(맞는 배열은 통과, 틀린 배열은 거절)과 예상한 오류 수를 냈다. 빠진 줄(100권의 틀린 배열 등)과 회차별 값은 <code>results.txt</code>에 있다.</li>
+</ul>
+</section>
+<h2>결과 해석</h2>
+<section class="card">
+<h3>실험 1: 스키마가 실행 중 검사와 타입을 함께 준다</h3>
+<p>1단계에서 <code>"21"</code>을 만든 값과 4단계 스키마가 받은 값을 Zod 스키마는 모두 거절했다. 그리고 통과한 값의 TypeScript 타입이 스키마에서 뽑은 타입과 같다는 것을 <code>tsc</code>가 확인했다. "타입은 실행 때 사라진다"는 문제를, 실행 중 검사를 하는 스키마를 원본으로 두고 타입을 거기서 뽑는 방식으로 풀었다. 다만 범위와 형식 규칙은 타입에 나타나지 않으므로, 그 부분은 실행 중 검사만 지킨다. (근거: 직접 확인)</p>
+<p><code>z.coerce</code>를 켜면 다시 글자 <code>"2"</code>를 받는다. 강제 변환은 "글자로만 올 수 있는 값"에만 쓴다(실험 3-2).</p>
+</section>
+<section class="card">
+<h3>실험 2: 오류를 모아서 한 번에, 위치와 함께 돌려준다</h3>
+<p>Zod는 첫 오류에서 멈추지 않고 칸마다 오류를 모았다. 그래서 네 칸이 틀린 요청에 한 번에 네 개를 알려 줄 수 있었다. 4단계의 손 검증은 첫 오류에서 멈췄다. 이 예제는 본문과 쿼리, 주소와 쿼리처럼 여러 곳의 오류도 한 응답에 모았다. (근거: 직접 확인)</p>
+<p><code>text/plain</code> 결과는 API 3단계에서 FastAPI가 보인 문제와 같은 모양이다. 서버 프레임워크가 <code>text/plain</code>을 기본으로 읽으면, 본문이 검사까지 가서 "객체가 아니다"(422)가 된다. 이 경우 보내는 쪽은 <code>Content-Type</code>을 고치라는 안내를 받지 못한다. 프레임워크가 기본으로 받는 본문 형식을 확인하고, JSON만 받는 API라면 나머지를 지워야 415가 나간다. (근거: 직접 확인, 4단계 문서의 Fastify 기본값)</p>
+<p>오류 응답을 직접 만들면 프레임워크가 만든 오류도 빠짐없이 바꿔야 한다. 처음 판은 <code>Content-Length</code>가 맞지 않는 요청과 반쪽 글자가 든 칸 이름에 500을 보냈다. 처리하지 않은 경우가 남으면 사용자 잘못인 요청이 서버 오류로 기록된다. (근거: 직접 확인(교차검토에서 재현, 고친 뒤 시험))</p>
+<p>"칸이 아예 없음"과 "타입이 다름"을 다른 문장으로 알려 주려면 <code>reportInput: true</code>가 필요했다. 이 옵션을 켜면 오류 항목에 보낸 값이 들어간다. 그래서 오류 객체를 그대로 기록하거나 응답에 넣지 않는다. 이 예제는 문장을 고르는 데만 쓰고 응답에는 넣지 않았고, 시험으로 확인했다. (근거: 직접 확인, 문서)</p>
+</section>
+<section class="card">
+<h3>실험 3: 모르는 칸과 강제 변환은 기본값을 알고 골라야 한다</h3>
+<p><code>z.object</code>의 기본값(지우기)은 이 예제에서 스키마에 없는 <code>stock</code>을 덮어쓰는 일을 막았다. 하지만 막는 것은 스키마에 없는 칸뿐이다. 스키마에 있는 칸이라도 사용자마다 바꿀 권한이 다를 수 있고(OWASP API3의 속성 단위 권한), 그것은 이 실험이 확인하지 않았다. (근거: 직접 확인, 문서)</p>
+<p>또 기본값(지우기)에서는 보내는 쪽이 자기가 보낸 칸이 무시됐다는 것을 모른다. 예를 들어 <code>memberId</code>를 <code>memberID</code>로 잘못 적어 보내면, 칸이 지워지고 "꼭 보내야 하는 값입니다"만 받는다. 이 예제는 요청 본문에 <code>strictObject</code>를 써서 모르는 칸을 422로 알렸다. API 3단계와 13단계에서 모르는 칸을 거절한 것과 같은 선택이다. (근거: 직접 확인, 추측: 잘못 적은 칸 이름 예는 실행하지 않았다)</p>
+<p><code>z.looseObject</code>로 받은 값을 저장된 객체에 펼쳐 넣으면 <code>stock</code>이 999로 바뀌었다. 모르는 칸을 남겨야 하는 경우(받은 값을 다른 서비스로 그대로 넘기는 중간 서버 등)가 아니면 쓰지 않는다. (근거: 직접 확인, 추측: 쓰는 경우의 예)</p>
+<p><code>z.coerce.number()</code>는 <code>Number()</code> 규칙을 따라서, 빈 글자와 <code>null</code>을 0으로, <code>true</code>를 1로 바꿨다. <code>min(1)</code>을 붙이면 0이 되는 값은 막히지만, <code>"1e3"</code>, <code>"0x10"</code>, <code>" 3 "</code>, <code>"3.0"</code>은 여전히 통과했다. 주소 번호처럼 모양이 정해진 값은 정규식으로 글자 모양을 먼저 좁히고 바꾸는 쪽이 받는 값을 정확히 정한다. (근거: 직접 확인)</p>
+<p>처음 판은 주소 번호를 아홉 자리까지만 받으면서 본문 <code>bookId</code>는 더 큰 정수도 받았다. 그래서 번호 1,000,000,000인 책을 조회는 못 하고 대여는 할 수 있었다(교차검토에서 재현). 같은 식별자를 받는 곳이 여럿이면 범위를 한 상수(<code>BOOK_ID_MAX</code>)에서 정해 맞춘다. (근거: 직접 확인)</p>
+<p>Fastify는 같은 이름의 쿼리가 두 번 오면 배열로 넘겼다. 스키마가 글자를 기대하면 422가 된다. 배열을 받아야 하는 쿼리라면 스키마에서 <code>z.array</code>로 따로 정해야 한다. (근거: 직접 확인)</p>
+</section>
+<section class="card">
+<h3>실험 4: 업무 규칙은 도메인에, 모양 검사는 경계에</h3>
+<p>나쁜 예는 20번 중 20번 모두 남은 1권을 두 번 빌려 줬다. 바른 예는 같은 기다림을 넣고도 20번 모두 한 건만 빌려 줬다. 차이는 규칙을 확인하는 곳이다. 나쁜 예는 확인(스키마 안)과 줄이기 사이에 <code>await</code>가 있어서 다른 요청이 끼어들었다. Node.js는 JavaScript를 이벤트 루프 하나에서 돌리지만, <code>await</code>마다 다른 요청으로 넘어갈 수 있다(2단계). (근거: 직접 확인)</p>
+<p>일괄 등록 작업은 스키마를 지나지 않아서 남은 권수를 -2로 만들었다. 규칙을 "입구 하나"에 두면 입구가 늘 때마다 규칙을 다시 붙여야 한다. 도메인에 두면 어느 입구로 들어와도 같은 규칙을 지난다. (근거: 직접 확인)</p>
+<p>남은 권수 0은 보낸 값이 틀린 것이 아니라 지금 상태와 충돌한 것이다. 나쁜 예를 실제 처리 함수에 연결했더니 422 <code>validation-error</code>가 나갔다. 보내는 쪽은 "값을 고치면 된다"고 읽을 수 있다. 오류 문장도 업무 규칙의 이유를 잃고 "규칙에 맞지 않습니다"가 됐다. 바른 예는 409와 <code>out-of-stock</code> 종류로 나눠 알렸다. (근거: 직접 확인, API 3단계의 상태 코드 구분)</p>
+<p>이 실험의 바른 예는 같은 <code>Library</code> 객체를 한 프로세스 안에서 부르므로 "확인과 줄이기를 <code>await</code> 없이 한 번에"로 막았다. 실제 DB에서는 서버가 여러 대이고 DB 호출마다 기다림이 있으므로 이 방법이 통하지 않는다. 조건을 붙인 UPDATE나 잠금으로 막아야 하고, 남은 권수 줄이기와 대여 기록 저장을 함께 성공하거나 함께 취소하게 해야 한다. 이것은 6단계에서 확인한다. (근거: 사례(같은 경쟁과 잠금은 <a href="../api/05-db-transactions.html">API 5단계</a>에서 Python으로 직접 확인), 이 Node.js 코드의 DB 동작은 아직 확인 못 함)</p>
+</section>
+<section class="card">
+<h3>실험 5: 검사 시간은 배열이 커질 때 보인다</h3>
+<p>책 100권 배열을 검사하는 데 Zod는 데운 뒤 약 0.11ms였다. 이 정도면 요청 처리 시간에서 차지하는 몫이 작을 것이다. (근거: 직접 확인, 추측: "몫이 작다"는 요청 처리 전체를 재지 않고 한 판단이다)</p>
+<p>1만 권 배열에서는 차이가 보였다. 모두 맞는 배열에서 Zod는 ajv의 약 4.8배(1.24ms 대 0.26ms)였고, 손 반복문의 약 5.4배였다. 다만 Zod는 결과 객체를 새로 만들고 ajv와 손 반복문은 통과 여부만 보므로, 같은 일을 한 시간은 아니다. (근거: 직접 확인)</p>
+<p>틀린 배열에서는 오류를 모으는 방식에 따라 크게 갈렸다. 모두 틀린 배열에서 오류 1만 개를 모두 모은 Zod는 5.61ms, 같은 수를 모은 ajv-all은 0.56ms였다. 첫 오류에서 멈추는 ajv와 손 반복문은 첫 책에서 바로 멈춰 0에 가까웠다. 끝 하나만 틀린 배열에서는 모두가 끝까지 읽어야 해서, Zod 1.72ms, ajv 0.55ms, 손 반복문 0.23ms였다. (근거: 직접 확인)</p>
+<p>이 시간은 모두 이벤트 루프를 막는 동기 계산이다(2단계). 모두 틀린 1만 권 배열의 동기 검사 중앙값이 5.61ms였으므로, 그동안 같은 프로세스의 다른 요청은 기다린다. 그래서 본문 크기 제한(4단계의 1MiB)과 배열 길이 상한(<code>z.array(...).max(n)</code>)을 함께 두는 것이 검사 라이브러리를 바꾸는 것보다 먼저일 것이다. (근거: 직접 확인한 수치에서 추론한 추측. 배열 상한은 이 예제에 넣지 않았고, HTTP로 큰 배열을 보내 재지 않았다)</p>
+<p>ajv는 처음에 스키마를 바꾸는 데 약 1.4–1.8ms, 컴파일하는 데 약 30–37ms가 들었다. Fastify에 JSON 스키마를 붙이면 이 컴파일을 서버가 요청을 받기 전에 한다(설치한 Fastify 소스의 <code>preReady</code> 단계). Zod는 처음 한 번이 1.6–25ms였고, 그 뒤로 빨라졌다. (근거: 직접 확인, 설치한 소스)</p>
+<p><code>jitless</code>를 켜면 Zod는 약 2.0배 느려졌다(1만 권 모두 맞음). Zod는 기본으로 검사 함수를 코드로 만들어 실행하는 빠른 길을 쓴다. Zod는 <code>new Function</code>으로 코드를 만들 수 있는지 먼저 시험해 보고, 안 되는 환경(엄격한 콘텐츠 보안 정책, Cloudflare Workers)에서는 스스로 이 빠른 길을 쓰지 않는다. <code>jitless</code>는 이것을 직접 끄는 설정이다. (근거: 직접 확인, 설치한 Zod 소스(<code>v4/core/util.js</code>의 <code>allowsEval</code>, <code>v4/core/schemas.js</code>의 <code>jitless</code>))</p>
+<p>같은 컴퓨터에서 잰 값이고, 실행마다 흔들렸다. 같은 방식의 회차별 값이 가장 크게는 약 2배 차이 났다(앞선 실행의 100권 모두 맞음, zod 0.09·0.09·0.18ms). 교차검토에서 다시 돌렸을 때 1만 권 모두 맞음의 Zod 대 ajv 배수는 4.6배였고, 이 문서의 실행에서는 4.8배, 처음 실행에서는 5.4배였다. 그래서 배수는 "약 5배" 정도의 크기로만 읽는다.</p>
+<p>끝 하나만 틀린 배열에서 ajv가 모두 맞는 배열보다 약 2배 오래 걸린 이유(0.55ms 대 0.26ms)는 확인하지 못했다.</p>
+</section>
+<h2>얻는 것과 포기하는 것</h2>
+<table>
+<thead>
+<tr>
+<th>선택</th>
+<th>얻는 것</th>
+<th>포기하는 것</th>
+<th>맞는 상황</th>
+<th>근거 종류</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Zod 스키마를 원본으로 두고 타입을 뽑는다(방식 A)</td>
+<td>① 규칙과 타입이 한 곳에 있어 따로 고치다 어긋나지 않는다<br>② 오류를 칸마다, 여러 곳에서 모은다<br>③ 기본값과 변환을 스키마에서 정한다</td>
+<td>① 큰 배열에서 ajv보다 약 5배 느렸다<br>② 오류가 많으면 모으는 비용이 커진다<br>③ Fastify의 스키마 기반 기능(응답 직렬화, 문서 만들기)을 쓰려면 타입 공급자 등으로 따로 연결해야 한다</td>
+<td>요청 본문이 작고, 규칙을 TypeScript 코드와 함께 관리하고 싶은 서비스</td>
+<td>직접 확인, 문서(③), 추측(맞는 상황)</td>
+</tr>
+<tr>
+<td>Fastify JSON 스키마(ajv)만 쓴다(방식 B)</td>
+<td>① 큰 배열 검사가 빠르다<br>② Fastify가 검사를 대신 불러 준다</td>
+<td>① 기본으로 타입을 바꿔 맞춘다(글자 <code>"3"</code> 통과)<br>② 타입 공급자를 쓰지 않으면 TypeScript 타입을 따로 써야 하고, 어긋나도 모른다</td>
+<td>큰 본문을 많이 받거나, JSON 스키마를 다른 팀과 계약으로 나누는 API</td>
+<td>직접 확인(4단계와 실험 1, 5), 문서, 추측(맞는 상황)</td>
+</tr>
+<tr>
+<td>업무 규칙을 스키마에 넣는다(방식 C)</td>
+<td>검사 코드가 한 곳에 모여 보인다</td>
+<td>① 동시 요청이 규칙을 통과했다<br>② 다른 입구가 규칙을 건너뛰었다<br>③ 충돌(409)이 검증 오류(422)로 나갔다</td>
+<td>쓰지 않는다. 지금 상태를 보지 않는 규칙(형식, 범위)만 스키마에 둔다</td>
+<td>직접 확인(실험 4)</td>
+</tr>
+<tr>
+<td>모르는 칸: 지우기(기본)</td>
+<td>스키마에 없는 칸의 대량 할당을 막는다. 새 칸이 생겨도, 옛 서버가 그 칸을 무시해도 되는 계약이면 깨지지 않는다</td>
+<td>잘못 적은 칸 이름이 조용히 무시된다</td>
+<td>받는 쪽이 여럿이고 칸이 자주 늘어나는 이벤트·메시지</td>
+<td>직접 확인(지우기), 추측(맞는 상황)</td>
+</tr>
+<tr>
+<td>모르는 칸: 거절(strict)</td>
+<td>보내는 쪽이 실수를 바로 안다</td>
+<td>보내는 쪽이 새 칸을 먼저 보내면 422가 된다</td>
+<td>요청 본문. API 3단계와 13단계도 이것을 골랐다</td>
+<td>직접 확인</td>
+</tr>
+<tr>
+<td>강제 변환 <code>z.coerce</code></td>
+<td>짧게 쓴다</td>
+<td>빈 글자·<code>null</code>·<code>true</code>·<code>"1e3"</code>·<code>"0x10"</code>을 숫자로 받는다</td>
+<td>모양을 넓게 받아도 되는 값만</td>
+<td>직접 확인(실험 3-2)</td>
+</tr>
+<tr>
+<td>정규식으로 좁힌 뒤 변환</td>
+<td>받는 글자 모양을 정확히 정한다</td>
+<td>정규식을 직접 써야 한다</td>
+<td>주소 번호, 쪽 번호처럼 모양이 정해진 값</td>
+<td>직접 확인</td>
+</tr>
+</tbody>
+</table>
+<h2>실제 사례</h2>
+<ul>
+<li>대량 할당(요청에서 바꿔서는 안 되는 칸을 바꾸는 것)은 OWASP API Security Top 10의 API3에 들어 있다. 실제 예와 대응은 <a href="../api/13-security.html">API 13단계</a>의 "대량 할당" 절에 정리했다. 실험 3-1의 <code>z.looseObject</code> 결과가 이 경우다.</li>
+<li>이 단계는 라이브러리 사용법이 중심이라 회사 사례를 따로 찾지 않았다.</li>
+</ul>
+<h2>할 수 있어야 하는 일 확인 (직접 쓰기)</h2>
+<ul>
+<li>[ ] 요청 본문, 주소 값, 쿼리의 Zod 스키마를 쓰고, 거기서 <code>z.infer</code>와 <code>z.input</code> 타입을 뽑아 둘이 언제 다른지 말할 수 있다.</li>
+<li>[ ] 타입이 지켜 주는 것과 실행 중 검사만 지켜 주는 것을 나눠 말할 수 있다.</li>
+<li>[ ] <code>parse</code>, <code>safeParse</code>, <code>safeParseAsync</code>를 언제 쓰는지 고를 수 있다.</li>
+<li>[ ] Zod 오류를 RFC 9457 응답으로 바꾸고, 여러 곳의 오류를 위치(<code>pointer</code>, <code>parameter</code>)와 함께 한 번에 돌려줄 수 있다.</li>
+<li>[ ] 프레임워크가 만든 오류(본문 형식, 본문 길이)가 500이나 엉뚱한 422로 나가는 경우를 찾고 고칠 수 있다.</li>
+<li>[ ] 모르는 칸을 지울지, 거절할지, 남길지 상황에 맞게 고르고 이유를 말할 수 있다.</li>
+<li>[ ] <code>z.coerce.number()</code>가 받는 값을 말하고, 주소 값과 JSON 본문에서 변환을 어떻게 다르게 할지 정할 수 있다.</li>
+<li>[ ] 모양 검사와 업무 규칙을 나누고, 업무 규칙을 스키마에 넣으면 생기는 문제 세 가지를 예로 들 수 있다.</li>
+<li>[ ] "Zod가 느리다"는 말을 들었을 때, 언제 차이가 드러나고 무엇을 먼저 확인할지 숫자로 설명할 수 있다.</li>
+</ul>
+<h2>아직 모르는 것</h2>
+<ul>
+<li>실험 4의 경쟁을 실제 DB에서 막는 방법(조건을 붙인 UPDATE, 잠금, 트랜잭션)은 6단계에서 확인한다.</li>
+<li>Fastify의 타입 공급자로 Zod 스키마를 경로 스키마로 연결하면, 응답 직렬화와 API 문서(<code>@fastify/swagger</code>)까지 한 원본으로 쓸 수 있는지 해 보지 않았다. 특히 이 예제의 <code>transform</code>이 든 스키마가 JSON 스키마로 어떻게 바뀌는지 확인해야 한다. 2부(NestJS)에서 검증을 어떻게 붙일지 정할 때 함께 본다.</li>
+<li>배열 길이 상한과 문자열 길이 상한을 모든 칸에 두었을 때 실험 5의 최악 시간이 얼마나 줄어드는지, 큰 배열을 HTTP로 보냈을 때 다른 요청이 얼마나 늦어지는지는 재지 않았다.</li>
+<li>끝 하나만 틀린 배열에서 ajv가 모두 맞는 배열보다 오래 걸린 이유는 확인하지 못했다.</li>
+<li>오류 문장을 여러 언어로 내는 방법(Zod의 언어별 설정)은 다루지 않았다.</li>
+<li>Spring의 <code>@Valid</code>, <code>ProblemDetail</code>, <code>ResponseEntityExceptionHandler</code> 동작은 문서로만 적었다. Java와 Spring 학습 13단계에서 코드로 확인한다.</li>
+</ul>
+<h2>참고 답</h2>
+<blockquote>
+<p>Q6: 밖에서 들어온 값의 규칙은 Zod 스키마 하나에 쓰고, TypeScript 타입은 그 스키마에서 <code>z.infer</code>로 뽑는다. 그러면 검사 코드와 타입 선언을 따로 고치다 어긋나는 일이 없다. 실제로 1단계에서 <code>"21"</code>을 만든 글자 <code>"2"</code>와 4단계 스키마가 받은 글자 <code>"3"</code>을 Zod는 거절했고, 통과한 값의 타입이 스키마에서 뽑은 타입과 같다는 것은 <code>tsc</code>로 확인했다. 다만 "1부터 30까지" 같은 범위와 형식은 타입에 나타나지 않고 실행 중 검사만 지킨다(직접 확인).</p>
+<p>검사는 표현 계층(경계)에서 <code>safeParse</code>로 하고, 오류를 칸마다 모아 RFC 9457 응답 하나로 돌려준다. 네 칸이 틀린 본문에 422 하나와 <code>pointer</code> 네 개를 돌려줬다. 다만 프레임워크가 만든 오류도 빠짐없이 바꿔야 했다. Fastify가 <code>text/plain</code>을 기본으로 읽어 415 대신 422가 나갔고, 처음 판은 <code>Content-Length</code>가 맞지 않는 요청에 500을 보냈다(직접 확인).</p>
+<p>스키마에는 "값의 모양"만 둔다. "남은 권수가 0이면 대여 불가"처럼 지금 상태를 봐야 아는 업무 규칙은 도메인에 둔다. 업무 규칙을 비동기 스키마 검사에 넣었더니 동시 요청 두 개가 20번 모두 통과했고, 스키마를 지나지 않는 일괄 작업은 남은 권수를 -2로 만들었다. 충돌(409)도 검증 오류(422)로 잘못 나갔다(직접 확인).</p>
+<p>기본값은 알고 고른다. 요청 본문은 모르는 칸을 거절한다(<code>strictObject</code>). 숫자 변환은 글자로 오는 주소 값과 쿼리에만 쓰되, <code>z.coerce.number()</code>는 빈 글자를 0으로, <code>"1e3"</code>을 1000으로 바꾸므로 정규식으로 모양을 먼저 좁힌다. 검사 시간은 책 100권에 약 0.11ms였고, 1만 권에서는 ajv의 약 5배였다(직접 확인). 큰 본문은 검사 라이브러리를 바꾸기 전에 크기와 길이 상한부터 두는 것이 낫다고 본다(추측).</p>
+</blockquote>
+<h2>참고 자료</h2>
+<ul>
+<li>Zod 4 API 문서(객체의 모르는 칸 처리: 기본 지우기, <code>z.strictObject</code>, <code>z.looseObject</code>, 강제 변환 <code>z.coerce</code>, 숫자 검사의 무한대 거절): <a href="https://zod.dev/api">https://zod.dev/api</a></li>
+<li>Zod 4 오류 문장 바꾸기 문서(오류 항목에 보낸 값을 넣지 않는 이유와 <code>reportInput</code>, <code>z.config</code>): <a href="https://zod.dev/error-customization">https://zod.dev/error-customization</a></li>
+<li>Zod 4 JSON 스키마 문서(<code>z.toJSONSchema</code>, 기본은 검사 뒤의 타입, <code>io: "input"</code>): <a href="https://zod.dev/json-schema">https://zod.dev/json-schema</a></li>
+<li>Zod 4.6.7 소스(설치한 것): <code>v4/core/schemas.js</code>(<code>jitless</code>와 <code>allowsEval</code>로 빠른 길을 고름), <code>v4/core/util.js</code>(<code>allowsEval</code>), <code>v4/classic/schemas.d.ts</code>(<code>passthrough</code>에 붙은 <code>@deprecated</code> 표시)</li>
+<li>ajv 8.20.0(설치한 것): <code>dist/core.d.ts</code>의 <code>allErrors</code> 옵션, draft 2020-12 스키마용 <code>dist/2020.js</code>(<code>Ajv2020</code>)</li>
+<li>Fastify 5.12.8(설치한 것): <code>docs/Reference/Type-Providers.md</code>(스키마에서 타입을 뽑는 타입 공급자, 지원 목록의 Zod), <code>lib/route.js</code>(<code>preReady</code>에서 경로 스키마 준비). 같은 내용: <a href="https://fastify.dev/docs/latest/Reference/Type-Providers/">https://fastify.dev/docs/latest/Reference/Type-Providers/</a></li>
+<li>Spring Framework, Validation(컨트롤러 인자의 <code>@Valid</code>, <code>MethodArgumentNotValidException</code>과 <code>HandlerMethodValidationException</code>): <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html">https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html</a></li>
+<li>Spring Framework, Error Responses(<code>ProblemDetail</code>과 RFC 9457, <code>ResponseEntityExceptionHandler</code>): <a href="https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-exceptions.html">https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-exceptions.html</a></li>
+<li>RFC 9457 Problem Details for HTTP APIs(3절의 <code>errors</code>와 <code>pointer</code> 예): <a href="https://www.rfc-editor.org/rfc/rfc9457">https://www.rfc-editor.org/rfc/rfc9457</a></li>
+<li>RFC 6901 JSON Pointer: <a href="https://www.rfc-editor.org/rfc/rfc6901">https://www.rfc-editor.org/rfc/rfc6901</a></li>
+</ul>
+</main>
+</body>
+</html>
