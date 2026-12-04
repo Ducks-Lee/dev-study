@@ -1,0 +1,184 @@
+# 3단계 실험 결과
+- 운영체제: win32, Python 3.14.6
+- JDK 25: ~\.gradle\jdks\eclipse_adoptium-25-amd64-windows.2 (openjdk version "25.0.5.1" 2026-11-17 LTS)
+
+## 실험 1. 만든 뒤에 값이 바뀌는 길
+- Java
+    A. public 필드     | ① 필드 대입: 됨(정가 -1) | ② setter: 없음 | ③ 원래 목록 고침 뒤 저자 수: 2 | ④ 꺼낸 목록에 더하기: 더해짐
+    B. private+setter  | ① 필드 대입: private이라 클래스 밖에서는 컴파일 오류(실험 7) | ② setter: 됨(정가 -1) | ③ 원래 목록 고침 뒤 저자 수: 2 | ④ 꺼낸 목록에 더하기: 더해짐
+    C. final, 복사 안 함 | ① 필드 대입: 컴파일 오류(bad/AssignFinalField) | ② setter: 없음 | ③ 원래 목록 고침 뒤 저자 수: 2 | ④ 꺼낸 목록에 더하기: 더해짐 (저자 수 3)
+    D. final, copyOf    | ① 필드 대입: 컴파일 오류(C와 같음) | ② setter: 없음 | ③ 원래 목록 고침 뒤 저자 수: 1 | ④ 꺼낸 목록에 더하기: UnsupportedOperationException (저자 수 1)
+    E. record, 복사 안 함 | ① 필드 대입: 컴파일 오류(bad/AssignRecordField) | ② setter: 없음 | ③ 원래 목록 고침 뒤 저자 수: 2 | ④ 꺼낸 목록에 더하기: 더해짐 (저자 수 3)
+       E의 equals: 고치기 전 같은 내용의 다른 객체와 true, 고친 뒤 false. hashCode도 고치기 전 1692238476, 고친 뒤 -1450107345
+    F. record, copyOf   | ① 필드 대입: 컴파일 오류(E와 같음) | ② setter: 없음 | ③ 원래 목록 고침 뒤 저자 수: 1 | ④ 꺼낸 목록에 더하기: UnsupportedOperationException (저자 수 1)
+    G. final 배열 필드   | 꺼낸 배열의 칸을 바꾼 뒤 저자: 바뀐 이름 (원래 배열도 바뀐 이름)
+    원래 목록에 더한 뒤 | unmodifiableList(보기 창) 크기: 2 | List.copyOf(복사본) 크기: 1 | 보기 창에 더하기: UnsupportedOperationException
+    List.copyOf(null 원소 포함): NullPointerException
+    List.of 결과를 다시 copyOf 했을 때 같은 객체인가: true
+- Java: 컴파일에 실패해야 하는 예제
+- javac bad/AssignFinalField.java: 종료 코드 1
+    .\plain\mutation\bad\AssignFinalField.java:18: error: cannot assign a value to final variable price
+            book.price = -1;
+                ^
+- javac bad/AssignRecordField.java: 종료 코드 1
+    .\plain\mutation\bad\AssignRecordField.java:10: error: cannot assign a value to final variable price
+            book.price = -1;
+                ^
+- Python
+    평범한 클래스: 속성 대입 됨(정가 -1), 원래 목록 고친 뒤 저자 수 2
+    frozen dataclass 속성 대입: FrozenInstanceError: cannot assign to field 'price'
+    frozen dataclass에 object.__setattr__: 됨(정가 -1)
+    frozen dataclass의 list 칸: 원래 목록과 꺼낸 목록을 고친 뒤 저자 수 3
+    frozen dataclass(list 칸)의 hash: TypeError: unhashable type: 'list'
+    tuple 칸에 append: AttributeError: 'tuple' object has no attribute 'append'
+    frozen dataclass(tuple 칸)의 hash 계산: 됨
+    밑줄 두 개 속성 읽기: AttributeError: 'Mangled' object has no attribute '__price'
+    바뀐 이름(_Mangled__price)으로 대입: 됨(정가 -1)
+- 이 단계의 예제 프로그램(library.App, Gradle로 컴파일한 본 코드)
+    책: Book[isbn=9780134685991, title=Effective Java, authors=[Joshua Bloch], listPriceWon=36000]
+    만든 뒤 원래 목록에 저자를 더해도 책의 저자 수: 1
+    꺼낸 저자 목록에 더하기: UnsupportedOperationException
+    정가만 바꾼 새 책: 30000원, 원래 책: 36000원
+    두 책은 같은가(equals): false
+    이름을 바꾼 뒤에도 회원 집합에서 찾는가: true
+    같은 번호, 다른 이름의 새 객체와 같은가: true
+    대여(바뀌는 객체): Rental[id=1, member=M000001, isbn=9780134685991, rentedOn=2026-11-20, due=2026-12-04, returnedOn=2026-12-06]
+    두 번째 반납: IllegalStateException: 이미 2026-12-06에 반납한 대여다: 1
+    대여(바뀌지 않는 값), 반납 전: ImmutableRental[rentalId=2, memberId=M000001, isbn=9780134685991, rentedOn=2026-11-20, returnedOn=null]
+    대여(바뀌지 않는 값), 반납 후: ImmutableRental[rentalId=2, memberId=M000001, isbn=9780134685991, rentedOn=2026-11-20, returnedOn=2026-12-06]
+    반납 전과 반납 후는 같은가(equals): false, 대여 번호는 같은가: true
+
+## 실험 2. equals와 hashCode를 잘못 정했을 때
+- Java
+    a. equals·hashCode 없음 | 같은 ISBN 두 객체를 넣은 뒤 크기: 2 | 같은 ISBN 새 객체로 contains: false
+    b. equals만 정함        | equals: true, hashCode 같은가: false | 100000번 되풀이: 크기가 1이 된 횟수 0, 새 객체로 contains가 true인 횟수 0
+       한 객체를 ArrayList에 넣고 내용이 같은 다른 객체로 contains: true (목록은 hashCode를 쓰지 않고 equals만 쓴다)
+    c. 바뀌는 칸으로 정함     | 넣은 뒤 제목을 바꾸면 contains: false, remove: false, 크기: 1, 반복으로 꺼낸 원소가 key와 같은 객체인가: true
+       같은 객체를 다시 add 한 뒤 크기: 2 | 사전에서 get: null, 사전 크기: 1
+       서로 다른 제목 10000개로 되풀이: 집합에서 찾은 횟수 0, 사전에서 찾은 횟수 0
+    d. 대칭이 깨진 equals     | t.equals(s): true, s.equals(t): false | [t] 목록에 s로 contains: false, [s] 목록에 t로 contains: true
+    e. record 칸 종류         | 배열 칸, 내용이 같은 두 값 equals: false | 목록 칸 equals: true
+    f. record의 double 칸     | Price(NaN).equals(Price(NaN)): true (NaN == NaN은 false) | Price(0.0).equals(Price(-0.0)): false (0.0 == -0.0은 true)
+    g. 해시 충돌               | "Aa".hashCode()=2112, "BB".hashCode()=2112, equals: false, 둘을 넣은 집합 크기: 2
+    Objects.hash("9780134685991") = 1395674521, "9780134685991".hashCode() = 1395674490 (Objects.hash는 31 × 1 + 값을 더한다)
+- Python
+    __eq__만 정한 클래스의 __hash__: None
+    __eq__만 정한 객체를 set에 넣기: TypeError: cannot use 'EqOnly' as a set element (unhashable type: 'EqOnly')
+    @dataclass(frozen 아님) 객체를 set에 넣기: TypeError: cannot use 'DataBook' as a set element (unhashable type: 'DataBook')
+    @dataclass(frozen=True) 같은 값 두 개를 set에 넣은 뒤 크기: 1
+    바뀌는 칸으로 __hash__: 넣은 뒤 제목을 바꾸기를 서로 다른 제목 10,000개로 되풀이 → set에서 찾은 횟수 0, dict에서 찾은 횟수 1286
+    list를 dict 키로: TypeError: cannot use 'list' as a dict key (unhashable type: 'list')
+    float('nan') == float('nan'): False, 0.0 == -0.0: True
+    같은 nan 객체를 담은 두 list의 비교 [nan] == [nan]: True (같은 객체면 == 전에 is로 먼저 본다)
+
+## 실험 3. record가 만들어 주는 것
+- Java: 실행
+    toString: BookInfo[title=Effective Java, price=36000]
+    읽기 메서드: title()=Effective Java, price()=36000
+    같은 값의 새 객체와 equals: true, ==: false
+    isRecord: true, final 클래스인가: true, 부모 클래스: java.lang.Record
+    칸 목록: [title, price]
+    compact 생성자의 검사: IllegalArgumentException: 정가는 0 이상: -1
+- Java: javap -p 로 연 컴파일 결과(RecordShape$BookInfo.class)
+    Compiled from "RecordShape.java"
+    final class RecordShape$BookInfo extends java.lang.Record {
+      private final java.lang.String title;
+      private final long price;
+      RecordShape$BookInfo(java.lang.String, long);
+      public final java.lang.String toString();
+      public final int hashCode();
+      public final boolean equals(java.lang.Object);
+      public java.lang.String title();
+      public long price();
+    }
+- Java: 컴파일에 실패해야 하는 예제
+- javac bad/RecordExtends.java: 종료 코드 1
+    .\plain\records\bad\RecordExtends.java:6: error: cannot inherit from final BookInfo
+        static class SpecialBookInfo extends BookInfo {
+                                             ^
+- javac bad/RecordInstanceField.java: 종료 코드 1
+    .\plain\records\bad\RecordInstanceField.java:5: error: field declaration must be static
+            private int timesRented;
+                        ^
+
+## 실험 4. 번호로 구별하는 대상(회원)의 같음
+- Java
+    ① record(모든 칸 비교) | 이름 바꾼 새 값으로 contains: false, 대여 수 get: null, 옛 값과 equals: false
+    ② 번호만 비교         | 이름 바꾼 뒤 contains: true, 대여 수 get: 2, 같은 번호 다른 이름의 새 객체와 equals: true
+    ③ 번호를 나중에 받음   | 번호 없는 서로 다른 회원 둘: equals true, 집합에 넣은 뒤 크기 1
+       집합에 넣은 뒤 번호를 받으면 contains: false, 크기: 1
+
+## 실험 5. static 필드와 객체 필드
+- Java
+    static 필드   | 강남 도서관이 두 번 발급한 뒤 마포 도서관의 첫 번호: 3
+    객체 필드     | 강남 도서관이 두 번 발급한 뒤 마포 도서관의 첫 번호: 1
+    순서 A → B    | A: 첫 번호 1, 기록 1줄 / B: 첫 번호 2, 기록 2줄
+    순서 B → A    | B: 첫 번호 1, 기록 1줄 / A: 첫 번호 2, 기록 2줄
+    초기화 없이 같은 JVM에서 한 번 더 A → B | A: 첫 번호 3, 기록 3줄 / B: 첫 번호 4, 기록 4줄 (앞서 돌린 A: 첫 번호 1, 기록 1줄, B: 첫 번호 2, 기록 2줄)
+- Java: 컴파일에 실패해야 하는 예제
+- javac bad/StaticContext.java: 종료 코드 1
+    .\plain\statics\bad\StaticContext.java:7: error: non-static variable last cannot be referenced from a static context
+            System.out.println(last);
+                               ^
+- Python
+    클래스 속성 int에 self.last += 1: 마포의 첫 번호 1, 클래스 속성 Numbers.last는 0
+    클래스 속성 list에 append: 다른 객체 b의 책 수 1
+
+## 실험 6. 인자 순서 실수와 전용 타입
+- Java
+    String 두 개: 순서를 바꿔도 컴파일·실행됨 → BookByStrings[isbn=Effective Java, title=9780134685991]
+- Java: 컴파일에 실패해야 하는 예제
+- javac bad/SwappedTypes.java: 종료 코드 1
+    .\plain\types\bad\SwappedTypes.java:11: error: incompatible types: String cannot be converted to Isbn
+            Book swapped = new Book(title, isbn);
+                                    ^
+- Python
+    순서를 바꿔 넣기: 오류 없음 → Book(isbn='Effective Java', title='9780134685991')
+    이름을 붙여 넣기: Book(isbn='9780134685991', title='Effective Java')
+    이름 붙이기를 강제한 생성자에 순서로 넣기: TypeError: KeywordOnlyBook.__init__() takes 1 positional argument but 3 were given
+
+## 실험 7. 접근 제한과 리플렉션
+- Java: 실행(다른 패키지 other에서 shelf.Shelf를 씀)
+    다른 패키지에서 public 필드 읽기: 4
+    리플렉션, setAccessible 없이 private 읽기: IllegalAccessException
+    리플렉션, setAccessible(true) 뒤 private 필드 바꾸기: 됨 → secret() = 99
+    리플렉션으로 생성자에서 넣은 final 필드 바꾸기: 됨 → capacity() = -1
+    리플렉션으로 상수 식 final 필드 바꾸기: 필드 값 = 0, maxBooks() = 10
+    리플렉션으로 record 칸 바꾸기: IllegalAccessException: Can not set final long field other.Peek$Price.won to java.lang.Long
+    JDK 클래스(String)의 private 필드 setAccessible: InaccessibleObjectException: Unable to make field private final byte[] java.lang.String.value accessible: module java.base does not "opens java.lang" to unnamed module @33909752
+- Java: 컴파일에 실패해야 하는 예제(다른 패키지에서 private, 패키지 전용, protected 필드 읽기)
+- javac other/BadReader.java: 종료 코드 1
+    .\plain\access\bad\other\BadReader.java:10: error: secret has private access in Shelf
+            int a = shelf.secret;
+                         ^
+    .\plain\access\bad\other\BadReader.java:11: error: packageOnly is not public in Shelf; cannot be accessed from outside package
+            int b = shelf.packageOnly;
+                         ^
+    .\plain\access\bad\other\BadReader.java:12: error: forChildren has protected access in Shelf
+            int c = shelf.forChildren;
+                         ^
+- Python
+    밑줄 하나 속성 읽기: 1
+    밑줄 두 개 속성을 그 이름으로 읽기: AttributeError: 'Shelf' object has no attribute '__secret'
+    바뀐 이름으로 읽기: 2
+
+## 실험 8. 필드를 고치기와 새 객체 만들기의 비용
+- Java (15회를 재고 앞 5회를 버린 뒤 10회의 중앙값(가운데 두 값의 평균). 할당 바이트는 이 스레드가 할당한 양을 JVM이 센 값)
+    ① 객체 하나 setter × 1,000만         | 첫 회차 6,961µs, 중앙값 2,261.0µs | 할당: 첫 회차 184바이트, 중앙값 0.0바이트
+        회차별 µs: [6961, 3951, 2488, 2262, 2246, 2236, 2255, 2247, 2254, 2278, 2263, 2288, 2259, 2268, 2272]
+        회차별 할당 바이트: [184, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ② 새 record 만들기 × 1,000만         | 첫 회차 56,512µs, 중앙값 31,073.0µs | 할당: 첫 회차 240,000,024바이트, 중앙값 240,000,024.0바이트
+        회차별 µs: [56512, 36587, 30495, 51922, 72211, 57886, 37343, 22054, 28823, 22103, 22886, 33323, 23309, 57327, 44415]
+        회차별 할당 바이트: [240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024, 240000024]
+    ③ 객체 100만 개 setter × 10바퀴       | 첫 회차 23,713µs, 중앙값 19,463.0µs | 할당: 첫 회차 0바이트, 중앙값 0.0바이트
+        회차별 µs: [23713, 15779, 20409, 17767, 18719, 17436, 17752, 19394, 22974, 19532, 20599, 16604, 22057, 21387, 18409]
+        회차별 할당 바이트: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ④ record 100만 개 새로 만들어 바꿔 넣기 × 10바퀴 | 첫 회차 68,821µs, 중앙값 96,134.0µs | 할당: 첫 회차 240,000,000바이트, 중앙값 240,000,000.0바이트
+        회차별 µs: [68821, 88071, 77538, 80053, 91036, 76814, 90565, 87644, 79321, 84742, 108896, 103522, 101703, 110380, 106262]
+        회차별 할당 바이트: [240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000, 240000000]
+    (결과 합계를 버리지 않으려고 모은 값: 1650001050000000)
+- Python (각각 100만 번, 5회의 중앙값)
+    속성 고치기 × 100만             | 중앙값 64,590µs | 회차별 [65524, 64590, 62401, 66924, 60530]
+    생성자로 새 객체 × 100만        | 중앙값 370,936µs | 회차별 [366260, 370936, 392341, 368198, 383821]
+    dataclasses.replace × 100만     | 중앙값 1,661,803µs | 회차별 [1661803, 1349073, 1351558, 2083333, 4605358]
+
