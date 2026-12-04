@@ -1,0 +1,72 @@
+Node.js v24.22.1, 13th Gen Intel(R) Core(TM) i5-1340P, 논리 CPU 16개, 메모리 32GB, OS win32 10.0.22631
+express 5.3.0, express4(비교용) 4.22.3, fastify 5.12.8, autocannon 9.0.0
+실행 시각 2026-12-04T18:11:40.627Z
+
+## 실험 1-1. 50MiB 본문을 POST /rentals로 보낸다 (cases/big_body.ts, 3번 중앙값)
+서버와 보내는 쪽이 같은 프로세스다. 메모리 증가는 실험 전보다 늘어난 양을 2ms마다 읽어 가장 컸던 값이다(서버만 쓴 양이 아니고, 2ms 사이의 순간 최대는 놓칠 수 있다).
+'보낸 양'은 보내는 쪽이 소켓에 넘긴 양이다(서버가 받은 양이 아니다). 응답 칸은 받은 상태 코드, 또는 응답을 받지 못했을 때의 연결 오류다.
+naive: 응답 201, 걸린 시간 157ms, 보낸 양 50MiB, RSS 증가 225.8MiB, 힙 증가 148.9MiB
+careful: 응답 연결 오류 ECONNRESET, 걸린 시간 11ms, 보낸 양 2.3MiB, RSS 증가 2MiB, 힙 증가 0.5MiB
+express: 응답 413, 걸린 시간 78ms, 보낸 양 50MiB, RSS 증가 20.7MiB, 힙 증가 1.9MiB
+fastify: 응답 연결 오류 ECONNRESET, 걸린 시간 13ms, 보낸 양 2.3MiB, RSS 증가 2.2MiB, 힙 증가 0.5MiB
+2MiB 본문도 한 번씩 보낸다:
+careful: 응답 413
+express: 응답 413
+fastify: 응답 413
+
+## 실험 1-2. 잘못된 JSON과 async 오류 (cases/pitfall_crash.ts, 별도 프로세스)
+naive bad-json: 응답 전에 프로세스가 끝남(종료 코드 1). 오류: SyntaxError: Expected ',' or '}' after property value in JSON at position 11 (line 1 column 12)
+naive async-throw: 응답 전에 프로세스가 끝남(종료 코드 1). 오류: Error: 처리 중 예상 못 한 오류
+careful bad-json: 응답 400, 그다음 요청 200, 프로세스 종료 코드 0
+careful async-throw: 응답 500, 그다음 요청 200, 프로세스 종료 코드 0
+
+## 실험 1-3. 느린 클라이언트 (cases/slow_client.ts). 0.2초에 1바이트씩 보내고 6초까지 본다
+조심한 판만 requestTimeout과 headersTimeout을 둘 다 2,000ms로, 확인 간격을 200ms로 줬다(평소 설정은 30초). 나머지는 각자의 기본값이고 6초까지만 지켜봤다.
+headers-stop은 머리글 앞부분만 보내고 더 쓰지 않는 경우다(서버가 보낸 응답을 읽을 수 있는지 보려고 조심한 판에만 한다).
+naive 본문을 느리게: requestTimeout 300000ms, headersTimeout 60000ms → 6초 동안 그대로 (6009ms)
+naive 머리글을 느리게: requestTimeout 300000ms, headersTimeout 60000ms → 6초 동안 그대로 (6008ms)
+careful 본문을 느리게: requestTimeout 2000ms, headersTimeout 2000ms → 응답 없이 끊김 (2030ms). 보내는 쪽 소켓 오류 ECONNRESET, 서버 로그: 연결이 끊겨 처리를 멈춤: POST /rentals
+careful 머리글을 느리게: requestTimeout 2000ms, headersTimeout 2000ms → 응답 없이 끊김 (2058ms). 보내는 쪽 소켓 오류 ECONNRESET
+careful 머리글을 보내다 멈춤: requestTimeout 2000ms, headersTimeout 2000ms → 408 응답 뒤 끊김 (2057ms)
+express 본문을 느리게: requestTimeout 300000ms, headersTimeout 60000ms → 6초 동안 그대로 (6006ms)
+express 머리글을 느리게: requestTimeout 300000ms, headersTimeout 60000ms → 6초 동안 그대로 (6008ms)
+fastify 본문을 느리게: requestTimeout 0ms, headersTimeout 60000ms → 6초 동안 그대로 (6006ms)
+fastify 머리글을 느리게: requestTimeout 0ms, headersTimeout 60000ms → 6초 동안 그대로 (6008ms)
+
+## 실험 2-1. Express 미들웨어 순서 (cases/express_order.ts)
+기록 미들웨어를 경로 앞에 둠: 1번 실행 / 경로 뒤에 둠: 0번 실행
+오류 처리 미들웨어를 경로 뒤에 둠: 500 application/json {"error":"internal"}
+오류 처리 미들웨어를 경로 앞에 둠(개발 모드): 500 text/html, 코드 위치가 응답에 보임: true
+같은 잘못, 운영 모드(env=production): 500 text/html, 코드 위치가 응답에 보임: false
+express.json()을 경로 뒤에 둠: 200 {"bodyType":"undefined"}
+
+## 실험 2-2. async 처리 함수가 던진 오류 (cases/express_async.ts, 별도 프로세스)
+express(5.3.0) sync 오류: 500, 잡은 곳: 오류 처리 미들웨어
+express(5.3.0) async 오류: 500, 잡은 곳: 오류 처리 미들웨어
+express4(4.22.3) sync 오류: 500, 잡은 곳: 오류 처리 미들웨어
+express4(4.22.3) async 오류: 응답 전에 프로세스가 끝남(종료 코드 1). 오류: Error: async 오류
+
+## 실험 3-1. 세 서버가 다르게 답하는 요청 (cases/compare.ts)
+본문 bookId가 글자 "3": 조심한 판 400 invalid-book-id (bookId는 1 이상의 정수여야 한다) | Express 400 invalid-book-id (bookId는 1 이상의 정수여야 한다) | Fastify 201 id 3
+Content-Type text/plain: 조심한 판 415 unsupported-media-type | Express 400 invalid-body (본문은 JSON 객체여야 한다) | Fastify 400 invalid-input (body must be object)
+주소의 책 번호 abc: 조심한 판 400 invalid-book-id (책 번호는 1 이상의 정수여야 한다) | Express 400 invalid-book-id (책 번호는 1 이상의 정수여야 한다) | Fastify 400 invalid-input (params/id must be integer)
+본문 없이 POST: 조심한 판 400 invalid-json (본문이 올바른 JSON이 아니다) | Express 400 invalid-book-id (bookId는 1 이상의 정수여야 한다) | Fastify 400 invalid-json (본문이 올바른 JSON이 아니다)
+GET /rentals(메서드가 틀림): 조심한 판 405 method-not-allowed Allow: POST | Express 404 not-found | Fastify 404 not-found
+주소의 책 번호 01: 조심한 판 400 invalid-book-id (책 번호는 1 이상의 정수여야 한다) | Express 400 invalid-book-id (책 번호는 1 이상의 정수여야 한다) | Fastify 200 id 1
+
+## 실험 3-2, 3-3. Fastify 플러그인 캡슐화와 로그 (cases/fastify_plugin.ts)
+그냥 register: 플러그인 안 경로: 꾸밈 보임 true, 훅 ran / 플러그인 밖 경로: 꾸밈 보임 false, 훅 안 돔
+fastify-plugin으로 감싸 register: 플러그인 안 경로: 꾸밈 보임 true, 훅 ran / 플러그인 밖 경로: 꾸밈 보임 true, 훅 ran
+logger를 켜면 요청 하나에 로그 2줄: incoming request, request completed. 칸: hostname, level, msg, pid, req, reqId, res, responseTime, time
+
+## 실험 4. 처리량 (cases/bench.ts, autocannon 연결 50개, 5초, 3회)
+서버는 별도 프로세스, autocannon도 별도 프로세스다. 같은 컴퓨터에서 CPU를 나눠 쓴다.
+회차마다 서버를 띄우는 순서를 한 칸씩 돌린다(1회차 조심한 판→Express→Fastify, 2회차 Express→Fastify→조심한 판, ...). 주소마다 1초씩 데운 뒤 잰다.
+응답 시간은 회차마다 autocannon이 낸 중앙값과 99번째 백분위 값을, 세 회차에 걸쳐 다시 중앙값으로 고른 것이다.
+careful /books(바로 답함): 초당 47702건(회차별 43696, 47702, 48541), 응답 시간 중앙값 0ms, 99번째 2ms, 오류 0
+careful /books-db(20ms 기다림): 초당 1600건(회차별 1562, 1600, 1600), 응답 시간 중앙값 31ms, 99번째 46ms, 오류 0
+express /books(바로 답함): 초당 30702건(회차별 31096, 30555, 30702), 응답 시간 중앙값 1ms, 99번째 3ms, 오류 0
+express /books-db(20ms 기다림): 초당 1538건(회차별 1521, 1548, 1538), 응답 시간 중앙값 31ms, 99번째 46ms, 오류 0
+fastify /books(바로 답함): 초당 47062건(회차별 47062, 47158, 45770), 응답 시간 중앙값 0ms, 99번째 2ms, 오류 0
+fastify /books-db(20ms 기다림): 초당 1600건(회차별 1571, 1600, 1600), 응답 시간 중앙값 31ms, 99번째 40ms, 오류 0
+/books 가장 많음과 가장 적음의 비: 1.55배, /books-db: 1.04배
