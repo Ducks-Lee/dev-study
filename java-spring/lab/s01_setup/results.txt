@@ -1,0 +1,113 @@
+# 1단계 실험 결과
+- 운영체제: win32, Python 3.14.6
+- JDK 25: ~\.gradle\jdks\eclipse_adoptium-25-amd64-windows.2
+- JDK 17: C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot
+
+## 실험 1. 이 컴퓨터에서 'java'는 어느 것인가
+PATH의 java, JAVA_HOME의 java, Gradle이 컴파일에 쓰는 java가 같은지 본다.
+- PATH의 java: C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot\bin\java.EXE
+    openjdk version "17.0.20.1" 2026-08-18
+- JAVA_HOME: C:\spark_cluster\jdk-21.0.12.1+1
+    openjdk version "21.0.12.1" 2026-08-18 LTS
+- 이 실험 스크립트가 쓰는 JDK 25: ~\.gradle\jdks\eclipse_adoptium-25-amd64-windows.2
+    openjdk version "25.0.5.1" 2026-11-17 LTS
+- gradlew --version: Launcher JVM:  21.0.12.1 (Eclipse Adoptium 21.0.12.1+1-LTS)
+- gradlew --version: Daemon JVM:    Compatible with Java 25, Eclipse Temurin, nativeImageCapable=false (from gradle/gradle-daemon-jvm.properties)
+- Gradle이 컴파일한 library/App.class 의 대상 버전 번호: 69
+- gradlew :s01_setup:run 마지막 줄의 "Java N" 부분: Java 25
+
+## 실험 2. 컴파일한 JDK와 실행하는 JDK의 버전이 다르면
+- JDK 25 javac로 컴파일: 종료 코드 0, class 파일 major version 69
+- JDK 25 javac --release 17로 컴파일: 종료 코드 0, major version 61
+- JDK 25로 컴파일 → JDK 25로 실행: 종료 코드 0, 출력 'hello'
+- JDK 25로 컴파일 → JDK 17로 실행: 종료 코드 1
+    오류: 기본 클래스 Hello을(를) 로드하는 중 LinkageError가 발생했습니다.
+    	java.lang.UnsupportedClassVersionError: Hello has been compiled by a more recent version of the Java Runtime (class file version 69.0), this version of the Java Runtime only recognizes class file versions up to 61.0
+- --release 17로 컴파일 → JDK 17로 실행: 종료 코드 0, 출력 'hello'
+
+## 실험 3. 컴파일 없이 소스 파일 바로 실행, Java 25의 짧은 main
+- JDK 25: java Hello.java → 종료 코드 0, 출력 'hello'
+- JDK 25: java HelloCompact.java (클래스 선언 없는 main) → 종료 코드 0, 출력 'hello'
+- 실행 뒤 compact 폴더의 파일: ['HelloCompact.java'] (.class 파일이 생기지 않음)
+- JDK 17: java HelloCompact.java → 종료 코드 1
+    C:\workspace\study\java-spring\lab\s01_setup\plain\compact\HelloCompact.java:4: error: class, interface, enum, or record expected
+    void main() {
+
+## 실험 4. 같은 실수를 Java와 Python은 언제 알려 주는가
+연체 일수를 글자로 받아 100을 곱하는 실수. 실수는 연체가 있을 때만 지나가는 줄에 있다.
+- javac RentalFee.java: 종료 코드 1 (class 파일 생성 여부: False)
+    C:\workspace\study\java-spring\lab\s01_setup\plain\typebug\RentalFee.java:9: error: bad operand types for binary operator '*'
+            return overdueDays * 100;   // 실수: String 에 정수를 곱함
+                               ^
+      first type:  String
+      second type: int
+- python rental_fee.py: 종료 코드 0
+    0
+    '333333333333333333333333333333333333333 ... 길이 100
+
+## 실험 5. 패키지와 클래스 경로
+- javac -d out/pkg App.java → 만든 파일: ['library/App.class']
+- java -cp pkg App (패키지 이름 없이): 종료 코드 1
+    오류: 기본 클래스 App을(를) 찾거나 로드할 수 없습니다.
+    원인: java.lang.ClassNotFoundException: App
+- java -cp pkg library.App (패키지 이름까지): 종료 코드 0
+    library.App 실행됨
+- java library 폴더 안에서 -cp . App: 종료 코드 1
+    오류: 기본 클래스 App을(를) 찾거나 로드할 수 없습니다.
+    원인: java.lang.NoClassDefFoundError: App (wrong name: library/App)
+
+## 실험 6. 'hello' 한 줄 출력 프로그램의 시작부터 끝까지 걸린 시간 (방법마다 예비 1번 뒤 15번)
+프로세스를 만들고 끝날 때까지의 벽시계 시간. 디스크 캐시를 데우려고 방법마다 1번 먼저 실행하고, 그 결과는 통계에 넣지 않는다.
+
+| 실행 방법 | 중앙값(ms) | 최솟값(ms) | 최댓값(ms) |
+|---|---|---|---|
+| python hello.py | 44 | 37 | 51 |
+| java -cp . Hello (미리 컴파일) | 70 | 55 | 112 |
+| java -Xshare:off -cp . Hello (클래스 공유 끔) | 73 | 69 | 81 |
+| java Hello.java (소스 바로 실행) | 476 | 386 | 634 |
+
+## 실험 7. 같은 계산을 되풀이할 때 회차별 시간 (2 이상 한도 미만의 소수 세기)
+작은 계산(한도 5,000)과 큰 계산(한도 200,000)을 각각 잰다.
+- 한도 5,000
+    JDK 25 기본(JIT 켬): 회차별 마이크로초 = 754, 620, 145, 133, 129, 147, 130, 146, 160, 140
+    JDK 25 -Xint(해석만, JIT 끔): 회차별 마이크로초 = 594, 595, 615
+    Python: 회차별 마이크로초 = 4308, 4281, 5688
+- 한도 200,000
+    JDK 25 기본(JIT 켬): 회차별 마이크로초 = 17619, 14594, 13986, 13314, 12969, 12673, 12623, 11825, 11579, 11491
+    JDK 25 -Xint(해석만, JIT 끔): 회차별 마이크로초 = 63879, 103924, 74840
+    Python: 회차별 마이크로초 = 598678, 599656, 605666
+
+## 실험 8. 한글이 깨지는 곳: 소스 파일 읽기와 표준 출력
+"도서"를 UTF-8로 쓰면 EB 8F 84 EC 84 9C, MS949(CP949)로 쓰면 B5 B5 BC AD 바이트가 된다.
+- JDK 25 컴파일, JDK 25 실행, 옵션 없음
+    file.encoding=UTF-8, native.encoding=MS949, stdout.encoding=MS949
+    "도서" 줄의 바이트: B5 B5 BC AD → MS949
+- JDK 25 컴파일, JDK 25 실행, -Dstdout.encoding=UTF-8
+    file.encoding=UTF-8, native.encoding=MS949, stdout.encoding=UTF-8
+    "도서" 줄의 바이트: EB 8F 84 EC 84 9C → UTF-8
+- JDK 17 javac(옵션 없음)로 컴파일: 종료 코드 1, 오류 출력 82줄. 처음 두 줄:
+    C:\workspace\study\java-spring\lab\s01_setup\plain\encoding\Encodings.java:1: error: unmappable character (0xEC) for encoding x-windows-949
+    // ?씠 JVM?씠 湲??옄瑜? ?뼱?뼡 ?씤肄붾뵫?쑝濡? ?씫怨? ?벐?뒗吏? 異쒕젰?븯怨?, ?븳湲? ?븳 以꾩쓣 ?몴以? 異쒕젰?쑝濡? 蹂대궦?떎.
+- JDK 17 javac -encoding UTF-8 컴파일, JDK 17 실행, -Dsun.stdout.encoding=UTF-8
+    file.encoding=MS949, native.encoding=MS949, stdout.encoding=null
+    "도서" 줄의 바이트: EB 8F 84 EC 84 9C → UTF-8
+
+## 실험 9. Gradle 빌드 시간 (3번씩, 초)
+빌드 = 컴파일 + 시험 + jar 만들기. Gradle 배포판과 JDK는 이미 내려받은 상태에서 잰다.
+
+| 상황 | 중앙값 | 최솟값 | 최댓값 |
+|---|---|---|---|
+| 데몬 없이 처음부터 빌드(clean build) | 10.8 | 10.6 | 13.8 |
+| 데몬이 떠 있을 때 처음부터 빌드(clean build) | 3.9 | 3.8 | 4.0 |
+| 바뀐 것이 없을 때 다시 빌드(build) | 1.5 | 1.5 | 1.7 |
+
+마지막 회차의 작업 상태(Gradle 출력의 > Task 줄):
+- 데몬 없이 처음부터: 작업 15개 중 건너뜀 2개
+- 데몬이 떠 있을 때 처음부터: 작업 15개 중 건너뜀 2개
+- 바뀐 것이 없을 때: 작업 14개 중 건너뜀 14개
+- 마지막 clean build의 시험 결과: 시험 5개, 실패 0개
+
+- java -jar build/libs/s01_setup.jar Java → 종료 코드 0
+    2. Effective Java (Joshua Bloch, 2018)
+    Java 25에서 실행함
+

@@ -1,0 +1,4 @@
+# Gradle Wrapper 실행 파일의 줄 끝 문자를 운영체제와 상관없이 고정한다.
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
